@@ -1,0 +1,135 @@
+# ============================================
+# Python environments
+# ============================================
+.venv/
+venv/
+env/
+ENV/
+.env
+.env.*
+!.env.example
+.conda/
+conda-meta/
+.python-version
+pip-wheel-metadata/
+.pdm-python
+.pixi/
+
+# ============================================
+# Python caches & build artifacts
+# ============================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pytype/
+.pyre/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.cache/
+
+# Jupyter
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/
+
+# ============================================
+# Model checkpoints & weights
+# ============================================
+checkpoints/
+checkpoint/
+ckpt/
+weights/
+models/*.bin
+runs/
+lightning_logs/
+wandb/
+mlruns/
+tensorboard/
+events.out.tfevents.*
+*.ckpt
+*.pt
+*.pth
+*.pth.tar
+*.safetensors
+*.onnx
+*.h5
+*.hdf5
+*.keras
+*.pb
+*.tflite
+*.joblib
+*.pkl
+*.pickle
+*.npz
+*.npy
+
+# ============================================
+# Processed videos & media outputs
+# ============================================
+processed/
+processed_videos/
+output_videos/
+outputs/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.m4v
+*.flv
+*.wmv
+*.gif
+
+# ============================================
+# Temporary renders & scratch files
+# ============================================
+renders/
+render/
+tmp/
+temp/
+.tmp/
+frames/
+*.tmp
+*.temp
+*.log
+*.swp
+*.swo
+*~
+render_cache/
+.render_cache/
+
+# ============================================
+# VS Code
+# ============================================
+# Keep shared project settings, ignore personal ones
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+*.code-workspace
+.history/
+.ionide/
+
+# ============================================
+# OS junk
+# ============================================
+.DS_Store
+Thumbs.db
+desktop.ini
