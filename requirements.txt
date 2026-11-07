@@ -1,0 +1,16 @@
+# Runtime
+av>=18.1.0
+fastapi>=0.162.2
+matplotlib>=3.11.2
+numpy>=2.4.6
+opencv-python>=5.0.0.93
+pillow>=13.0.0
+pydantic>=2.14.3
+scipy>=1.17.1
+torch>=2.15.0
+torchvision>=0.29.2
+
+# Dev
+httpx>=0.28.1
+pytest>=9.2.0
+
