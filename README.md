@@ -1,21 +1,50 @@
 # offside-reconstruction
 
-## Setup
+## Required Software
 
-### Backend
+Install these once per machine. All are available through winget on Windows.  
+Documentation and specifications are under [Required Software](#required-software), Installation instructions are under [Installation](#installation).
 
-One-time system installs (run in a regular PowerShell, then fully restart VS Code so the integrated terminal picks up the new PATH):
+| Tool | Version | winget ID | Notes |
+| --- | --- | --- | --- |
+| Python | 3.11 | `Python.Python.3.11` | XPU wheels target 3.9-3.12 |
+| uv | latest | `astral-sh.uv` | Python project + dep manager |
+| FFmpeg | latest | `Gyan.FFmpeg` | video I/O |
+| Intel oneAPI Base Toolkit | 2025+ | `Intel.OneAPI.BaseToolkit` | **XPU only** - runtime for Intel Arc |
+| Node.js | 26 LTS ("Lithium") | `OpenJS.NodeJS.LTS` | frontend runtime |
+| pnpm | latest | n/a | `npm i -g pnpm` (Corepack is unbundled from Node 25+) |
+
+## GPU requirements
+
+The backend supports three compute paths. Pick one per machine at install time:
+
+| Backend | Hardware | Extra flag | Extra prereq |
+| --- | --- | --- | --- |
+| **XPU** | Intel Arc / Intel integrated GPUs | `--extra xpu` | Intel oneAPI Base Toolkit + current Arc driver |
+| **CUDA 12.4** | NVIDIA GPU, driver supporting CUDA 12.4+ | `--extra cu124` | up-to-date NVIDIA driver |
+| **CPU** | anything | `--extra cpu` | none |
+
+Switch at any time by rerunning `uv sync` with a different `--extra`. `torch` / `torchvision` wheels come from the matching PyTorch wheel index (`https://download.pytorch.org/whl/<backend>`).
+
+Minimum VRAM and exact driver versions will be pinned here once the model checkpoints are finalized.
+
+## Installation
+
+### 1. System prerequisites
 
 ```powershell
+# Python side
 winget install --id Python.Python.3.11 -e --source winget
 winget install --id astral-sh.uv -e
 winget install --id Gyan.FFmpeg -e
 winget install --id Intel.OneAPI.BaseToolkit -e   # XPU only
+
+# Frontend side
+winget install --id OpenJS.NodeJS.LTS -e
+npm install -g pnpm
 ```
 
-#### uv
-
-Then sync the project environment with uv. Pick the extra that matches your hardware:
+### 2. Backend dependencies (uv)
 
 ```powershell
 uv sync --extra xpu     # Intel Arc / Intel GPUs
@@ -23,21 +52,14 @@ uv sync --extra cu124   # NVIDIA (CUDA 12.4)
 uv sync --extra cpu     # CPU only
 ```
 
-`uv sync` creates `.venv/`, installs every dependency pinned in `uv.lock`, and pulls the right `torch` / `torchvision` wheels from the matching PyTorch index. Switching backends later is just rerunning `uv sync` with a different `--extra`.
+`uv sync` creates `.venv/`, installs everything pinned in `uv.lock`, and routes `torch` / `torchvision` through the backend-specific wheel index.
 
-Run anything inside the environment with `uv run`, e.g.:
+#### pip fallback (skip if using uv)
 
-```powershell
-uv run python -c "import torch; print(torch.__version__, torch.xpu.is_available())"
-uv run pytest
-```
-
-#### pip fallback (skip if using uv sync)
-
-If you're not using uv, [`requirements.txt`](./requirements.txt) lists the full dependency set with minimum versions. `torch` and `torchvision` need to come from the matching PyTorch wheel index, so install them first with the right `--index-url`, then the rest:
+[`requirements.txt`](./requirements.txt) mirrors the Python deps with minimum version pins. `torch` and `torchvision` need to come from the matching PyTorch wheel index, so install them first with the right `--index-url`, then the rest:
 
 ```powershell
-# XPU (Intel Arc)
+# XPU
 pip install --index-url https://download.pytorch.org/whl/xpu torch torchvision
 pip install -r requirements.txt
 
@@ -45,54 +67,101 @@ pip install -r requirements.txt
 pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision
 pip install -r requirements.txt
 
-# CPU only
+# CPU
 pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
 pip install -r requirements.txt
 ```
 
-### Frontend
-
-The web app lives at [`apps/web`](./apps/web). It's a Vite + React 19 + TypeScript project with React Three Fiber and drei for 3D, Vitest + Testing Library for tests, and Oxlint for linting.
-
-#### One-time system installs
-
-```powershell
-winget install --id OpenJS.NodeJS.LTS -e
-```
-
-Node 26 LTS ("Lithium") is what the winget LTS package currently resolves to. Corepack is **not** bundled with Node 25+, so install pnpm directly:
-
-```powershell
-npm install -g pnpm
-```
-
-If you prefer the Corepack-managed workflow (per-project pnpm versions via `package.json`'s `packageManager` field), install it separately first:
-
-```powershell
-npm install -g corepack
-corepack enable
-corepack prepare pnpm@latest --activate
-```
-
-#### Install dependencies
+### 3. Frontend dependencies (pnpm)
 
 ```powershell
 cd apps/web
 pnpm install
 ```
 
-`pnpm install` reads `pnpm-lock.yaml` and reproduces the exact dependency tree, same spirit as `uv sync`.
+`pnpm install` reproduces the exact dependency tree from `pnpm-lock.yaml`.
 
-#### Dev / test / lint / build
+## Model checkpoints
+
+> **Not yet implemented.** This section documents the planned convention so it's in place before the first model lands.
+
+Weights live in `models/` at the repo root. The directory is gitignored (see `.gitignore`: `*.pt`, `*.safetensors`, `*.onnx`, etc.).
+
+Planned download command:
 
 ```powershell
-pnpm dev        # Vite dev server with HMR
-pnpm test       # Vitest (jsdom + Testing Library)
-pnpm lint       # Oxlint
-pnpm build      # TypeScript project build + Vite production bundle
-pnpm preview    # Serve the built bundle locally
+uv run python scripts/download_models.py
 ```
 
-#### Notes
+The script will fetch the current pinned checkpoints into `models/` and verify hashes. Until that script exists, drop checkpoints into `models/` manually; the backend will read from that path.
 
-- **Vitest config is colocated** in [`apps/web/vite.config.ts`](./apps/web/vite.config.ts) via `defineConfig` from `vitest/config`. Setup file is [`apps/web/src/test/setup.ts`](./apps/web/src/test/setup.ts).
+## Running the backend
+
+> **Not yet implemented.** The backend module (`app/`) hasn't been scaffolded yet. The commands below describe the intended workflow.
+
+The backend will be a FastAPI app served by uvicorn. Add the server dependency with:
+
+```powershell
+uv add "fastapi[standard]"
+```
+
+That pulls in the `fastapi` CLI (uvicorn + reloader + friends). Then from the repo root:
+
+```powershell
+uv run fastapi dev app/main.py       # dev server with autoreload on http://127.0.0.1:8000
+uv run fastapi run app/main.py       # production-style, no reload
+```
+
+Interactive API docs will be at `http://127.0.0.1:8000/docs` (Swagger UI) and `/redoc`.
+
+## Running the frontend
+
+The web app is a Vite + React 19 + TypeScript project with React Three Fiber and drei for 3D, Vitest + Testing Library for tests, and Oxlint for linting. Everything runs from [`apps/web`](./apps/web):
+
+```powershell
+cd apps/web
+pnpm dev        # Vite dev server with HMR on http://localhost:5173
+pnpm build      # TypeScript project build + Vite production bundle into apps/web/dist
+pnpm preview    # Serve the built bundle locally
+pnpm lint       # Oxlint
+```
+
+**Note**: Run the backend and frontend in two terminals during development. The frontend's API base URL will be configured via a `VITE_API_URL` env var once the backend is wired up.
+
+## Tests
+
+### Backend (pytest)
+
+From the repo root:
+
+```powershell
+uv run pytest                 # whole suite
+uv run pytest -k "<pattern>"  # subset
+uv run pytest --cov           # with coverage (add pytest-cov if not present)
+```
+
+Tests go under `tests/` at the repo root, mirroring the eventual `app/` package layout.
+
+### Frontend (Vitest)
+
+From `apps/web`:
+
+```powershell
+pnpm test                 # run once
+pnpm test -- --watch      # watch mode
+pnpm exec vitest --ui     # Vitest UI in the browser (requires @vitest/ui, already a devDep)
+```
+
+Config is colocated in [`apps/web/vite.config.ts`](./apps/web/vite.config.ts). The setup file at [`apps/web/src/test/setup.ts`](./apps/web/src/test/setup.ts) loads `@testing-library/jest-dom` matchers. Environment is `jsdom` with `globals: true`, so `describe` / `it` / `expect` are available without imports.
+
+### Sanity check post-install
+
+```powershell
+# Python side - confirm torch sees the right backend
+uv run python -c "import torch; print('torch', torch.__version__); print('cuda', torch.cuda.is_available()); print('xpu', torch.xpu.is_available())"
+
+# Frontend side - confirm everything resolves
+cd apps/web
+pnpm exec tsc --noEmit
+pnpm exec vitest --version
+```
