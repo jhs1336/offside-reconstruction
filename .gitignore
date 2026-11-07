@@ -48,6 +48,23 @@ coverage.xml
 */.ipynb_checkpoints/
 
 # ============================================
+# Node / frontend
+# ============================================
+node_modules/
+apps/*/node_modules/
+apps/*/dist/
+apps/*/dist-ssr/
+apps/*/.vite/
+apps/*/coverage/
+*.tsbuildinfo
+*.local
+.npm/
+.pnpm-store/
+.eslintcache
+.oxlintcache
+
+
+# ============================================
 # Model checkpoints & weights
 # ============================================
 checkpoints/
