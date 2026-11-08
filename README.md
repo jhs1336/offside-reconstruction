@@ -87,8 +87,15 @@ pnpm install
 
 Weights live in `models/` at the repo root. The directory is gitignored (see `.gitignore`: `*.pt`, `*.safetensors`, `*.onnx`, etc.).
 
-Planned download command:
+| Item | Status |
+|------|--------|
+|`models/` | Planned |
+| `scripts/download_models.py` | Planned |
+| Downloading checkpoints | Not implemented |
+| Model Configuration | To be determined |
+| Model-specific installation instructions | To be determined |
 
+Planned:
 ```powershell
 uv run python scripts/download_models.py
 ```
@@ -108,8 +115,8 @@ uv add "fastapi[standard]"
 That pulls in the `fastapi` CLI (uvicorn + reloader + friends). Then from the repo root:
 
 ```powershell
-uv run fastapi dev app/main.py       # dev server with autoreload on http://127.0.0.1:8000
-uv run fastapi run app/main.py       # production-style, no reload
+uv run fastapi dev backend/api/main.py       # dev server with autoreload on http://127.0.0.1:8000
+uv run fastapi run backend/api/main.py       # production-style, no reload
 ```
 
 Interactive API docs will be at `http://127.0.0.1:8000/docs` (Swagger UI) and `/redoc`.

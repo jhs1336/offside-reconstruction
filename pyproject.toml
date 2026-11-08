@@ -1,18 +1,18 @@
 [project]
 name = "offside-reconstruction"
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "av>=18.1.0",
-    "fastapi>=0.162.2",
+    "fastapi[standard]>=0.162.2",
     "matplotlib>=3.11.2",
     "numpy>=2.4.6",
     "opencv-python>=5.0.0.93",
     "pillow>=13.0.0",
     "pydantic>=2.14.3",
     "scipy>=1.17.1",
-    "torch>=2.15.0",
-    "torchvision>=0.29.2",
+    "torch>=2.7.0",
+    "torchvision>=0.22.0",
 ]
 
 [dependency-groups]
@@ -22,16 +22,34 @@ dev = [
 ]
 
 [project.optional-dependencies]
-cpu  = ["torch", "torchvision"]
-xpu  = ["torch", "torchvision"]
-cu124 = ["torch", "torchvision"]
+# The floor on torch/torchvision is low enough to satisfy every backend index
+# (cu128's newest is 2.11, xpu's is 2.15). The resolver picks the highest
+# available per-extra at lock time, so you still get the latest build for
+# whichever backend you sync.
+cpu   = ["torch", "torchvision"]
+xpu   = ["torch", "torchvision"]
+cu128 = ["torch", "torchvision"]
 
 [tool.uv]
+# Lock only for the platforms we actually target. PyTorch's XPU wheels declare
+# a transitive dep on `triton-xpu` for Linux GPU kernels; on Windows the XPU
+# backend doesn't use triton at runtime, so we restrict resolution to win32
+# and override the dep away. Expand this list (and drop the override) once
+# Linux is a supported target.
+environments = [
+  "sys_platform == 'win32'",
+]
+# Mark triton-xpu as satisfied on Windows (torch declares it transitively but
+# the XPU backend doesn't call into it there). Marker never matches, so uv
+# treats the requirement as effectively absent.
+override-dependencies = [
+  "triton-xpu ; sys_platform == 'never'",
+]
 conflicts = [
   [
     { extra = "cpu" },
     { extra = "xpu" },
-    { extra = "cu124" },
+    { extra = "cu128" },
   ],
 ]
 
@@ -39,12 +57,12 @@ conflicts = [
 torch = [
   { index = "pytorch-cpu",   extra = "cpu" },
   { index = "pytorch-xpu",   extra = "xpu" },
-  { index = "pytorch-cu124", extra = "cu124" },
+  { index = "pytorch-cu128", extra = "cu128" },
 ]
 torchvision = [
   { index = "pytorch-cpu",   extra = "cpu" },
   { index = "pytorch-xpu",   extra = "xpu" },
-  { index = "pytorch-cu124", extra = "cu124" },
+  { index = "pytorch-cu128", extra = "cu128" },
 ]
 
 [[tool.uv.index]]
@@ -58,6 +76,6 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = true
 
 [[tool.uv.index]]
-name = "pytorch-cu124"
-url = "https://download.pytorch.org/whl/cu124"
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
 explicit = true
