@@ -2,14 +2,14 @@
 
 Registering a video returns immediately; probing (which decodes every frame
 to measure its PTS) runs on a worker thread, because it can take minutes for
-a full match half. Nothing is persisted: the registry is empty after a
-restart. Project storage comes in a later phase.
+a full match half. The registry itself is empty after a restart, but video
+IDs come from the file's content (see ``fingerprint.py``), so the same file
+gets the same ID every time and stored incidents can refer to it.
 """
 
 from __future__ import annotations
 
 import threading
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,8 +18,10 @@ from typing import Literal
 from backend.vision.video import (
     FrameCache,
     FrameReader,
+    VideoFingerprint,
     VideoProbe,
     VideoProbeError,
+    fingerprint_file,
     probe_video,
 )
 
@@ -32,6 +34,7 @@ class VideoEntry:
     id: str
     path: Path
     source_kind: SourceKind
+    fingerprint: VideoFingerprint
     status: VideoStatus = "probing"
     error: str | None = None
     probe: VideoProbe | None = None
@@ -54,14 +57,24 @@ class VideoRegistry:
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="probe")
 
     def register(self, path: Path, source_kind: SourceKind) -> VideoEntry:
-        """Add a video and start probing it. Re-registering the same file
-        returns the existing entry unless its probe failed."""
+        """Add a video and start probing it.
+
+        Registering a file whose content is already registered returns the
+        existing entry, unless its probe failed. Raises OSError if the file
+        cannot be read.
+        """
+        fingerprint = fingerprint_file(path)
+        video_id = fingerprint.video_id
         with self._lock:
-            for entry in self._entries.values():
-                if entry.path == path and entry.status != "failed":
-                    return entry
-            entry = VideoEntry(id=uuid.uuid4().hex, path=path, source_kind=source_kind)
-            self._entries[entry.id] = entry
+            existing = self._entries.get(video_id)
+            if existing is not None and existing.status != "failed":
+                return existing
+            entry = VideoEntry(
+                id=video_id, path=path, source_kind=source_kind, fingerprint=fingerprint
+            )
+            self._entries[video_id] = entry
+        if existing is not None:
+            self.cache.discard_source(video_id)
         self._executor.submit(self._probe, entry)
         return entry
 

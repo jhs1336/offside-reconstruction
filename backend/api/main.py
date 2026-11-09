@@ -1,16 +1,29 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import os
+from pathlib import Path
+
 from fastapi import FastAPI
 
-from .media import default_media_roots
+from .incident_store import IncidentStore
+from .incidents import router as incidents_router
+from .media import REPO_ROOT, default_media_roots
 from .video_registry import VideoRegistry
 from .videos import router as videos_router
+
+INCIDENTS_DIR_ENV = "OFFSIDE_INCIDENTS_DIR"
+
+
+def default_incidents_dir() -> Path:
+    raw = os.environ.get(INCIDENTS_DIR_ENV, "").strip()
+    return Path(raw).expanduser().resolve() if raw else REPO_ROOT / "data" / "incidents"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.media_roots = default_media_roots()
+    app.state.incident_store = IncidentStore(default_incidents_dir())
     app.state.video_registry = VideoRegistry()
     try:
         yield
@@ -25,6 +38,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(videos_router)
+app.include_router(incidents_router)
 
 
 @app.get("/health", tags=["meta"])

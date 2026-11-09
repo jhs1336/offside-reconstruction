@@ -12,6 +12,7 @@ the stored one so pixel coordinates stay consistent with the decoder.
 
 from __future__ import annotations
 
+import hashlib
 import io
 from dataclasses import dataclass
 from pathlib import Path
@@ -114,6 +115,15 @@ def resize_image(
 def thumbnail(image: np.ndarray, max_size: int = DEFAULT_THUMBNAIL_SIZE) -> ResizedImage:
     """Thumbnail whose longer side is at most ``max_size`` pixels."""
     return resize_image(image, max_size, max_size)
+
+
+def pixel_sha256(image: np.ndarray) -> str:
+    """SHA-256 of an RGB image's size and raw pixel bytes (row-major)."""
+    _check_rgb(image)
+    height, width = image.shape[:2]
+    digest = hashlib.sha256(f"rgb24:{width}x{height}:".encode("ascii"))
+    digest.update(np.ascontiguousarray(image).tobytes())
+    return digest.hexdigest()
 
 
 def encode_image(image: np.ndarray, fmt: ImageFormat = "jpeg", quality: int = 90) -> bytes:

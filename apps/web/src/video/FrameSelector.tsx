@@ -1,24 +1,30 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { frameImageUrl } from './api';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { AnalysisFramePanel } from './AnalysisFramePanel';
+import { AnnotationEditor } from './AnnotationEditor';
 import { ContactStrip } from './ContactStrip';
 import { FrameViewport } from './FrameViewport';
 import { PlaybackControls } from './PlaybackControls';
 import { VideoInfo } from './VideoInfo';
-import { clampPosition, formatClock, frameChoice, type FrameChoice } from './timeline';
-import { useFrameImage, type FrameRequest } from './use-frame-image';
+import {
+  EMPTY_DRAFT,
+  MAX_POINTS,
+  draftFrom,
+  draftToInput,
+  newPointKey,
+  roundPixel,
+  type AnnotationDraft,
+} from './annotations';
+import { playbackMaxWidth } from './frame-buffer';
+import { createIncident, updateAnnotations, type IncidentRecord } from './incidents-api';
+import { isTyping } from './keys';
+import { clampPosition, formatClock, frameChoice, sameFrame, type FrameChoice } from './timeline';
+import { useFrameBuffer } from './use-frame-buffer';
 import { usePlaybackClock } from './use-playback-clock';
 import { useVideoLoader } from './use-video-loader';
 import './video.css';
 
-/** Smaller frames during playback keep it closer to real time. */
-const PLAYBACK_MAX_WIDTH = 960;
-
-function isTyping(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
-}
+/** Frames loaded ahead before the playback clock starts (~240 ms at 25 fps). */
+const START_BUFFER = 6;
 
 /**
  * Load a video, find the moment of the pass, and confirm it as the analysis
@@ -35,6 +41,11 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
   const [confirmed, setConfirmed] = useState<FrameChoice | null>(null);
   const [contactMode, setContactMode] = useState(false);
   const [contactRadius, setContactRadius] = useState(3);
+  const [draft, setDraft] = useState<AnnotationDraft>(EMPTY_DRAFT);
+  const [placing, setPlacing] = useState(false);
+  const [saved, setSaved] = useState<IncidentRecord | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const details = video?.status === 'ready' ? video.details : null;
   const loaded =
@@ -42,29 +53,30 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
   const isLoaded = loaded !== null;
   const count = timeline?.pts.length ?? 0;
 
-  const request = useMemo<FrameRequest | null>(() => {
-    if (video === null || timeline === null) return null;
-    const pts = timeline.pts[clampPosition(position, timeline.pts.length)];
-    const maxWidth = playing ? PLAYBACK_MAX_WIDTH : undefined;
-    return {
-      key: `${video.id}:${pts}:${maxWidth ?? 'full'}`,
-      url: frameImageUrl(video.id, pts, { maxWidth, quality: playing ? 75 : 92 }),
-      pts,
-      videoId: video.id,
-    };
-  }, [video, timeline, position, playing]);
-
-  const { shown, error: imageError } = useFrameImage(request);
+  const { shown, error: imageError, bufferedAhead } = useFrameBuffer({
+    videoId: video?.id ?? null,
+    timeline,
+    position,
+    playing,
+    playbackMaxWidth: details !== null ? playbackMaxWidth(details.width) : undefined,
+  });
   const shownHere = shown !== null && video !== null && shown.videoId === video.id ? shown : null;
-  const shownPosition =
-    shownHere !== null && timeline !== null ? (timeline.positionOf.get(shownHere.pts) ?? null) : null;
-  // A frame can only be selected once it is actually on screen.
-  const frameReady = !playing && shownPosition === position;
+  const shownPosition = shownHere?.position ?? null;
+  // A frame can only be selected once its full-quality image is on screen.
+  const frameReady = !playing && shownHere?.mode === 'paused' && shownPosition === position;
   // During playback frames can be dropped; report the one really shown.
   const displayPosition = playing && shownPosition !== null ? shownPosition : position;
 
+  // Hold the clock at the start of playback until a few frames are loaded,
+  // so playback begins with frames in hand. Fewer are needed near the end.
+  const [primed, setPrimed] = useState(false);
+  const needed = Math.min(START_BUFFER, Math.max(count - position, 1));
+  if (!playing && primed) setPrimed(false);
+  if (playing && !primed && bufferedAhead >= needed) setPrimed(true);
+  const clockRunning = playing && primed;
+
   const onEnd = useCallback(() => setPlaying(false), []);
-  usePlaybackClock(playing, speed, timeline?.times ?? null, position, setPosition, onEnd);
+  usePlaybackClock(clockRunning, speed, timeline?.times ?? null, position, setPosition, onEnd);
 
   // Pause when the tab is hidden. Adjusting state during render when a prop
   // changes avoids an extra render pass from an effect.
@@ -123,6 +135,10 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
     setSelected(null);
     setConfirmed(null);
     setContactMode(false);
+    setDraft(EMPTY_DRAFT);
+    setPlacing(false);
+    setSaved(null);
+    setSaveError(null);
     void load(trimmed);
   };
 
@@ -131,6 +147,83 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
       setSelected(frameChoice(loaded.timeline, loaded.video, position));
     }
   };
+
+  // Annotations belong to one frame, so confirming a different frame starts
+  // a new, unsaved incident.
+  const confirmSelected = () => {
+    if (selected === null) return;
+    if (!sameFrame(selected, confirmed)) {
+      setDraft(EMPTY_DRAFT);
+      setPlacing(false);
+      setSaved(null);
+      setSaveError(null);
+    }
+    setConfirmed(selected);
+  };
+
+  const addPoint = (point: { x: number; y: number }) =>
+    setDraft((d) =>
+      d.points.length >= MAX_POINTS
+        ? d
+        : {
+            ...d,
+            points: [
+              ...d.points,
+              { key: newPointKey(), label: '', x: roundPixel(point.x), y: roundPixel(point.y) },
+            ],
+          },
+    );
+
+  // Only the video ID and PTS are sent; the backend derives every timing value.
+  const save = async () => {
+    if (confirmed === null) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const input = draftToInput(draft);
+      const record =
+        saved === null
+          ? await createIncident(confirmed.videoId, confirmed.pts, input)
+          : await updateAnnotations(saved.id, input);
+      setSaved(record);
+      setDraft(draftFrom(record.annotations));
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const atConfirmed =
+    confirmed !== null &&
+    video !== null &&
+    confirmed.videoId === video.id &&
+    frameReady &&
+    position === confirmed.position;
+  const showMarkers =
+    !playing &&
+    confirmed !== null &&
+    video !== null &&
+    confirmed.videoId === video.id &&
+    shownHere?.position === confirmed.position;
+  const savedInput =
+    saved === null ? null : JSON.stringify(draftToInput(draftFrom(saved.annotations)));
+  const dirty = savedInput === null || JSON.stringify(draftToInput(draft)) !== savedInput;
+  const saveLabel = saving
+    ? 'Saving…'
+    : saved === null
+      ? 'Save incident'
+      : dirty
+        ? 'Save annotations'
+        : 'Saved';
+  let saveMessage: string | null = null;
+  if (saved !== null) {
+    const t = saved.timing;
+    saveMessage = dirty
+      ? 'You have unsaved annotation changes.'
+      : `Stored as ${saved.id}: frame index ${t.frame_index}, PTS ${t.pts}, ${t.time_exact} s. ` +
+        'Open it in Frame sequence.';
+  }
 
   return (
     <section className="frame-tool" aria-label="Frame selection">
@@ -177,6 +270,12 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
               width={loaded.details.width}
               height={loaded.details.height}
               alt={`Frame ${displayPosition + 1} of ${loaded.video.file_name}`}
+              markers={
+                showMarkers
+                  ? draft.points.map((p) => ({ id: p.key, label: p.label, x: p.x, y: p.y }))
+                  : undefined
+              }
+              onPick={placing && atConfirmed ? addPoint : undefined}
             />
             <p className="frame-tool__status" aria-live={playing ? 'off' : 'polite'}>
               {`Frame ${displayPosition + 1} of ${count} · ${formatClock(loaded.timeline.times[displayPosition])} · PTS ${loaded.timeline.pts[displayPosition]}`}
@@ -211,13 +310,27 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
           </div>
           <aside className="frame-tool__side">
             <AnalysisFramePanel
+              annotationEditor={
+                <AnnotationEditor
+                  draft={draft}
+                  onChange={setDraft}
+                  placing={placing}
+                  onPlacingChange={setPlacing}
+                  canPlace={atConfirmed}
+                />
+              }
+              canSave={confirmed !== null && dirty && !saving}
+              saveLabel={saveLabel}
+              saveMessage={saveMessage}
+              saveError={saveError}
+              onSave={() => void save()}
               canSelect={frameReady}
               selected={selected}
               confirmed={confirmed}
               contactMode={contactMode}
               contactRadius={contactRadius}
               onSelect={selectFrame}
-              onConfirm={() => setConfirmed(selected)}
+              onConfirm={confirmSelected}
               onJumpToSelected={() => {
                 if (selected !== null) goTo(selected.position);
               }}

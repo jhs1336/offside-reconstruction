@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Viewer } from './scene/Viewer';
 import { FrameSelector } from './video/FrameSelector';
+import { SequenceViewer } from './video/SequenceViewer';
 import './App.css';
 
-type AppView = 'frames' | 'scene';
+type AppView = 'frames' | 'sequence' | 'scene';
 
 /**
  * Both views stay mounted so switching keeps their state (the loaded video,
@@ -23,6 +24,13 @@ function App() {
         </button>
         <button
           type="button"
+          aria-pressed={view === 'sequence'}
+          onClick={() => setView('sequence')}
+        >
+          Frame sequence
+        </button>
+        <button
+          type="button"
           aria-pressed={view === 'scene'}
           onClick={() => setView('scene')}
         >
@@ -31,6 +39,9 @@ function App() {
       </nav>
       <div hidden={view !== 'frames'}>
         <FrameSelector active={view === 'frames'} />
+      </div>
+      <div hidden={view !== 'sequence'}>
+        <SequenceViewer active={view === 'sequence'} />
       </div>
       <div hidden={view !== 'scene'}>
         <Viewer active={view === 'scene'} />

@@ -81,7 +81,7 @@ async function errorDetail(response: Response): Promise<string> {
   return `${response.status} ${response.statusText}`.trim();
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, init);

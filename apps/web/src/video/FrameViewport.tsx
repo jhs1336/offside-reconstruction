@@ -8,6 +8,18 @@ import {
   zoomAt,
   type ViewTransform,
 } from './zoom';
+import { viewportToSource } from './annotations';
+
+/** A point drawn on the frame, in original-video pixel coordinates. */
+export interface ViewportMarker {
+  readonly id: string;
+  readonly label: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** A press that moves less than this is a click, not a drag. */
+const CLICK_SLOP_PX = 4;
 
 const WHEEL_SENSITIVITY = 0.0015;
 const LINE_HEIGHT_PX = 16;
@@ -20,15 +32,26 @@ interface FrameViewportProps {
   readonly width: number;
   readonly height: number;
   readonly alt: string;
+  /** Points to draw over the frame. */
+  readonly markers?: readonly ViewportMarker[];
+  /** When set, a click reports the original-video pixel under the cursor. */
+  readonly onPick?: (point: { x: number; y: number }) => void;
 }
 
 /**
  * Shows one frame with wheel/button zoom and drag-to-pan.
  * Double-click resets the zoom. Remount (change `key`) to reset per video.
  */
-export function FrameViewport({ src, width, height, alt }: FrameViewportProps) {
+export function FrameViewport({ src, width, height, alt, markers, onPick }: FrameViewportProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const press = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    moved: boolean;
+  } | null>(null);
   const [view, setView] = useState<ViewTransform>(IDENTITY);
 
   // React attaches wheel listeners as passive, so preventDefault (which stops
@@ -56,40 +79,103 @@ export function FrameViewport({ src, width, height, alt }: FrameViewportProps) {
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || view.scale <= MIN_SCALE) return;
+    if (event.button !== 0) return;
+    if (view.scale <= MIN_SCALE && onPick === undefined) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    press.current = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+    };
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (d === null || d.id !== event.pointerId) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const dx = event.clientX - d.x;
-    const dy = event.clientY - d.y;
-    drag.current = { id: d.id, x: event.clientX, y: event.clientY };
-    setView((v) => panBy(v, dx, dy, rect.width, rect.height));
+    const p = press.current;
+    if (p === null || p.id !== event.pointerId) return;
+    if (Math.hypot(event.clientX - p.startX, event.clientY - p.startY) > CLICK_SLOP_PX) {
+      p.moved = true;
+    }
+    const dx = event.clientX - p.x;
+    const dy = event.clientY - p.y;
+    p.x = event.clientX;
+    p.y = event.clientY;
+    if (p.moved && view.scale > MIN_SCALE) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      setView((v) => panBy(v, dx, dy, rect.width, rect.height));
+    }
   };
 
-  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (drag.current?.id === event.pointerId) drag.current = null;
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const p = press.current;
+    if (p === null || p.id !== event.pointerId) return;
+    press.current = null;
+    if (p.moved || onPick === undefined) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const point = viewportToSource(
+      event.clientX - rect.left,
+      event.clientY - rect.top,
+      view,
+      rect.width,
+      rect.height,
+      width,
+      height,
+    );
+    if (point !== null) onPick(point);
+  };
+
+  const cancelPress = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (press.current?.id === event.pointerId) press.current = null;
   };
 
   const zoomed = view.scale > MIN_SCALE;
+  const classes = ['frame-viewport'];
+  if (zoomed) classes.push('frame-viewport--zoomed');
+  if (onPick !== undefined) classes.push('frame-viewport--picking');
+
+  // Markers share the image's zoom and pan, and are counter-scaled so they
+  // stay the same size on screen.
+  const layer =
+    src && markers && markers.length > 0 ? (
+      <div
+        className="frame-viewport__layer"
+        aria-hidden="true"
+        style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
+      >
+        {markers.map((m, i) => (
+          <span
+            key={m.id}
+            className="frame-viewport__marker"
+            style={{
+              left: `${(m.x / width) * 100}%`,
+              top: `${(m.y / height) * 100}%`,
+              transform: `translate(-50%, -50%) scale(${1 / view.scale})`,
+            }}
+          >
+            <span className="frame-viewport__marker-label">{m.label || String(i + 1)}</span>
+          </span>
+        ))}
+      </div>
+    ) : null;
 
   return (
     <div className="frame-viewport-wrap">
       <div
         ref={ref}
-        className={zoomed ? 'frame-viewport frame-viewport--zoomed' : 'frame-viewport'}
+        className={classes.join(' ')}
         style={{ width: `min(100%, calc(68vh * ${width / height}))`, aspectRatio: `${width} / ${height}` }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onDoubleClick={() => setView(IDENTITY)}
+        onPointerUp={onPointerUp}
+        onPointerCancel={cancelPress}
+        // While placing points, a double-click would add two points, so it
+        // does not reset the zoom. The Reset zoom button still works.
+        onDoubleClick={onPick === undefined ? () => setView(IDENTITY) : undefined}
       >
         {src ? (
+          <>
           <img
             className="frame-viewport__image"
             src={src}
@@ -100,6 +186,8 @@ export function FrameViewport({ src, width, height, alt }: FrameViewportProps) {
               imageRendering: view.scale >= PIXELATED_SCALE ? 'pixelated' : 'auto',
             }}
           />
+          {layer}
+          </>
         ) : (
           <div className="frame-viewport__empty">Loading frame…</div>
         )}

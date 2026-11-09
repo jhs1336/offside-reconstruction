@@ -43,7 +43,7 @@ def _registry(request: Request) -> VideoRegistry:
     return request.app.state.video_registry
 
 
-def _summary(entry: VideoEntry) -> VideoSummary:
+def video_summary(entry: VideoEntry) -> VideoSummary:
     details = None
     if entry.status == "ready" and entry.probe is not None and entry.reader is not None:
         probe, index = entry.probe, entry.reader.index
@@ -117,13 +117,17 @@ def register_video(body: RegisterVideoRequest, request: Request) -> VideoSummary
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
     except MediaPathError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    return _summary(_registry(request).register(path, body.source.kind))
+    try:
+        entry = _registry(request).register(path, body.source.kind)
+    except OSError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot read {path.name}: {exc}") from None
+    return video_summary(entry)
 
 
 @router.get("/{video_id}")
 def get_video(video_id: str, request: Request) -> VideoSummary:
     try:
-        return _summary(_registry(request).get(video_id))
+        return video_summary(_registry(request).get(video_id))
     except VideoNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown video id.") from None
 
@@ -176,8 +180,8 @@ def _image_response(
         content=encode_image(resized.image, fmt, quality),
         media_type=_MEDIA_TYPES[fmt],
         headers={
-            # Video ids are never reused within a process, so a frame image
-            # for a given id and PTS never changes.
+            # Video ids come from the file's content, so a frame image for a
+            # given id and PTS does not change.
             "Cache-Control": "private, max-age=3600",
             "X-Frame-Pts": str(frame.pts),
             "X-Frame-Time": repr(frame.time_s),

@@ -5,10 +5,19 @@ decoder. Nothing here assumes ``timestamp == frame_index / frame_rate``.
 """
 
 from .export import ExportedFrame, export_sequence
+from .fingerprint import VideoFingerprint, fingerprint_file
 from .frame_cache import FrameCache
 from .frame_index import FrameIndex, FrameNotFoundError
 from .frames import DecodedFrame, FrameDecodeError, FrameReader
-from .images import ResizedImage, encode_image, fit_size, resize_image, save_image, thumbnail
+from .images import (
+    ResizedImage,
+    encode_image,
+    fit_size,
+    pixel_sha256,
+    resize_image,
+    save_image,
+    thumbnail,
+)
 from .models import (
     AudioStreamInfo,
     ContainerInfo,
@@ -41,9 +50,12 @@ __all__ = [
     "FrameReader",
     "FrameTiming",
     "ResizedImage",
+    "VideoFingerprint",
     "encode_image",
     "export_sequence",
+    "fingerprint_file",
     "fit_size",
+    "pixel_sha256",
     "resize_image",
     "save_image",
     "thumbnail",
