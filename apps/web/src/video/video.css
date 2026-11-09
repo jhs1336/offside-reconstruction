@@ -1,0 +1,369 @@
+.frame-tool {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 64px 24px 24px;
+  background: #0b1020;
+  color: #f3f4f6;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+  /* Native controls (dropdown lists, scrollbars, range inputs) use the dark
+     system palette. Without this, an open <select> list is drawn white on a
+     light-theme OS while it inherits the page's light text. */
+  color-scheme: dark;
+}
+
+.frame-tool h1 {
+  margin: 0 0 12px;
+  font-size: 20px;
+  letter-spacing: normal;
+  color: #f9fafb;
+}
+
+.frame-tool h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: #f9fafb;
+}
+
+.frame-tool h3 {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9ca3af;
+}
+
+.frame-tool button,
+.frame-tool select,
+.frame-tool input[type='text'] {
+  font: inherit;
+  color: #f3f4f6;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.frame-tool button {
+  cursor: pointer;
+}
+
+/* Options are drawn in a separate popup that ignores the select's
+   translucent background, so give them an opaque one explicitly. */
+.frame-tool select option {
+  background-color: #1f2937;
+  color: #f3f4f6;
+}
+
+.frame-tool select option:checked {
+  background-color: #374151;
+}
+
+.frame-tool button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.frame-tool button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.frame-tool button:focus-visible,
+.frame-tool select:focus-visible,
+.frame-tool input:focus-visible {
+  outline: 2px solid #ffeb3b;
+  outline-offset: 2px;
+}
+
+.frame-tool__load {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.frame-tool__load input {
+  flex: 1 1 420px;
+  min-width: 0;
+  font-family: var(--mono);
+}
+
+.frame-tool__hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.frame-tool__error {
+  margin: 8px 0 0;
+  color: #fca5a5;
+}
+
+.frame-tool__body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.frame-tool__main {
+  flex: 1 1 640px;
+  min-width: 0;
+}
+
+.frame-tool__side {
+  flex: 0 1 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.frame-tool__status {
+  margin: 8px 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Frame viewport */
+.frame-viewport-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.frame-viewport {
+  position: relative;
+  overflow: hidden;
+  background: #000;
+  border-radius: 6px;
+  touch-action: none;
+  user-select: none;
+}
+
+.frame-viewport--zoomed {
+  cursor: grab;
+}
+
+.frame-viewport--zoomed:active {
+  cursor: grabbing;
+}
+
+.frame-viewport__image {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.frame-viewport__empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: #9ca3af;
+}
+
+.frame-viewport__zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.frame-viewport__zoom output {
+  min-width: 48px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Playback */
+.playback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.playback__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.playback__play {
+  min-width: 72px;
+}
+
+.playback__speed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.playback__timeline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.playback__timeline input {
+  flex: 1;
+}
+
+.playback__clock {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #cbd5e1;
+}
+
+/* Side panels */
+.frame-panel {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.frame-panel__facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+
+.frame-panel__facts dt {
+  color: #9ca3af;
+}
+
+.frame-panel__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.frame-panel__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.frame-panel__row label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.frame-tool .frame-panel__primary {
+  background: rgba(255, 235, 59, 0.18);
+  border-color: rgba(255, 235, 59, 0.6);
+}
+
+.frame-panel__note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.frame-panel__warnings {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #fcd34d;
+}
+
+/* Contact-frame strip */
+.contact-strip {
+  margin-top: 12px;
+}
+
+.contact-strip ol {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 4px;
+  overflow-x: auto;
+  list-style: none;
+}
+
+.frame-tool .contact-strip__frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.contact-strip__frame img {
+  display: block;
+  width: 160px;
+  height: auto;
+  border-radius: 3px;
+}
+
+.frame-tool .contact-strip__frame--selected {
+  border-color: #ffeb3b;
+}
+
+.frame-tool .contact-strip__frame--current {
+  outline: 2px solid #42a5f5;
+  outline-offset: 1px;
+}
+
+.contact-strip__offset {
+  font-weight: 600;
+}
+
+.contact-strip__time,
+.contact-strip__delta {
+  color: #cbd5e1;
+}
+
+/* Switch between the 3D viewer and the frame selection tool */
+.app-nav {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  z-index: 30;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  transform: translateX(-50%);
+  border-radius: 8px;
+  background: rgba(10, 12, 20, 0.8);
+  font-family: var(--sans);
+  font-size: 13px;
+  backdrop-filter: blur(6px);
+}
+
+.app-nav button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font: inherit;
+  cursor: pointer;
+}
+
+.app-nav button[aria-pressed='true'] {
+  background: rgba(255, 255, 255, 0.16);
+  color: #f9fafb;
+}
+
+.app-nav button:focus-visible {
+  outline: 2px solid #ffeb3b;
+  outline-offset: 2px;
+}

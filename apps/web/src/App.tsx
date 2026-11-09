@@ -1,8 +1,42 @@
+import { useState } from 'react';
 import { Viewer } from './scene/Viewer';
+import { FrameSelector } from './video/FrameSelector';
 import './App.css';
 
+type AppView = 'frames' | 'scene';
+
+/**
+ * Both views stay mounted so switching keeps their state (the loaded video,
+ * the selected frame, the 3D display options). The hidden view is paused.
+ */
 function App() {
-  return <Viewer />;
+  const [view, setView] = useState<AppView>('frames');
+  return (
+    <>
+      <nav className="app-nav" aria-label="Views">
+        <button
+          type="button"
+          aria-pressed={view === 'frames'}
+          onClick={() => setView('frames')}
+        >
+          Frame selection
+        </button>
+        <button
+          type="button"
+          aria-pressed={view === 'scene'}
+          onClick={() => setView('scene')}
+        >
+          3D viewer
+        </button>
+      </nav>
+      <div hidden={view !== 'frames'}>
+        <FrameSelector active={view === 'frames'} />
+      </div>
+      <div hidden={view !== 'scene'}>
+        <Viewer active={view === 'scene'} />
+      </div>
+    </>
+  );
 }
 
 export default App;

@@ -180,6 +180,20 @@ def test_cli_normalize_succeeds_without_writing_when_nothing_is_needed(
     assert captured.err == ""
 
 
+def test_cli_export_writes_frames_and_refuses_a_full_folder(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "export"
+    args = ["export", str(clips["vfr"]), "0.3", str(out), "--before", "1", "--after", "1"]
+
+    assert main(args) == 0
+    assert len(list(out.glob("*.png"))) == 3
+    assert "PTS" in capsys.readouterr().out
+
+    assert main(args) == 1
+    assert "not empty" in capsys.readouterr().err
+
+
 def test_cli_normalize_remuxes_a_transport_stream(
     clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

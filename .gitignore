@@ -70,7 +70,7 @@ apps/*/coverage/
 data/*
 !data/.gitkeep
 
-PROJECT_PLAN.md
+#PROJECT_PLAN.md
 
 # ============================================
 # Model checkpoints & weights

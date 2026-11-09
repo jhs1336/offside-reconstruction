@@ -29,7 +29,7 @@ import {
  * All display state is cosmetic and lives here; the scene data (players,
  * ball) is passed down unchanged.
  */
-export function Viewer() {
+export function Viewer({ active = true }: { readonly active?: boolean }) {
   const pitch = DEFAULT_PITCH;
   const centreX = pitch.length / 2;
 
@@ -79,7 +79,8 @@ export function Viewer() {
 
   return (
     <div className="viewer">
-      <Canvas shadows dpr={[1, 2]}>
+      {/* Stop rendering while the viewer is hidden behind another view. */}
+      <Canvas shadows dpr={[1, 2]} frameloop={active ? 'always' : 'never'}>
         <PerspectiveCamera
           makeDefault
           fov={45}

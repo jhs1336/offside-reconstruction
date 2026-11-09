@@ -1,10 +1,30 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+
+from .media import default_media_roots
+from .video_registry import VideoRegistry
+from .videos import router as videos_router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.media_roots = default_media_roots()
+    app.state.video_registry = VideoRegistry()
+    try:
+        yield
+    finally:
+        app.state.video_registry.close()
+
 
 app = FastAPI(
     title="offside-reconstruction",
     version="0.1.0",
     description="Backend for the offside reconstruction pipeline.",
+    lifespan=lifespan,
 )
+app.include_router(videos_router)
 
 
 @app.get("/health", tags=["meta"])
