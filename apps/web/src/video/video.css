@@ -331,6 +331,194 @@
   color: #cbd5e1;
 }
 
+/* Annotation markers over the frame */
+.frame-viewport--picking {
+  cursor: crosshair;
+}
+
+.frame-viewport__layer {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.frame-viewport__marker {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #ffeb3b;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  transform-origin: center;
+}
+
+.frame-viewport__marker-label {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(10, 12, 20, 0.8);
+  color: #ffeb3b;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Annotation editor */
+.annotation-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.annotation-editor__note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.frame-tool textarea {
+  font: inherit;
+  color: #f3f4f6;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 6px 10px;
+  resize: vertical;
+}
+
+.frame-tool textarea:focus-visible {
+  outline: 2px solid #ffeb3b;
+  outline-offset: 2px;
+}
+
+.annotation-editor__points {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.annotation-editor__points li {
+  display: grid;
+  grid-template-columns: 20px 1fr auto auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.frame-tool .annotation-editor__points input {
+  min-width: 0;
+  padding: 3px 6px;
+}
+
+.frame-tool .annotation-editor__points button {
+  padding: 2px 8px;
+}
+
+.annotation-editor__index {
+  color: #ffeb3b;
+  font-weight: 600;
+  text-align: center;
+}
+
+.annotation-editor__coords {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+/* Stored incident list and details */
+.incident-list__header {
+  justify-content: space-between;
+}
+
+.incident-list__header h2 {
+  margin: 0;
+}
+
+.incident-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.frame-tool .incident-list__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.frame-tool .incident-list__item[aria-current='true'] {
+  border-color: #ffeb3b;
+}
+
+.incident-list__file {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.incident-list__note {
+  color: #cbd5e1;
+}
+
+.incident-list__meta {
+  color: #9ca3af;
+}
+
+.sequence-note {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sequence-points {
+  margin: 8px 0;
+  padding-left: 20px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sequence-check {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.sequence-check p,
+.sequence-check ul {
+  margin: 0;
+}
+
+.sequence-check ul {
+  padding-left: 18px;
+}
+
+.sequence-check--ok {
+  background: rgba(102, 187, 106, 0.15);
+  color: #a7f3d0;
+}
+
+.sequence-check--bad {
+  background: rgba(239, 83, 80, 0.15);
+  color: #fecaca;
+}
+
 /* Switch between the 3D viewer and the frame selection tool */
 .app-nav {
   position: fixed;

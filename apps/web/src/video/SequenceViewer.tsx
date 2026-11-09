@@ -1,0 +1,194 @@
+import { useEffect, useState } from 'react';
+import { ContactStrip } from './ContactStrip';
+import { FrameViewport, type ViewportMarker } from './FrameViewport';
+import { IncidentDetails } from './IncidentDetails';
+import { IncidentList } from './IncidentList';
+import { SequenceStatusMessage } from './SequenceStatusMessage';
+import { incidentFrameUrl, type IncidentRecord } from './incidents-api';
+import { isTyping } from './keys';
+import { clampPosition, formatClock } from './timeline';
+import { useFrameBuffer } from './use-frame-buffer';
+import { useIncidentSequence } from './use-incident-sequence';
+import './video.css';
+
+const RADII = [3, 5, 10, 15, 25];
+
+function markersOf(incident: IncidentRecord): ViewportMarker[] {
+  return incident.annotations.points.map((p) => ({ id: p.id, label: p.label, x: p.x, y: p.y }));
+}
+
+function offsetText(offset: number): string {
+  if (offset === 0) return 'Incident frame';
+  return `${offset > 0 ? '+' : ''}${offset} frame${Math.abs(offset) === 1 ? '' : 's'}`;
+}
+
+/**
+ * Inspect the frames around a stored incident. Frames are decoded from the
+ * original video by PTS, and the reopened video is checked against the
+ * stored frame before the sequence is shown.
+ */
+export function SequenceViewer({ active = true }: { readonly active?: boolean }) {
+  const { incident, video, timeline, verification, status, error, open } = useIncidentSequence();
+  const [position, setPosition] = useState(0);
+  const [radius, setRadius] = useState(10);
+
+  const loaded =
+    status === 'ready' && incident !== null && video !== null && timeline !== null
+      ? { incident, video, timeline }
+      : null;
+  const centre = loaded ? (loaded.timeline.positionOf.get(loaded.incident.timing.pts) ?? null) : null;
+  const count = loaded?.timeline.pts.length ?? 0;
+
+  // Jump to the incident frame each time a sequence finishes loading.
+  const sequenceKey = loaded ? `${loaded.incident.id}:${loaded.video.id}` : null;
+  const [positionedFor, setPositionedFor] = useState<string | null>(null);
+  if (sequenceKey !== positionedFor) {
+    setPositionedFor(sequenceKey);
+    if (centre !== null) setPosition(centre);
+  }
+
+  const { shown, error: frameError } = useFrameBuffer({
+    videoId: loaded?.video.id ?? null,
+    timeline: loaded?.timeline ?? null,
+    position,
+    playing: false,
+  });
+
+  const isLoaded = loaded !== null;
+  useEffect(() => {
+    if (!active || !isLoaded) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (isTyping(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        const delta = event.key === 'ArrowLeft' ? -1 : 1;
+        setPosition((p) => clampPosition(p + delta, count));
+      } else if (event.key === 'Home' && centre !== null) {
+        event.preventDefault();
+        setPosition(centre);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, isLoaded, count, centre]);
+
+  const atIncident =
+    loaded !== null &&
+    shown !== null &&
+    shown.position === position &&
+    shown.pts === loaded.incident.timing.pts;
+
+  return (
+    <section className="frame-tool" aria-label="Frame sequence viewer">
+      <header className="frame-tool__header">
+        <h1>Frame sequence</h1>
+        <p className="frame-tool__hint">
+          Stored incidents and the frames around them, decoded from the original video by PTS.
+        </p>
+      </header>
+      <div className="frame-tool__body">
+        <div className="frame-tool__main">
+          <SequenceStatusMessage
+            status={status}
+            error={error}
+            incident={incident}
+            fileName={video?.file_name ?? incident?.video.file_name ?? null}
+          />
+          {status === 'unavailable' && incident !== null ? (
+            <FrameViewport
+              key={`stored:${incident.id}`}
+              src={incidentFrameUrl(incident.id)}
+              width={incident.frame_image.width}
+              height={incident.frame_image.height}
+              alt="Stored incident frame"
+              markers={markersOf(incident)}
+            />
+          ) : null}
+          {loaded !== null ? (
+            <>
+              <FrameViewport
+                key={sequenceKey ?? undefined}
+                src={shown?.url ?? null}
+                width={loaded.video.details?.width ?? loaded.incident.frame_image.width}
+                height={loaded.video.details?.height ?? loaded.incident.frame_image.height}
+                alt={`Frame ${position + 1} of ${loaded.video.file_name}`}
+                markers={atIncident ? markersOf(loaded.incident) : undefined}
+              />
+              <p className="frame-tool__status" aria-live="polite">
+                {centre !== null ? `${offsetText(position - centre)} · ` : ''}
+                {`Frame ${position + 1} of ${count} · ${formatClock(loaded.timeline.times[position])} · PTS ${loaded.timeline.pts[position]}`}
+                {shown?.position === position ? '' : ' · loading…'}
+              </p>
+              {frameError ? <p className="frame-tool__error">{frameError}</p> : null}
+              <div className="playback__buttons" role="group" aria-label="Sequence navigation">
+                <button
+                  type="button"
+                  aria-label="Previous frame"
+                  disabled={position <= 0}
+                  onClick={() => setPosition((p) => clampPosition(p - 1, count))}
+                >
+                  ◀ 1
+                </button>
+                <button
+                  type="button"
+                  disabled={centre === null || position === centre}
+                  onClick={() => {
+                    if (centre !== null) setPosition(centre);
+                  }}
+                >
+                  Incident frame
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next frame"
+                  disabled={position >= count - 1}
+                  onClick={() => setPosition((p) => clampPosition(p + 1, count))}
+                >
+                  1 ▶
+                </button>
+                <label className="playback__speed">
+                  Each side
+                  <select value={radius} onChange={(event) => setRadius(Number(event.target.value))}>
+                    {RADII.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <p className="frame-tool__hint">
+                ← → step one frame · Home returns to the incident frame · scroll to zoom
+              </p>
+              {centre !== null ? (
+                <ContactStrip
+                  videoId={loaded.video.id}
+                  timeline={loaded.timeline}
+                  centre={centre}
+                  current={position}
+                  radius={radius}
+                  onPick={setPosition}
+                />
+              ) : (
+                <p className="frame-tool__error">
+                  The stored PTS is not in the reopened video, so the sequence cannot be centred
+                  on it.
+                </p>
+              )}
+            </>
+          ) : null}
+        </div>
+        <aside className="frame-tool__side">
+          <IncidentList
+            active={active}
+            selectedId={incident?.id ?? null}
+            onOpen={(id) => void open(id)}
+          />
+          {incident !== null ? (
+            <IncidentDetails incident={incident} verification={verification} />
+          ) : null}
+        </aside>
+      </div>
+    </section>
+  );
+}

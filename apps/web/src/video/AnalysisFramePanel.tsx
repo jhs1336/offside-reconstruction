@@ -1,6 +1,14 @@
+import type { ReactNode } from 'react';
 import { describeChoice, sameFrame, type FrameChoice } from './timeline';
 
 interface AnalysisFramePanelProps {
+  /** Editor shown once a frame is confirmed. */
+  readonly annotationEditor: ReactNode;
+  readonly canSave: boolean;
+  readonly saveLabel: string;
+  readonly saveMessage: string | null;
+  readonly saveError: string | null;
+  readonly onSave: () => void;
   readonly canSelect: boolean;
   readonly selected: FrameChoice | null;
   readonly confirmed: FrameChoice | null;
@@ -17,6 +25,12 @@ const RADII = [1, 2, 3, 4, 5];
 
 /** Select a frame, confirm it as the analysis frame, and inspect its neighbours. */
 export function AnalysisFramePanel({
+  annotationEditor,
+  canSave,
+  saveLabel,
+  saveMessage,
+  saveError,
+  onSave,
   canSelect,
   selected,
   confirmed,
@@ -58,10 +72,30 @@ export function AnalysisFramePanel({
         <p className="frame-panel__note">The selected frame differs from the confirmed one.</p>
       ) : null}
       {confirmed ? (
-        <p className="frame-panel__note" role="status">
-          Confirmed analysis frame: {describeChoice(confirmed)}. Held in memory only; it is not
-          saved and is lost on reload.
-        </p>
+        <>
+          <h3>Annotations</h3>
+          {annotationEditor}
+          <div className="frame-panel__row">
+            <button
+              type="button"
+              className="frame-panel__primary"
+              disabled={!canSave}
+              onClick={onSave}
+            >
+              {saveLabel}
+            </button>
+          </div>
+          {saveMessage ? (
+            <p className="frame-panel__note" role="status">
+              {saveMessage}
+            </p>
+          ) : null}
+          {saveError ? (
+            <p className="frame-tool__error" role="alert">
+              {saveError}
+            </p>
+          ) : null}
+        </>
       ) : null}
 
       <h3>Contact-frame inspection</h3>
