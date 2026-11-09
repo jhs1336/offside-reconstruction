@@ -65,6 +65,14 @@ apps/*/coverage/
 
 
 # ============================================
+# Data (raw videos, datasets, intermediate artifacts)
+# ============================================
+data/*
+!data/.gitkeep
+
+PROJECT_PLAN.md
+
+# ============================================
 # Model checkpoints & weights
 # ============================================
 checkpoints/
