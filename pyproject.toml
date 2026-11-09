@@ -21,6 +21,11 @@ dev = [
     "pytest>=9.2.0",
 ]
 
+[tool.pytest.ini_options]
+# Run from the repo root so `import backend` works in tests.
+pythonpath = ["."]
+testpaths = ["tests"]
+
 [project.optional-dependencies]
 # The floor on torch/torchvision is low enough to satisfy every backend index
 # (cu128's newest is 2.11, xpu's is 2.15). The resolver picks the highest
