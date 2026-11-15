@@ -1,0 +1,248 @@
+/* Manual pitch calibration. Row 1: frame and pitch diagram, half each.
+   Row 2: landmark controls, fit results and the incident list. The editor's
+   wrapper uses display: contents so its children join this grid. */
+.calibration-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(240px, 300px);
+  gap: 12px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.calibration-layout > .calibration {
+  display: contents;
+}
+
+.calibration__views {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.calibration__controls {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.calibration__results {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.calibration-layout__incidents {
+  grid-column: 3;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (max-width: 1100px) {
+  .calibration-layout,
+  .calibration__views {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .calibration__views,
+  .calibration__controls,
+  .calibration__results,
+  .calibration-layout__incidents {
+    grid-column: auto;
+    grid-row: auto;
+  }
+}
+
+.calibration__approximate {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.12);
+  color: #fcd34d;
+  font-size: 12px;
+}
+
+/* The frame keeps its aspect ratio inside the column. */
+.calibration__frame .frame-viewport {
+  width: 100% !important;
+}
+
+.calibration-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.calibration-overlay__line {
+  fill: none;
+  stroke: rgba(56, 189, 248, 0.85);
+  stroke-linejoin: round;
+}
+
+.calibration-overlay__line--active {
+  stroke: #ffeb3b;
+}
+
+.calibration-overlay__predicted {
+  fill: none;
+  stroke: rgba(56, 189, 248, 0.95);
+}
+
+.calibration-overlay__residual {
+  stroke: #f87171;
+}
+
+.frame-viewport__marker--active {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.4);
+}
+
+.frame-viewport__marker--rejected {
+  border-color: #f87171;
+}
+
+.frame-viewport__marker--rejected .frame-viewport__marker-label {
+  color: #f87171;
+}
+
+.pitch-diagram {
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.pitch-diagram img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pitch-diagram svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.pitch-diagram__line {
+  fill: none;
+  stroke: #ffeb3b;
+  stroke-width: 7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  opacity: 0.9;
+}
+
+.pitch-diagram__landmark {
+  cursor: pointer;
+}
+
+.pitch-diagram__landmark circle {
+  fill: rgba(15, 23, 42, 0.55);
+  stroke: #e5e7eb;
+  stroke-width: 3;
+}
+
+.pitch-diagram__landmark:hover circle {
+  stroke: #38bdf8;
+}
+
+.pitch-diagram__landmark--placed circle {
+  fill: #ffeb3b;
+  stroke: #0b1020;
+}
+
+.pitch-diagram__landmark--rejected circle {
+  fill: #f87171;
+}
+
+.pitch-diagram__landmark--approximate circle {
+  stroke: #fcd34d;
+  stroke-dasharray: 4 3;
+}
+
+.pitch-diagram__landmark--active circle {
+  stroke: #38bdf8;
+  stroke-width: 5;
+}
+
+.pitch-diagram__landmark text {
+  fill: #ffeb3b;
+  font: 600 26px var(--sans);
+  paint-order: stroke;
+  stroke: #0b1020;
+  stroke-width: 5;
+  pointer-events: none;
+}
+
+.calibration__picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.calibration-rating--good {
+  color: #86efac;
+}
+
+.calibration-rating--fair,
+.calibration-rating--unchecked {
+  color: #fcd34d;
+}
+
+.calibration-rating--poor {
+  color: #fca5a5;
+}
+
+.calibration-points {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calibration-points th,
+.calibration-points td {
+  padding: 3px 6px;
+  text-align: left;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.calibration-points th {
+  color: #9ca3af;
+  font-weight: 600;
+}
+
+.frame-tool .calibration-points button {
+  padding: 1px 6px;
+}
+
+.frame-tool .calibration-points .calibration-points__name {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.calibration-points__row--active td {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.calibration-points__row--rejected td,
+.calibration-points__flag {
+  color: #fca5a5;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

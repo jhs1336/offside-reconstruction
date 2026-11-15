@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from .calibration import router as calibration_router
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
 from .media import REPO_ROOT, default_media_roots
@@ -39,6 +40,7 @@ app = FastAPI(
 )
 app.include_router(videos_router)
 app.include_router(incidents_router)
+app.include_router(calibration_router)
 
 
 @app.get("/health", tags=["meta"])

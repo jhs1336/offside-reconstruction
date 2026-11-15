@@ -104,9 +104,7 @@ The script will fetch the current pinned checkpoints into `models/` and verify h
 
 ## Running the backend
 
-> **Not yet implemented.** The backend module (`app/`) hasn't been scaffolded yet. The commands below describe the intended workflow.
-
-The backend will be a FastAPI app served by uvicorn. Add the server dependency with:
+The backend is a FastAPI app served by uvicorn. Add the server dependency with:
 
 ```powershell
 uv add "fastapi[standard]"
@@ -115,8 +113,13 @@ uv add "fastapi[standard]"
 That pulls in the `fastapi` CLI (uvicorn + reloader + friends). Then from the repo root:
 
 ```powershell
-uv run fastapi dev backend/api/main.py       # dev server with autoreload on http://127.0.0.1:8000
-uv run fastapi run backend/api/main.py       # production-style, no reload
+uv run --no-sync fastapi dev backend/api/main.py       # dev server with autoreload on http://127.0.0.1:8000
+uv run --no-sync fastapi run backend/api/main.py       # production-style, no reload
+```
+If blocked by windows services:
+```powershell
+uv run --no-sync python -m fastapi dev backend/api/main.py
+uv run --no-sync python -m fastapi run backend/api/main.py
 ```
 
 Interactive API docs will be at `http://127.0.0.1:8000/docs` (Swagger UI) and `/redoc`.

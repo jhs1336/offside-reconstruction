@@ -1,0 +1,67 @@
+import { useEffect, useState } from 'react';
+import { solveCalibration, type CalibrationFit, type CalibrationPointInput } from './calibration-api';
+
+/** Wait this long after the last click before refitting. */
+const DEBOUNCE_MS = 150;
+
+export interface CalibrationFitState {
+  readonly fit: CalibrationFit | null;
+  readonly error: string | null;
+  /** True while a refit for the current points is outstanding. */
+  readonly pending: boolean;
+}
+
+interface Result {
+  readonly fit: CalibrationFit | null;
+  readonly error: string | null;
+  /** The points this result answers; compared by identity. */
+  readonly points: readonly CalibrationPointInput[] | null;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Refit the homography on the backend whenever the points change. Only the
+ * newest request's answer is kept, so a slow fit never overwrites a newer
+ * one. The previous fit stays on screen until the new one arrives.
+ */
+export function useCalibrationFit(
+  width: number,
+  height: number,
+  points: readonly CalibrationPointInput[],
+): CalibrationFitState {
+  const [result, setResult] = useState<Result>({
+    fit: null,
+    error: null,
+    points: null,
+    width: 0,
+    height: 0,
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      solveCalibration(width, height, points, controller.signal).then(
+        (fit) => setResult({ fit, error: null, points, width, height }),
+        (err: unknown) => {
+          if (controller.signal.aborted) return;
+          setResult((r) => ({
+            fit: r.fit,
+            error: err instanceof Error ? err.message : String(err),
+            points,
+            width,
+            height,
+          }));
+        },
+      );
+    }, DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [width, height, points]);
+
+  // Derived during render: pending until a result for exactly these inputs.
+  const pending = result.points !== points || result.width !== width || result.height !== height;
+  return { fit: result.fit, error: result.error, pending };
+}
