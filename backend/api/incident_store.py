@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .calibration_models import CalibrationRecord
 from .incident_models import (
     AnnotationPoint,
     Annotations,
@@ -29,6 +30,7 @@ from .incident_models import (
 
 RECORD_NAME = "incident.json"
 FRAME_NAME = "frame.png"
+CALIBRATION_NAME = "calibration.json"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -120,6 +122,26 @@ class IncidentStore:
             temp.write_text(updated.model_dump_json(indent=2), encoding="utf-8")
             os.replace(temp, path)
         return updated
+
+    def get_calibration(self, incident_id: str) -> CalibrationRecord:
+        path = self._folder(incident_id) / CALIBRATION_NAME
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise IncidentNotFoundError(incident_id) from None
+        return CalibrationRecord.model_validate(json.loads(text))
+
+    def save_calibration(self, record: CalibrationRecord) -> CalibrationRecord:
+        """Replace the incident's calibration atomically."""
+        with self._lock:
+            folder = self._folder(record.incident_id)
+            if not (folder / RECORD_NAME).is_file():
+                raise IncidentNotFoundError(record.incident_id)
+            path = folder / CALIBRATION_NAME
+            temp = path.with_suffix(".json.tmp")
+            temp.write_text(record.model_dump_json(indent=2), encoding="utf-8")
+            os.replace(temp, path)
+        return record
 
     def list(self) -> list[IncidentSummary]:
         if not self.root.is_dir():

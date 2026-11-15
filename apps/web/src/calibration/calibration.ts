@@ -1,0 +1,124 @@
+import type {
+  CalibrationPointInput,
+  Landmark,
+  Matrix3,
+  PitchDimensions,
+  Point2,
+} from './calibration-api';
+
+/**
+ * Map (a, b) through a row-major 3x3 homography. Null when the point maps
+ * to the horizon (projective depth 0) or behind it.
+ */
+export function applyHomography(h: Matrix3, a: number, b: number): Point2 | null {
+  const w = h[2][0] * a + h[2][1] * b + h[2][2];
+  if (!(w > 1e-12)) return null;
+  return [(h[0][0] * a + h[0][1] * b + h[0][2]) / w, (h[1][0] * a + h[1][1] * b + h[1][2]) / w];
+}
+
+/**
+ * Where the pitch outline sits in `assets/pitch.png` (1280x812), measured
+ * from the centres of its painted lines. The drawing is to scale, so pitch
+ * metres map to diagram pixels linearly: x to the right, z down.
+ */
+export const DIAGRAM = {
+  width: 1280,
+  height: 812,
+  left: 40.5,
+  top: 20.5,
+  right: 1238.5,
+  bottom: 790.5,
+} as const;
+
+export function pitchToDiagram(
+  x: number,
+  z: number,
+  d: Pick<PitchDimensions, 'length' | 'width'>,
+): Point2 {
+  return [
+    DIAGRAM.left + (x / d.length) * (DIAGRAM.right - DIAGRAM.left),
+    DIAGRAM.top + (z / d.width) * (DIAGRAM.bottom - DIAGRAM.top),
+  ];
+}
+
+/** SVG path data for a polyline. */
+export function pathData(points: readonly Point2[]): string {
+  return points
+    .map(([a, b], i) => `${i === 0 ? 'M' : 'L'}${a.toFixed(2)} ${b.toFixed(2)}`)
+    .join(' ');
+}
+
+/** Add a point, or move it if its landmark is already placed. */
+export function upsertPoint(
+  points: readonly CalibrationPointInput[],
+  point: CalibrationPointInput,
+): CalibrationPointInput[] {
+  const i = points.findIndex((p) => p.landmark_id === point.landmark_id);
+  if (i < 0) return [...points, point];
+  return points.map((p, j) => (j === i ? point : p));
+}
+
+export function removePoint(
+  points: readonly CalibrationPointInput[],
+  landmarkId: string,
+): CalibrationPointInput[] {
+  return points.filter((p) => p.landmark_id !== landmarkId);
+}
+
+/**
+ * After placing `currentId`, the next unplaced landmark in the same group
+ * (wrapping round), so the corners of a penalty area can be clicked in turn.
+ * Null when the whole group is placed.
+ */
+export function nextLandmark(
+  landmarks: readonly Landmark[],
+  placed: ReadonlySet<string>,
+  currentId: string,
+): string | null {
+  const current = landmarks.find((l) => l.id === currentId);
+  if (current === undefined) return null;
+  const group = landmarks.filter((l) => l.group === current.group);
+  const start = group.findIndex((l) => l.id === currentId);
+  for (let k = 1; k < group.length; k += 1) {
+    const candidate = group[(start + k) % group.length];
+    if (!placed.has(candidate.id)) return candidate.id;
+  }
+  return null;
+}
+
+/**
+ * The landmark to select after a click places `placedId`. Moving a point
+ * that was already placed keeps it selected so it can be nudged again;
+ * placing a new one moves on to the next unplaced landmark in its group.
+ */
+export function landmarkAfterPlacing(
+  landmarks: readonly Landmark[],
+  before: readonly CalibrationPointInput[],
+  after: readonly CalibrationPointInput[],
+  placedId: string,
+): string {
+  if (before.some((p) => p.landmark_id === placedId)) return placedId;
+  const done = new Set(after.map((p) => p.landmark_id));
+  return nextLandmark(landmarks, done, placedId) ?? placedId;
+}
+
+/** Landmarks in their template order, grouped for a <select>. */
+export function groupLandmarks(landmarks: readonly Landmark[]): [string, Landmark[]][] {
+  const groups = new Map<string, Landmark[]>();
+  for (const l of landmarks) {
+    const list = groups.get(l.group);
+    if (list) list.push(l);
+    else groups.set(l.group, [l]);
+  }
+  return [...groups.entries()];
+}
+
+export function samePoints(
+  a: readonly CalibrationPointInput[],
+  b: readonly CalibrationPointInput[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((p, i) => p.landmark_id === b[i].landmark_id && p.u === b[i].u && p.v === b[i].v)
+  );
+}

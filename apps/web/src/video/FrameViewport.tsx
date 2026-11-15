@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
 import {
   IDENTITY,
   MAX_SCALE,
@@ -16,6 +22,8 @@ export interface ViewportMarker {
   readonly label: string;
   readonly x: number;
   readonly y: number;
+  /** `active` highlights the marker; `rejected` shows it as an outlier. */
+  readonly tone?: 'active' | 'rejected';
 }
 
 /** A press that moves less than this is a click, not a drag. */
@@ -36,13 +44,26 @@ interface FrameViewportProps {
   readonly markers?: readonly ViewportMarker[];
   /** When set, a click reports the original-video pixel under the cursor. */
   readonly onPick?: (point: { x: number; y: number }) => void;
+  /**
+   * Drawn over the frame with the same zoom and pan, below the markers.
+   * Use an SVG with `viewBox="0 0 width height"` to draw in source pixels.
+   */
+  readonly overlay?: ReactNode;
 }
 
 /**
  * Shows one frame with wheel/button zoom and drag-to-pan.
  * Double-click resets the zoom. Remount (change `key`) to reset per video.
  */
-export function FrameViewport({ src, width, height, alt, markers, onPick }: FrameViewportProps) {
+export function FrameViewport({
+  src,
+  width,
+  height,
+  alt,
+  markers,
+  onPick,
+  overlay,
+}: FrameViewportProps) {
   const ref = useRef<HTMLDivElement>(null);
   const press = useRef<{
     id: number;
@@ -147,7 +168,9 @@ export function FrameViewport({ src, width, height, alt, markers, onPick }: Fram
         {markers.map((m, i) => (
           <span
             key={m.id}
-            className="frame-viewport__marker"
+            className={
+              m.tone ? `frame-viewport__marker frame-viewport__marker--${m.tone}` : 'frame-viewport__marker'
+            }
             style={{
               left: `${(m.x / width) * 100}%`,
               top: `${(m.y / height) * 100}%`,
@@ -186,6 +209,15 @@ export function FrameViewport({ src, width, height, alt, markers, onPick }: Fram
               imageRendering: view.scale >= PIXELATED_SCALE ? 'pixelated' : 'auto',
             }}
           />
+          {overlay ? (
+            <div
+              className="frame-viewport__layer"
+              aria-hidden="true"
+              style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
+            >
+              {overlay}
+            </div>
+          ) : null}
           {layer}
           </>
         ) : (
