@@ -138,6 +138,26 @@ pnpm lint       # Oxlint
 
 **Note**: Run the backend and frontend in two terminals during development. The frontend's API base URL will be configured via a `VITE_API_URL` env var once the backend is wired up.
 
+## Automatic pitch-marking detection (classical, experimental)
+
+[`backend/vision/calibration/marking_detection`](./backend/vision/calibration/marking_detection) finds candidate pitch-line segments and their junctions (typed L/T/X) in a still frame using classical image processing only. It does **not** yet say which pitch line a segment is, and it is not yet connected to calibration or the API; manual calibration is unchanged. The comparison of techniques behind it is in [`docs/experiments/classical-pitch-marking-detection.md`](./docs/experiments/classical-pitch-marking-detection.md).
+
+```powershell
+# Draw detected segments/junctions over images (writes <name>.markings.png beside each image)
+uv run --no-sync python -m backend.vision.calibration.marking_detection data/incidents/<id>/frame.png
+# Into a folder, also saving the intermediate masks and the detection as JSON
+uv run --no-sync python -m backend.vision.calibration.marking_detection <images>... --out <dir> --stages --json
+```
+
+### Benchmark against SoccerNet camera-calibration annotations
+
+Expects the SoccerNet calibration frames (`NNNNN.jpg` + `NNNNN.json` + `match_info.json`) in `data/samples/camera-callibration-frames/train` (override with `--data`). Frames are split per match into `dev` (tuning) and `test` (held out, about 20% of matches).
+
+```powershell
+uv run --no-sync python -m backend.vision.evaluation markings --split dev --per-match 1
+uv run --no-sync python -m backend.vision.evaluation markings --split test --per-match 2 --report report.json
+```
+
 ## Tests
 
 ### Backend (pytest)
