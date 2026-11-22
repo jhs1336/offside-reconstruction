@@ -174,6 +174,21 @@ uv run --no-sync python -m backend.vision.calibration.semantic_markings predict 
 uv run --no-sync python -m backend.vision.evaluation semantic --split test --report report.json
 ```
 
+## Hybrid automatic pitch calibration (experimental)
+
+[`backend/vision/calibration/hybrid_calibration`](./backend/vision/calibration/hybrid_calibration) calibrates a frame automatically by combining the two detectors above: the classical detector finds the painted lines to sub-pixel precision, and the semantic network names each line pixel. The named pixels are fitted to the pitch template as a homography plus lens distortion and pitch size. The result is rated `high`, `medium` or `low` confidence from checks the fit can make on itself, with the reasons as warnings. Each result comes with the template drawn through the calibration, and functions that map between image pixels and pitch metres including the lens.
+
+It is not yet connected to the API or the UI; manual calibration is unchanged. It uses the semantic weights above (`models/semantic_markings/semantic_markings.pt`). A 1280×720 frame takes about 0.5–0.9 s on a laptop CPU, after a first call of a few seconds that loads and warms up the network. Design, tuning and results are in [`docs/experiments/hybrid-pitch-calibration.md`](./docs/experiments/hybrid-pitch-calibration.md).
+
+```powershell
+# Calibrate frames: writes <name>.hybrid.png (template over the frame, with the confidence) and, with --json, the full result
+uv run --no-sync python -m backend.vision.calibration.hybrid_calibration data/incidents/<id>/frame.png --json --out <dir>
+# Known pitch size: give it, and keep it fixed instead of measuring it from the frame
+uv run --no-sync python -m backend.vision.calibration.hybrid_calibration <images>... --length 100 --width 64 --fixed-size
+# Benchmark on the held-out test matches, against the network alone and a fit to the annotations themselves
+uv run --no-sync python -m backend.vision.evaluation hybrid --split test --report report.json
+```
+
 ## Tests
 
 ### Backend (pytest)

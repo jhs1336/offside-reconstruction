@@ -12,7 +12,10 @@ Three questions, each scored on its own:
   pitch template into the frame. Each annotated ground marking counts as
   correct at ``t`` when all of its annotated points lie within ``t`` pixels
   of the projected template marking of the same name, in the spirit of the
-  SoccerNet calibration benchmark's accuracy at 5, 10 and 20 pixels.
+  SoccerNet calibration benchmark's accuracy at 5, 10 and 20 pixels. A
+  calibration that models the lens passes its distortion, and
+  ``symmetric`` scoring also accepts the pitch turned end for end, which
+  some views cannot tell apart (SoccerNet's benchmark does the same).
 
 Ground truth comes from ``semantic_markings.labels``. Tolerances are in
 pixels at the source size (960x540 for SoccerNet).
@@ -21,6 +24,7 @@ pixels at the source size (960x540 for SoccerNet).
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -109,7 +113,11 @@ class LineScore:
         return out
 
 
-def _project_class(h: np.ndarray, class_id: str, dims: PitchDimensions) -> np.ndarray | None:
+Distortion = Callable[[np.ndarray], np.ndarray]
+
+
+def _project_class(h: np.ndarray, class_id: str, dims: PitchDimensions,
+                   distortion: Distortion | None = None) -> np.ndarray | None:
     points = line_pitch_points(LINE_BY_ID[class_id], dims)
     if points is None:
         return None
@@ -123,12 +131,24 @@ def _project_class(h: np.ndarray, class_id: str, dims: PitchDimensions) -> np.nd
     front = hg.depths(h, dense) > 1e-6
     if front.sum() < 2:
         return None
-    return hg.apply(h, dense[front])
+    image = hg.apply(h, dense[front])
+    return image if distortion is None else distortion(image)
+
+
+def rotated_half_turn(h_pitch_to_image: np.ndarray, dims: PitchDimensions = DEFAULT_PITCH) -> np.ndarray:
+    """The same camera with the pitch turned end for end (left <-> right and
+    top <-> bottom). The pitch looks the same, so a view that shows neither
+    the far touchline nor the halfway line cannot tell the two apart."""
+    turn = np.array([[-1.0, 0.0, dims.length], [0.0, -1.0, dims.width], [0.0, 0.0, 1.0]])
+    return h_pitch_to_image @ turn
 
 
 @dataclass
 class CalibrationScore:
     tolerances_px: tuple[float, ...] = (5.0, 10.0, 20.0)
+    #: Also try the pitch turned end for end and keep whichever scores
+    #: better per frame, as SoccerNet's benchmark does for its mirrored labels.
+    symmetric: bool = False
     frames: int = 0
     fitted: int = 0
     #: Per tolerance: correct (frame, class) pairs and frames with every class correct.
@@ -137,9 +157,22 @@ class CalibrationScore:
     lines: int = 0
     lines_in_fitted: int = 0
     keypoint_errors_px: list[float] = field(default_factory=list)
+    #: Per fitted frame: the largest distance of any annotated marking point
+    #: from its projected template marking.
+    frame_worst_px: list[float] = field(default_factory=list)
+
+    def _worst(self, h: np.ndarray, ground: dict[str, np.ndarray], dims: PitchDimensions,
+               distortion: Distortion | None) -> list[float]:
+        worst = []
+        for name, pts in ground.items():
+            projected = _project_class(h, name, dims, distortion)
+            worst.append(np.inf if projected is None else max(distance_to_polyline(projected, p) for p in pts))
+        return worst
 
     def add(self, h_pitch_to_image: np.ndarray | None, truth: SemanticLabels,
-            dims: PitchDimensions = DEFAULT_PITCH) -> None:
+            dims: PitchDimensions = DEFAULT_PITCH, distortion: Distortion | None = None) -> None:
+        """Score one frame. ``distortion`` maps undistorted image points to
+        the real image, for calibrations that model the lens."""
         self.frames += 1
         ground = {k: v for k, v in truth.lines.items() if LINE_BY_ID[k].kind != "goal_frame"}
         self.lines += len(ground)
@@ -147,20 +180,41 @@ class CalibrationScore:
             return
         self.fitted += 1
         self.lines_in_fitted += len(ground)
-        worst = []
-        for name, pts in ground.items():
-            projected = _project_class(h_pitch_to_image, name, dims)
-            worst.append(np.inf if projected is None else max(distance_to_polyline(projected, p) for p in pts))
+        h = h_pitch_to_image
+        worst = self._worst(h, ground, dims, distortion)
+        if self.symmetric and ground:
+            h_turned = rotated_half_turn(h, dims)
+            turned = self._worst(h_turned, ground, dims, distortion)
+            if np.median(np.minimum(turned, 1e6)) < np.median(np.minimum(worst, 1e6)):
+                h, worst = h_turned, turned
         for t in self.tolerances_px:
             ok = [w <= t for w in worst]
             self.correct_lines[t] += sum(ok)
             self.perfect_frames[t] += all(ok)
+        if worst:
+            self.frame_worst_px.append(float(max(worst)))
         for name, p in truth.keypoints.items():
-            q = hg.apply(h_pitch_to_image, np.array([keypoint_pitch_position(name, dims)]))[0]
+            q = hg.apply(h, np.array([keypoint_pitch_position(name, dims)]))
+            if distortion is not None and np.all(np.isfinite(q)):
+                q = distortion(q)
+            q = q[0]
             self.keypoint_errors_px.append(float(np.hypot(*(q - p))) if np.all(np.isfinite(q)) else float("inf"))
+
+    def merge(self, other: CalibrationScore) -> None:
+        """Add another score's frames to this one (same tolerances)."""
+        self.frames += other.frames
+        self.fitted += other.fitted
+        self.lines += other.lines
+        self.lines_in_fitted += other.lines_in_fitted
+        for t in self.tolerances_px:
+            self.correct_lines[t] += other.correct_lines[t]
+            self.perfect_frames[t] += other.perfect_frames[t]
+        self.keypoint_errors_px += other.keypoint_errors_px
+        self.frame_worst_px += other.frame_worst_px
 
     def summary(self) -> dict[str, float | dict[str, float]]:
         errors = np.array(self.keypoint_errors_px)
+        worst = np.array(self.frame_worst_px)
         return {
             "frames": self.frames,
             "completeness": self.fitted / self.frames if self.frames else 0.0,
@@ -174,4 +228,6 @@ class CalibrationScore:
                                         for t in self.tolerances_px},
             "keypoint_reprojection_median_px": float(np.median(errors)) if len(errors) else float("nan"),
             "keypoint_reprojection_within_5px": float(np.mean(errors <= 5)) if len(errors) else 0.0,
+            "fitted_frame_worst_px": {f"p{q}": float(np.percentile(worst, q)) if len(worst) else float("nan")
+                                      for q in (50, 75, 90)},
         }

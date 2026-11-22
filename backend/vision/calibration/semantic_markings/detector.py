@@ -110,17 +110,18 @@ class SemanticMarkingDetector:
 
     def detect_batch(self, images: Sequence[np.ndarray]) -> list[SemanticDetection]:
         h, w = images[0].shape[:2]
-        iw, ih = self.geometry.input_size(w, h)
-        out = []
-        for probs, scale in self.heatmaps(images):
-            keypoints, lines = decode(probs, scale, self.settings, frame=(w, h))
-            warnings = []
-            if len(keypoints) < 4:
-                warnings.append(f"Only {len(keypoints)} landmarks found; a homography needs at least 4.")
-            out.append(SemanticDetection(model=self.checkpoint.name, image_width=w, image_height=h,
-                                         input_width=iw, input_height=ih, keypoints=keypoints, lines=lines,
-                                         warnings=warnings))
-        return out
+        return [self.decode(probs, scale, w, h) for probs, scale in self.heatmaps(images)]
+
+    def decode(self, probs: np.ndarray, scale: tuple[float, float], width: int, height: int) -> SemanticDetection:
+        """Detection from one frame's :meth:`heatmaps` output."""
+        iw, ih = self.geometry.input_size(width, height)
+        keypoints, lines = decode(probs, scale, self.settings, frame=(width, height))
+        warnings = []
+        if len(keypoints) < 4:
+            warnings.append(f"Only {len(keypoints)} landmarks found; a homography needs at least 4.")
+        return SemanticDetection(model=self.checkpoint.name, image_width=width, image_height=height,
+                                 input_width=iw, input_height=ih, keypoints=keypoints, lines=lines,
+                                 warnings=warnings)
 
 
 #: Line crossings used as extra correspondences must meet at least this
