@@ -89,7 +89,7 @@ Weights live in `models/` at the repo root. The directory is gitignored (see `.g
 
 | Item | Status |
 |------|--------|
-|`models/` | Planned |
+|`models/` | In use: `models/semantic_markings/semantic_markings.pt` (trained locally, see [Learned semantic pitch-marking detection](#learned-semantic-pitch-marking-detection-experimental)) |
 | `scripts/download_models.py` | Planned |
 | Downloading checkpoints | Not implemented |
 | Model Configuration | To be determined |
@@ -156,6 +156,22 @@ Expects the SoccerNet calibration frames (`NNNNN.jpg` + `NNNNN.json` + `match_in
 ```powershell
 uv run --no-sync python -m backend.vision.evaluation markings --split dev --per-match 1
 uv run --no-sync python -m backend.vision.evaluation markings --split test --per-match 2 --report report.json
+```
+
+## Learned semantic pitch-marking detection (experimental)
+
+[`backend/vision/calibration/semantic_markings`](./backend/vision/calibration/semantic_markings) is a neural network, trained on the SoccerNet calibration annotations, that says *which* marking it sees in pitch-template terms. It names each line (touchlines, goal lines, halfway line, each edge of the penalty and goal areas, centre circle, penalty arcs, goal posts and crossbars) and each landmark by its template ID, so detections match the template directly. It is separate from the classical detector and not yet connected to the API; manual calibration is unchanged. Training, design comparisons and results are in [`docs/experiments/learned-semantic-pitch-markings.md`](./docs/experiments/learned-semantic-pitch-markings.md).
+
+Weights are not committed (`*.pt` is gitignored). Train them into `models/semantic_markings/semantic_markings.pt`, the default path every command below reads. Training wants a GPU: a 12-epoch ResNet-34 run took just under 3 hours on an Intel Arc 130V (`uv sync --extra xpu`). Inference runs on the CPU at about 0.25 s per frame. The device is picked automatically (CUDA, then XPU, then CPU) or set with `--device`. `predict --fit --lines` also uses crossings of detected lines when fitting.
+
+```powershell
+# Train on the SoccerNet calibration frames (same folder as the benchmark above); --resume continues a stopped run
+uv run --no-sync python -m backend.vision.calibration.semantic_markings train --backbone resnet34 --epochs 12
+# Detect in images: writes <name>.semantic.png (and .semantic.json); --fit also fits the
+# homography with the calibration solver and draws the projected template
+uv run --no-sync python -m backend.vision.calibration.semantic_markings predict data/incidents/<id>/frame.png --fit --json
+# Benchmark on the held-out test matches (all frames; --per-match N to sample)
+uv run --no-sync python -m backend.vision.evaluation semantic --split test --report report.json
 ```
 
 ## Tests
