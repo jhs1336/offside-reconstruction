@@ -1,10 +1,67 @@
 import type {
+  CalibrationMethod,
   CalibrationPointInput,
+  CorrectionResidual,
   Landmark,
   Matrix3,
   PitchDimensions,
   Point2,
 } from './calibration-api';
+
+/**
+ * How the editor calibrates: `automatic` finds the pitch lines itself and
+ * treats clicked points as corrections; `manual` fits a homography to the
+ * clicked points alone.
+ */
+export type EditorMode = 'automatic' | 'manual';
+
+export interface SavedCalibration {
+  readonly mode: EditorMode;
+  readonly points: readonly CalibrationPointInput[];
+}
+
+export function editorModeOf(method: CalibrationMethod): EditorMode {
+  return method === 'automatic' ? 'automatic' : 'manual';
+}
+
+/**
+ * True when the editor holds something not saved. A fresh automatic
+ * calibration counts as unsaved even before any correction.
+ */
+export function hasUnsavedChanges(
+  mode: EditorMode,
+  points: readonly CalibrationPointInput[],
+  saved: SavedCalibration | null,
+): boolean {
+  if (saved === null) return mode === 'automatic' || points.length > 0;
+  return mode !== saved.mode || !samePoints(points, saved.points);
+}
+
+/** Where a manual homography puts each placed landmark. */
+export function manualPredictions(
+  h: Matrix3 | null,
+  landmarks: readonly Landmark[],
+  points: readonly CalibrationPointInput[],
+): Map<string, Point2> {
+  const out = new Map<string, Point2>();
+  if (h === null) return out;
+  const byId = new Map(landmarks.map((l) => [l.id, l]));
+  for (const p of points) {
+    const l = byId.get(p.landmark_id);
+    const mapped = l ? applyHomography(h, l.x, l.z) : null;
+    if (mapped !== null) out.set(p.landmark_id, mapped);
+  }
+  return out;
+}
+
+/** Where the automatic calibration puts each corrected landmark (with the lens). */
+export function automaticPredictions(corrections: readonly CorrectionResidual[]): Map<string, Point2> {
+  const out = new Map<string, Point2>();
+  for (const c of corrections) {
+    if (c.fitted_u !== null && c.fitted_v !== null) out.set(c.landmark_id, [c.fitted_u, c.fitted_v]);
+  }
+  return out;
+}
 
 /**
  * Map (a, b) through a row-major 3x3 homography. Null when the point maps

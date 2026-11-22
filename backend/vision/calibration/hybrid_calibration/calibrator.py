@@ -1,0 +1,380 @@
+"""Run both detectors on a frame and return one rated calibration.
+
+:class:`HybridCalibrator` runs the classical detector (``marking_detection``)
+for precise line pixels and the semantic network (``semantic_markings``)
+for names, fuses them (``evidence``), fits (``pipeline``) and rates the
+result (:func:`rate`). It returns a :class:`~.models.HybridCalibration`.
+
+Detecting (:meth:`HybridCalibrator.prepare`, about half a second) and
+fitting (:func:`fit_prepared`) are separate, so a frame can be refitted
+cheaply each time a user adds a correction.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .. import homography as hg
+from ..marking_detection import DEFAULT_SETTINGS as CLASSICAL_DEFAULTS
+from ..marking_detection import DetectionSettings, run_stages
+from ..models import PitchDimensions, Point2, ProjectedLandmark, ProjectedMarking
+from ..pitch_model import DEFAULT_PITCH, landmark_map, landmarks, markings
+from ..semantic_markings.classes import LINE_BY_ID, LINE_IDS
+from ..semantic_markings.detector import DEFAULT_CHECKPOINT, SemanticMarkingDetector
+from ..semantic_markings.models import SemanticDetection
+from . import evidence
+from .evidence import REFERENCE_WIDTH, Evidence
+from .fit import Corrections, correction_errors
+from .lens import distort
+from .models import (
+    CameraEstimate,
+    Confidence,
+    CorrectionResidual,
+    HybridCalibration,
+    HybridQuality,
+    MarkingEvidence,
+)
+from .pipeline import FrameFit, HybridSettings, fit_frame
+from .verify import AGREE_PX, CONTRADICT_PX, MARKING_MIN_POINTS, SUPPORT_PX, Assessment, visible_pitch
+
+#: Spacing of samples when drawing template markings (m).
+DRAW_STEP_M = 0.5
+#: A correction the fit misses by more than this gets a warning (px at 960
+#: wide). Missing one by more than ``AGREE_PX`` caps the rating at medium,
+#: and by more than ``CONTRADICT_PX`` at low.
+CORRECTION_WARN_PX = 3.0
+
+
+@dataclass(frozen=True)
+class ConfidenceRules:
+    """Thresholds for :func:`rate`, tuned on the SoccerNet validation matches
+    (see the experiment write-up). Pixel values are at 960 px wide."""
+
+    high_uncertainty_px: float = 1.5
+    high_markings: int = 4
+    high_agreement: float = 0.8
+    #: The axis-angle check is loose because it is poorly conditioned for
+    #: long lenses (it measures the perspective, which telephoto views have
+    #: little of).
+    high_axis_angle_deg: float = 10.0
+    medium_uncertainty_px: float = 3.0
+    medium_markings: int = 3
+    medium_agreement: float = 0.6
+    medium_axis_angle_deg: float = 20.0
+    max_lens_k: float = 0.1
+    #: The camera must be at least this high above the pitch (m).
+    min_camera_height_m: float = 1.0
+
+
+def rate(a: Assessment, width: int, rules: ConfidenceRules = ConfidenceRules()) -> tuple[Confidence, list[str]]:
+    """Confidence level, and the reasons it is not higher."""
+    scale = width / REFERENCE_WIDTH
+    reasons = []
+    level = 2  # high
+
+    def cap(to: int, reason: str) -> None:
+        nonlocal level
+        level = min(level, to)
+        reasons.append(reason)
+
+    unc = a.uncertainty_p90_px / scale
+    if not np.isfinite(unc) or unc > rules.medium_uncertainty_px:
+        cap(0, "The visible markings leave the calibration loose; positions far from them may be wrong.")
+    elif unc > rules.high_uncertainty_px:
+        cap(1, "The visible markings only just pin the calibration down.")
+    seen = len(a.markings)
+    if seen < rules.medium_markings:
+        cap(0, f"Only {seen} pitch markings were recognised clearly.")
+    elif seen < rules.high_markings:
+        cap(1, f"Only {seen} pitch markings were recognised clearly.")
+    agreement = min(a.keypoint_agreement, a.line_agreement)
+    if agreement < rules.medium_agreement:
+        cap(0, "Many of the markings the network recognised do not line up with the fit.")
+    elif agreement < rules.high_agreement:
+        cap(1, "Some of the markings the network recognised do not line up with the fit.")
+    if a.keypoints_contradicting > 1:
+        cap(0, f"{a.keypoints_contradicting} recognised landmarks are far from where the fit puts them.")
+    elif a.keypoints_contradicting == 1:
+        cap(1, "One recognised landmark is far from where the fit puts it.")
+    if abs(a.lens_k) > rules.max_lens_k:
+        cap(0, "The fit needs an implausibly strong lens distortion.")
+    cam = a.camera
+    if cam is None or cam.position_m[2] < rules.min_camera_height_m:
+        cap(0, "No real camera above the pitch could produce this view; the markings are probably misnamed.")
+    elif cam.axis_angle_error_deg > rules.medium_axis_angle_deg:
+        cap(0, "The fit is not one a real camera produces; the markings are probably misnamed.")
+    elif cam.axis_angle_error_deg > rules.high_axis_angle_deg:
+        cap(1, "The fit is only roughly one a real camera produces.")
+    return ("low", "medium", "high")[level], reasons
+
+
+def _runs(points: np.ndarray, ok: np.ndarray) -> list[list[Point2]]:
+    lines, run = [], []
+    for good, (u, v) in zip(ok, points):
+        if good:
+            run.append((round(float(u), 2), round(float(v), 2)))
+        elif run:
+            lines.append(run)
+            run = []
+    if run:
+        lines.append(run)
+    return [line for line in lines if len(line) >= 2]
+
+
+def _dense(points) -> np.ndarray:
+    out = [np.asarray(points[0], dtype=float)]
+    for a, b in zip(points, points[1:]):
+        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        steps = max(1, int(np.ceil(np.hypot(*(b - a)) / DRAW_STEP_M)))
+        out += [a + (b - a) * t for t in np.linspace(0, 1, steps + 1)[1:]]
+    return np.array(out)
+
+
+def project_template(h: np.ndarray, k: float, width: int, height: int, dims: PitchDimensions
+                     ) -> tuple[list[ProjectedMarking], list[ProjectedLandmark]]:
+    """Template markings and landmarks drawn through the calibration."""
+    margin = 2.0 * max(width, height)
+    out = []
+    for m in markings(dims):
+        pitch = _dense(m.points)
+        hom = np.column_stack([pitch, np.ones(len(pitch))]) @ h.T
+        with np.errstate(divide="ignore", invalid="ignore"):
+            image = hom[:, :2] / hom[:, 2:3]
+        ok = (hom[:, 2] > 1e-9) & np.all(np.isfinite(image), axis=1)
+        ok &= (image[:, 0] > -margin) & (image[:, 0] < width + margin)
+        ok &= (image[:, 1] > -margin) & (image[:, 1] < height + margin)
+        image[~ok] = 0.0
+        lines = _runs(distort(image, k, width, height), ok)
+        if lines:
+            out.append(ProjectedMarking(marking_id=m.id, polylines=lines))
+    all_landmarks = landmarks(dims)
+    pitch = np.array([(lm.x, lm.z) for lm in all_landmarks])
+    hom = np.column_stack([pitch, np.ones(len(pitch))]) @ h.T
+    with np.errstate(divide="ignore", invalid="ignore"):
+        image = distort(hom[:, :2] / hom[:, 2:3], k, width, height)
+    visible = [
+        ProjectedLandmark(landmark_id=lm.id, u=float(u), v=float(v))
+        for lm, (u, v), w in zip(all_landmarks, image, hom[:, 2])
+        if w > 0 and 0 <= u <= width and 0 <= v <= height
+    ]
+    return out, visible
+
+
+def _measured(ff: FrameFit, settings: HybridSettings) -> bool:
+    """True when the frame pinned the pitch size down well beyond its prior."""
+    r = ff.candidate.result
+    if not r.layout.size:
+        return False
+    i = 8 + r.layout.lens
+    sd = np.sqrt(np.maximum(np.diag(r.covariance)[i:i + 2], 0))
+    priors = (settings.fit.length_prior_m, settings.fit.width_prior_m)
+    return bool(any(s < 0.5 * p for s, p in zip(sd, priors)))
+
+
+def _corrections(ff: FrameFit, corrections: Corrections | None, confidence: Confidence, warnings: list[str]
+                 ) -> tuple[list[CorrectionResidual], Confidence]:
+    """Each correction's residual; warnings and a lower rating for those
+    the fit cannot follow."""
+    r = ff.candidate.result
+    fitted, errors = correction_errors(r, corrections)
+    if corrections is None or not len(corrections):
+        return [], confidence
+    scale = r.width / REFERENCE_WIDTH
+    names = landmark_map(r.dimensions)
+    out = []
+    for i, landmark_id in enumerate(corrections.landmark_ids):
+        u, v = (float(c) for c in corrections.image[i])
+        ok = bool(np.isfinite(errors[i]))
+        missed = bool(errors[i] > CORRECTION_WARN_PX * scale)
+        out.append(CorrectionResidual(
+            landmark_id=landmark_id, u=u, v=v,
+            fitted_u=float(fitted[i, 0]) if ok else None, fitted_v=float(fitted[i, 1]) if ok else None,
+            image_error_px=float(errors[i]) if ok else None, followed=not missed,
+        ))
+        if missed:
+            warnings.append(
+                f"The fitted pitch misses your point for the {names[landmark_id].name.lower()} by "
+                f"{errors[i]:.0f} px: the painted lines near it, or your other points, disagree with it. "
+                "Check that point, or add points around it.")
+    worst = float(errors.max())
+    if worst > CONTRADICT_PX * scale:
+        confidence = "low"
+    elif worst > AGREE_PX * scale and confidence == "high":
+        confidence = "medium"
+    return out, confidence
+
+
+def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarray | None = None,
+             settings: HybridSettings = HybridSettings(), rules: ConfidenceRules = ConfidenceRules(),
+             corrections: Corrections | None = None) -> HybridCalibration:
+    """The public result for one frame's fit."""
+    w, hgt = detection.image_width, detection.image_height
+    if ff is None:
+        return HybridCalibration(
+            status="failed", image_width=w, image_height=hgt, model=detection.model,
+            warnings=["Too few pitch markings were recognised to calibrate this frame. Calibrate it manually."],
+        )
+    r, a = ff.candidate.result, ff.assessment
+    measured = _measured(ff, settings)
+    size = r.dimensions.model_copy(update={"length": round(r.dimensions.length, 2),
+                                           "width": round(r.dimensions.width, 2)})
+    seen = visible_pitch(r, field, r.dimensions)
+    h = hg.orient(r.homography, seen) if len(seen) else r.homography
+    h = h if h is not None else r.homography
+    confidence, warnings = rate(a, w, rules)
+    corrected, confidence = _corrections(ff, corrections, confidence, warnings)
+    projected, visible = project_template(h, r.k, w, hgt, r.dimensions)
+
+    support_px = SUPPORT_PX * w / REFERENCE_WIDTH
+    on = (r.assignment.classes >= 0) & (r.assignment.distances <= support_px)
+    evidence_list = []
+    for c, class_id in enumerate(LINE_IDS):
+        if LINE_BY_ID[class_id].marking_id is None:
+            continue
+        sel = on & (r.assignment.classes == c)
+        n = int(sel.sum())
+        if n >= MARKING_MIN_POINTS:
+            rms = float(np.sqrt(np.mean(r.assignment.distances[sel] ** 2)))
+            evidence_list.append(MarkingEvidence(class_id=class_id, points=n, rms_px=rms, source="classical"))
+        elif class_id in r.network_lines:
+            evidence_list.append(MarkingEvidence(class_id=class_id, points=n, rms_px=None, source="network"))
+
+    cam = a.camera
+    if cam is not None and not (0 <= cam.position_m[0] <= size.length):
+        warnings.append("The camera is behind a goal line, where the two ends of the pitch look alike; "
+                        "check that the template is the right way round.")
+
+    def finite(value: float) -> float | None:
+        return float(value) if np.isfinite(value) else None
+
+    return HybridCalibration(
+        status="ok",
+        confidence=confidence,
+        image_width=w,
+        image_height=hgt,
+        homography_pitch_to_image=[[float(v) for v in row] for row in h],
+        homography_image_to_pitch=[[float(v) for v in row] for row in np.linalg.inv(h)],
+        lens_k=r.k,
+        dimensions=size,
+        dimensions_measured=measured,
+        camera=None if cam is None else CameraEstimate(focal_px=cam.focal_px, position_m=cam.position_m),
+        quality=HybridQuality(
+            support_points=a.support, markings_seen=len(a.markings), residual_rms_px=finite(a.residual_rms_px),
+            uncertainty_p90_px=finite(a.uncertainty_p90_px), uncertainty_max_px=finite(a.uncertainty_max_px),
+            keypoint_agreement=a.keypoint_agreement, line_agreement=a.line_agreement,
+            keypoints_contradicting=a.keypoints_contradicting,
+            axis_angle_error_deg=None if cam is None else cam.axis_angle_error_deg,
+        ),
+        markings=evidence_list,
+        projected_markings=projected,
+        projected_landmarks=visible,
+        corrections=corrected,
+        hypothesis=ff.candidate.hypothesis,
+        model=detection.model,
+        warnings=warnings,
+    )
+
+
+@dataclass
+class HybridCalibrator:
+    """Automatic calibration from one frame: classical candidates, named by
+    the semantic network, fitted to the template and rated."""
+
+    checkpoint: Path = DEFAULT_CHECKPOINT
+    device: str | None = None
+    settings: HybridSettings = field(default_factory=HybridSettings)
+    classical: DetectionSettings = CLASSICAL_DEFAULTS
+    rules: ConfidenceRules = field(default_factory=ConfidenceRules)
+
+    def __post_init__(self) -> None:
+        self.detector = SemanticMarkingDetector(self.checkpoint, device=self.device)
+
+    def calibrate(self, bgr: np.ndarray, dims: PitchDimensions = DEFAULT_PITCH,
+                  corrections: Corrections | None = None) -> HybridCalibration:
+        if corrections is not None and len(corrections):
+            return fit_prepared(self.prepare(bgr), dims, self.settings, self.rules, corrections)
+        return self.calibrate_batch([bgr], dims)[0]
+
+    def prepare(self, bgr: np.ndarray) -> PreparedFrame:
+        """Run both detectors on one 8-bit BGR frame, ready for
+        :func:`fit_prepared`."""
+        tick = time.perf_counter()
+        probs, scale = self.detector.heatmaps([bgr])[0]
+        network_ms = (time.perf_counter() - tick) * 1000
+        h, w = bgr.shape[:2]
+        return prepare_from(bgr, probs, scale, self.detector.decode(probs, scale, w, h), self.classical,
+                            network_ms)
+
+    def calibrate_batch(self, images: Sequence[np.ndarray], dims: PitchDimensions = DEFAULT_PITCH
+                        ) -> list[HybridCalibration]:
+        """Calibrate 8-bit BGR frames. Same-sized frames share one network pass."""
+        tick = time.perf_counter()
+        if len({im.shape for im in images}) == 1:
+            heat = self.detector.heatmaps(images)
+        else:
+            heat = [self.detector.heatmaps([im])[0] for im in images]
+        network_ms = (time.perf_counter() - tick) * 1000 / max(len(images), 1)
+        return [self._one(bgr, probs, scale, dims, network_ms) for bgr, (probs, scale) in zip(images, heat)]
+
+    def _one(self, bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], dims: PitchDimensions,
+             network_ms: float) -> HybridCalibration:
+        h, w = bgr.shape[:2]
+        detection = self.detector.decode(probs, scale, w, h)
+        return calibrate_from(bgr, probs, scale, detection, dims, self.settings, self.classical, self.rules,
+                              network_ms)
+
+
+@dataclass(frozen=True)
+class PreparedFrame:
+    """Both detectors' output for one frame, fused: everything the fit needs,
+    so the frame can be refitted (say, with corrections) without running
+    the detectors again."""
+
+    detection: SemanticDetection
+    evidence: Evidence
+    #: The classical detector's playing-field mask, or ``None``.
+    field: np.ndarray | None
+    timings_ms: dict[str, float]
+
+
+def prepare_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,
+                 classical: DetectionSettings = CLASSICAL_DEFAULTS, network_ms: float = 0.0) -> PreparedFrame:
+    """Classical detection and fusion for a frame whose heatmaps (and their
+    decoded detection) exist."""
+    w = bgr.shape[1]
+    tick = time.perf_counter()
+    stages, working_scale = run_stages(bgr, classical)
+    points, orient = evidence.centreline_points(stages, working_scale)
+    classical_ms = (time.perf_counter() - tick) * 1000
+    tick = time.perf_counter()
+    ev = evidence.build(points, orient, probs[: len(LINE_IDS)], scale, w)
+    fusion_ms = (time.perf_counter() - tick) * 1000
+    return PreparedFrame(detection, ev, stages.field, {"network": round(network_ms, 1),
+                                                       "classical": round(classical_ms, 1),
+                                                       "fusion": round(fusion_ms, 1)})
+
+
+def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
+                 settings: HybridSettings = HybridSettings(), rules: ConfidenceRules = ConfidenceRules(),
+                 corrections: Corrections | None = None) -> HybridCalibration:
+    """Fit, check and rate a prepared frame, with the user's corrections if
+    any."""
+    tick = time.perf_counter()
+    ff = fit_frame(frame.detection, frame.evidence, frame.field, settings, dims, corrections)
+    result = describe(ff, frame.detection, frame.field, settings, rules, corrections)
+    timings = {**frame.timings_ms, "fit": round((time.perf_counter() - tick) * 1000, 1)}
+    return result.model_copy(update={"timings_ms": timings})
+
+
+def calibrate_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,
+                   dims: PitchDimensions = DEFAULT_PITCH, settings: HybridSettings = HybridSettings(),
+                   classical: DetectionSettings = CLASSICAL_DEFAULTS, rules: ConfidenceRules = ConfidenceRules(),
+                   network_ms: float = 0.0) -> HybridCalibration:
+    """Everything after the network: classical detection, fusion, fit and
+    rating, for a frame whose heatmaps (and their decoded detection) exist."""
+    return fit_prepared(prepare_from(bgr, probs, scale, detection, classical, network_ms), dims, settings, rules)

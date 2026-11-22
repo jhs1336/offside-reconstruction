@@ -1,12 +1,23 @@
-import type { CalibrationFit, CalibrationPointInput, Landmark } from './calibration-api';
-import { applyHomography, pathData } from './calibration';
+import type {
+  CalibrationPointInput,
+  Landmark,
+  Point2,
+  ProjectedLandmark,
+  ProjectedMarking,
+} from './calibration-api';
+import { pathData } from './calibration';
 
 interface CalibrationOverlayProps {
   readonly width: number;
   readonly height: number;
-  readonly fit: CalibrationFit;
+  /** Every pitch marking drawn through the calibration. */
+  readonly markings: readonly ProjectedMarking[];
+  /** Landmarks the calibration puts inside the frame. */
+  readonly projectedLandmarks: readonly ProjectedLandmark[];
   readonly landmarks: readonly Landmark[];
   readonly points: readonly CalibrationPointInput[];
+  /** Where the calibration puts each placed landmark. */
+  readonly predicted: ReadonlyMap<string, Point2>;
   /** Markings to draw brighter: the ones through the selected landmark. */
   readonly highlighted: ReadonlySet<string>;
 }
@@ -14,18 +25,18 @@ interface CalibrationOverlayProps {
 /**
  * The fitted pitch drawn back onto the frame, in source pixels: every
  * marking, a ring where each unplaced landmark should be, and a line from
- * each click to where the fit puts its landmark.
+ * each click to where the calibration puts its landmark.
  */
 export function CalibrationOverlay({
   width,
   height,
-  fit,
+  markings,
+  projectedLandmarks,
   landmarks,
   points,
+  predicted,
   highlighted,
 }: CalibrationOverlayProps) {
-  const h = fit.homography_pitch_to_image;
-  if (fit.status !== 'ok' || h === null) return null;
   const byId = new Map(landmarks.map((l) => [l.id, l]));
   const placed = new Set(points.map((p) => p.landmark_id));
   // Sizes in source pixels, so they scale with the frame like the image.
@@ -38,7 +49,7 @@ export function CalibrationOverlay({
       preserveAspectRatio="none"
       data-testid="calibration-overlay"
     >
-      {fit.projected_markings.map((m) =>
+      {markings.map((m) =>
         m.polylines.map((line, i) => (
           <path
             key={`${m.marking_id}-${i}`}
@@ -52,7 +63,7 @@ export function CalibrationOverlay({
           />
         )),
       )}
-      {fit.projected_landmarks
+      {projectedLandmarks
         .filter((p) => !placed.has(p.landmark_id))
         .map((p) => (
           <circle
@@ -67,9 +78,8 @@ export function CalibrationOverlay({
           </circle>
         ))}
       {points.map((p) => {
-        const l = byId.get(p.landmark_id);
-        const mapped = l ? applyHomography(h, l.x, l.z) : null;
-        if (mapped === null) return null;
+        const mapped = predicted.get(p.landmark_id);
+        if (mapped === undefined) return null;
         return (
           <line
             key={p.landmark_id}

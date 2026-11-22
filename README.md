@@ -89,7 +89,7 @@ Weights live in `models/` at the repo root. The directory is gitignored (see `.g
 
 | Item | Status |
 |------|--------|
-|`models/` | Planned |
+|`models/` | In use: `models/semantic_markings/semantic_markings.pt` (trained locally, see [Learned semantic pitch-marking detection](#learned-semantic-pitch-marking-detection-experimental)) |
 | `scripts/download_models.py` | Planned |
 | Downloading checkpoints | Not implemented |
 | Model Configuration | To be determined |
@@ -137,6 +137,75 @@ pnpm lint       # Oxlint
 ```
 
 **Note**: Run the backend and frontend in two terminals during development. The frontend's API base URL will be configured via a `VITE_API_URL` env var once the backend is wired up.
+
+## Automatic pitch-marking detection (classical, experimental)
+
+[`backend/vision/calibration/marking_detection`](./backend/vision/calibration/marking_detection) finds candidate pitch-line segments and their junctions (typed L/T/X) in a still frame using classical image processing only. On its own it does **not** say which pitch line a segment is; the [automatic calibration](#automatic-pitch-calibration-hybrid) below combines it with the semantic network, and that is what the app uses. The comparison of techniques behind it is in [`docs/experiments/classical-pitch-marking-detection.md`](./docs/experiments/classical-pitch-marking-detection.md).
+
+```powershell
+# Draw detected segments/junctions over images (writes <name>.markings.png beside each image)
+uv run --no-sync python -m backend.vision.calibration.marking_detection data/incidents/<id>/frame.png
+# Into a folder, also saving the intermediate masks and the detection as JSON
+uv run --no-sync python -m backend.vision.calibration.marking_detection <images>... --out <dir> --stages --json
+```
+
+### Benchmark against SoccerNet camera-calibration annotations
+
+Expects the SoccerNet calibration frames (`NNNNN.jpg` + `NNNNN.json` + `match_info.json`) in `data/samples/camera-callibration-frames/train` (override with `--data`). Frames are split per match into `dev` (tuning) and `test` (held out, about 20% of matches).
+
+```powershell
+uv run --no-sync python -m backend.vision.evaluation markings --split dev --per-match 1
+uv run --no-sync python -m backend.vision.evaluation markings --split test --per-match 2 --report report.json
+```
+
+## Learned semantic pitch-marking detection (experimental)
+
+[`backend/vision/calibration/semantic_markings`](./backend/vision/calibration/semantic_markings) is a neural network, trained on the SoccerNet calibration annotations, that says *which* marking it sees in pitch-template terms. It names each line (touchlines, goal lines, halfway line, each edge of the penalty and goal areas, centre circle, penalty arcs, goal posts and crossbars) and each landmark by its template ID, so detections match the template directly. The app uses it through the [automatic calibration](#automatic-pitch-calibration-hybrid) below, not on its own. Training, design comparisons and results are in [`docs/experiments/learned-semantic-pitch-markings.md`](./docs/experiments/learned-semantic-pitch-markings.md).
+
+Weights are not committed (`*.pt` is gitignored). Train them into `models/semantic_markings/semantic_markings.pt`, the default path every command below reads. Training wants a GPU: a 12-epoch ResNet-34 run took just under 3 hours on an Intel Arc 130V (`uv sync --extra xpu`). Inference runs on the CPU at about 0.25 s per frame. The device is picked automatically (CUDA, then XPU, then CPU) or set with `--device`. `predict --fit --lines` also uses crossings of detected lines when fitting.
+
+```powershell
+# Train on the SoccerNet calibration frames (same folder as the benchmark above); --resume continues a stopped run
+uv run --no-sync python -m backend.vision.calibration.semantic_markings train --backbone resnet34 --epochs 12
+# Detect in images: writes <name>.semantic.png (and .semantic.json); --fit also fits the
+# homography with the calibration solver and draws the projected template
+uv run --no-sync python -m backend.vision.calibration.semantic_markings predict data/incidents/<id>/frame.png --fit --json
+# Benchmark on the held-out test matches (all frames; --per-match N to sample)
+uv run --no-sync python -m backend.vision.evaluation semantic --split test --report report.json
+```
+
+## Automatic pitch calibration (hybrid)
+
+[`backend/vision/calibration/hybrid_calibration`](./backend/vision/calibration/hybrid_calibration) calibrates a frame automatically by combining the two detectors above: the classical detector finds the painted lines to sub-pixel precision, and the semantic network names each line pixel. The named pixels are fitted to the pitch template as a homography plus lens distortion and pitch size. The result is rated `high`, `medium` or `low` confidence from checks the fit can make on itself, with the reasons as warnings. Each result comes with the template drawn through the calibration, and functions that map between image pixels and pitch metres including the lens.
+
+**In the app.** The Calibration view has a **Calibrate automatically** option above the incident list, ticked by default.
+
+- Opening an incident that has no saved calibration calibrates its frame automatically. It draws the pitch lines over the frame and shows the rating and its reasons.
+- To correct a line that is off, choose a landmark on it and click where that landmark really is. The frame is refitted through the click.
+- *Calibrate manually instead*, or unticking the option, gives the manual calibration of before, unchanged.
+- Saving stores the calibration with its lens coefficient in the incident's `calibration.json` (schema version 2; version 1 files are still read).
+
+It needs the semantic weights above (`models/semantic_markings/semantic_markings.pt`). Without them the option is disabled and says why, and manual calibration works as before.
+
+The app asks the backend to load the model in the background when it opens; that takes about 10 s on a laptop. After that a 1280×720 frame takes about 1–1.5 s, and a refit after a correction 0.3–1.2 s.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/calibration/automatic` | Whether automatic calibration can run here |
+| `POST /api/calibration/automatic/warm-up` | Start loading the model in the background |
+| `POST /api/incidents/{id}/calibration/automatic` | Calibrate the stored frame, through `points` (the user's corrections) if given; nothing is saved |
+| `PUT /api/incidents/{id}/calibration` | Save, with `"method": "automatic"` or the default `"manual_correspondences"` |
+
+Design, tuning, results and the correction method are in [`docs/experiments/hybrid-pitch-calibration.md`](./docs/experiments/hybrid-pitch-calibration.md).
+
+```powershell
+# Calibrate frames: writes <name>.hybrid.png (template over the frame, with the confidence) and, with --json, the full result
+uv run --no-sync python -m backend.vision.calibration.hybrid_calibration data/incidents/<id>/frame.png --json --out <dir>
+# Known pitch size: give it, and keep it fixed instead of measuring it from the frame
+uv run --no-sync python -m backend.vision.calibration.hybrid_calibration <images>... --length 100 --width 64 --fixed-size
+# Benchmark on the held-out test matches, against the network alone and a fit to the annotations themselves
+uv run --no-sync python -m backend.vision.evaluation hybrid --split test --report report.json
+```
 
 ## Tests
 

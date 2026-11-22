@@ -1,7 +1,12 @@
 import type { Landmark } from './calibration-api';
-import { groupLandmarks } from './calibration';
+import { groupLandmarks, type EditorMode } from './calibration';
 
 interface CalibrationControlsProps {
+  readonly mode: EditorMode;
+  /** Switch between automatic and manual calibration. */
+  readonly onModeChange: (mode: EditorMode) => void;
+  /** False when the automatic calibration cannot run on this machine. */
+  readonly automaticAvailable: boolean;
   readonly landmarks: readonly Landmark[];
   readonly active: Landmark | null;
   readonly placed: ReadonlyMap<string, number>;
@@ -20,8 +25,32 @@ interface CalibrationControlsProps {
   readonly saveError: string | null;
 }
 
-/** Landmark choice, point editing and saving for the calibration view. */
+function instruction(mode: EditorMode, active: Landmark | null, placed: ReadonlyMap<string, number>): string {
+  if (active === null) {
+    return mode === 'automatic'
+      ? 'To correct a line, choose a landmark on it here or on the pitch diagram, then click where that landmark really is on the frame.'
+      : 'Choose a landmark.';
+  }
+  const where = ` Pitch position (${active.x.toFixed(2)}, ${active.z.toFixed(2)}) m.`;
+  if (mode === 'automatic') {
+    return (
+      `Click where the ${active.name.toLowerCase()} really is on the frame` +
+      (placed.has(active.id) ? ' to move your correction.' : '; the pitch is refitted through your point.') +
+      where
+    );
+  }
+  return (
+    `Click the ${active.name.toLowerCase()} on the frame` +
+    (placed.has(active.id) ? ' to move its point.' : '.') +
+    where
+  );
+}
+
+/** Method choice, landmark choice, point editing and saving for the calibration view. */
 export function CalibrationControls({
+  mode,
+  onModeChange,
+  automaticAvailable,
   landmarks,
   active,
   placed,
@@ -39,11 +68,33 @@ export function CalibrationControls({
   saveMessage,
   saveError,
 }: CalibrationControlsProps) {
+  const automatic = mode === 'automatic';
   return (
     <div className="frame-panel calibration__controls">
+      <div className="frame-panel__row calibration__method">
+        <span>
+          <strong>{automatic ? 'Automatic calibration' : 'Manual calibration'}</strong>
+          {automatic ? ' with your corrections' : null}
+        </span>
+        {automatic ? (
+          <button type="button" onClick={() => onModeChange('manual')}>
+            Calibrate manually instead
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!automaticAvailable}
+            title={automaticAvailable ? undefined : 'The automatic calibration model is not installed.'}
+            onClick={() => onModeChange('automatic')}
+          >
+            Calibrate automatically
+          </button>
+        )}
+      </div>
       <label className="calibration__picker">
-        Landmark
+        {automatic ? 'Landmark to correct' : 'Landmark'}
         <select value={active?.id ?? ''} onChange={(event) => onSelect(event.target.value || null)}>
+          {automatic ? <option value="">None (look, do not correct)</option> : null}
           {groupLandmarks(landmarks).map(([group, items]) => (
             <optgroup key={group} label={group}>
               {items.map((l) => (
@@ -56,11 +107,7 @@ export function CalibrationControls({
         </select>
       </label>
       <p className="frame-panel__note" aria-live="polite">
-        {active === null
-          ? 'Choose a landmark.'
-          : `Click the ${active.name.toLowerCase()} on the frame` +
-            (placed.has(active.id) ? ' to move its point.' : '.') +
-            ` Pitch position (${active.x.toFixed(2)}, ${active.z.toFixed(2)}) m.`}
+        {instruction(mode, active, placed)}
       </p>
       {active?.approximate ? (
         <p className="calibration__approximate" role="note">
@@ -87,7 +134,7 @@ export function CalibrationControls({
           Remove this point
         </button>
         <button type="button" disabled={!canClear} onClick={onClear}>
-          Clear all
+          {automatic ? 'Remove all corrections' : 'Clear all'}
         </button>
         <button type="button" disabled={!canRevert} onClick={onRevert}>
           Revert to saved
@@ -107,9 +154,11 @@ export function CalibrationControls({
         </p>
       ) : null}
       <p className="frame-tool__hint">
-        Scroll to zoom and drag to pan for precise clicks. After a new point is placed, the next
-        unplaced point in the same group is selected. Moving a point that is already placed keeps it
-        selected, so it can be adjusted again. Dashed landmarks on the diagram are approximate.
+        Scroll to zoom and drag to pan for precise clicks.{' '}
+        {automatic
+          ? 'Rings on the frame show where the calibration puts each landmark; a short red line joins each of your points to it.'
+          : 'After a new point is placed, the next unplaced point in the same group is selected. Moving a point that is already placed keeps it selected, so it can be adjusted again.'}{' '}
+        Dashed landmarks on the diagram are approximate.
       </p>
     </div>
   );

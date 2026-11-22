@@ -246,3 +246,104 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* "Calibrate automatically" choice above the incident list. */
+.calibration-auto__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.calibration-auto__option input {
+  margin: 3px 0 0;
+  accent-color: #ffeb3b;
+}
+
+.calibration-auto__badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(134, 239, 172, 0.16);
+  color: #86efac;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  vertical-align: 1px;
+}
+
+/* The subtle line: the result stays editable. */
+.calibration-auto__hint {
+  margin: 4px 0 0 24px;
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.calibration-auto__problem {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(248, 113, 113, 0.1);
+  color: #fecaca;
+}
+
+.calibration-auto__problem p {
+  margin: 0 0 6px;
+}
+
+.calibration-auto__details {
+  margin-top: 12px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.calibration-auto__details summary {
+  cursor: pointer;
+  color: #9ca3af;
+}
+
+.calibration__method {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+/* The automatic calibration's rating. */
+.calibration-confidence {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.calibration-confidence--high {
+  border-color: #86efac;
+  background: rgba(134, 239, 172, 0.08);
+}
+
+.calibration-confidence--high strong {
+  color: #86efac;
+}
+
+.calibration-confidence--medium {
+  border-color: #fcd34d;
+  background: rgba(252, 211, 77, 0.08);
+}
+
+.calibration-confidence--medium strong {
+  color: #fcd34d;
+}
+
+.calibration-confidence--low {
+  border-color: #fca5a5;
+  background: rgba(252, 165, 165, 0.08);
+}
+
+.calibration-confidence--low strong {
+  color: #fca5a5;
+}
