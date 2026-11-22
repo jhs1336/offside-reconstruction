@@ -1,0 +1,209 @@
+import type {
+  AutomaticCalibration,
+  CalibrationPointInput,
+  Confidence,
+  Landmark,
+} from './calibration-api';
+
+interface AutomaticResultsProps {
+  readonly result: AutomaticCalibration | null;
+  readonly pending: boolean;
+  readonly error: string | null;
+  readonly landmarks: readonly Landmark[];
+  /** The user's corrections. */
+  readonly points: readonly CalibrationPointInput[];
+  readonly activeId: string | null;
+  readonly onSelect: (landmarkId: string) => void;
+  readonly onRemove: (landmarkId: string) => void;
+  /** Switch this frame to manual calibration. */
+  readonly onManual: () => void;
+}
+
+const CONFIDENCE: Record<Confidence, { readonly title: string; readonly text: string }> = {
+  high: {
+    title: 'High confidence',
+    text: 'The pitch lines were found and every check passed. Check that the lines sit on the painted markings, then save.',
+  },
+  medium: {
+    title: 'Medium confidence',
+    text: 'Probably right. Check the lines carefully before saving, and correct any that are off.',
+  },
+  low: {
+    title: 'Low confidence',
+    text: 'Do not rely on this without checking. Correct the lines that are off, or calibrate manually.',
+  },
+};
+
+const px = (value: number | null | undefined) =>
+  value === null || value === undefined ? '–' : value.toFixed(1);
+const share = (value: number) => `${Math.round(value * 100)}%`;
+
+/** The automatic calibration's rating, what it found, and the user's corrections. */
+export function AutomaticResults({
+  result,
+  pending,
+  error,
+  landmarks,
+  points,
+  activeId,
+  onSelect,
+  onRemove,
+  onManual,
+}: AutomaticResultsProps) {
+  const names = new Map(landmarks.map((l) => [l.id, l.name]));
+  const corrections = new Map((result?.corrections ?? []).map((c) => [c.landmark_id, c]));
+  const ok = result?.status === 'ok' ? result : null;
+  const level = ok?.confidence ?? null;
+
+  return (
+    <section className="frame-panel calibration__results" aria-label="Calibration result">
+      <h2>
+        Automatic calibration{' '}
+        {pending && result !== null ? <span className="frame-panel__note">· updating…</span> : null}
+      </h2>
+      {result === null && error === null ? (
+        <p className="frame-panel__note" role="status">
+          Finding the pitch lines… The first frame can take several seconds while the model loads.
+        </p>
+      ) : null}
+      {error ? (
+        <div className="calibration-auto__problem" role="alert">
+          <p>The automatic calibration could not run: {error}</p>
+          <button type="button" onClick={onManual}>
+            Calibrate manually
+          </button>
+        </div>
+      ) : null}
+      {result?.status === 'failed' ? (
+        <div className="calibration-auto__problem" role="alert">
+          <p>No calibration was found: too few pitch markings were recognised in this frame.</p>
+          <button type="button" onClick={onManual}>
+            Calibrate manually
+          </button>
+        </div>
+      ) : null}
+      {level !== null ? (
+        <div className={`calibration-confidence calibration-confidence--${level}`} role="status">
+          <strong>{CONFIDENCE[level].title}</strong>
+          <span>{CONFIDENCE[level].text}</span>
+        </div>
+      ) : null}
+      {ok?.dimensions ? (
+        <dl className="frame-panel__facts">
+          <dt>Markings found</dt>
+          <dd>{ok.quality?.markings_seen ?? ok.markings.length}</dd>
+          <dt>Pitch size</dt>
+          <dd>
+            {ok.dimensions.length.toFixed(1)} × {ok.dimensions.width.toFixed(1)} m
+            <span className="frame-panel__note">
+              {ok.dimensions_measured
+                ? ' · measured from the frame'
+                : ' · standard size (this view does not show enough of the pitch to measure it)'}
+            </span>
+          </dd>
+          <dt>Lens correction</dt>
+          <dd>{ok.lens_k === 0 ? 'none' : `k = ${ok.lens_k.toFixed(3)}`}</dd>
+        </dl>
+      ) : null}
+      {result && result.warnings.length > 0 ? (
+        <ul className="frame-panel__warnings">
+          {result.warnings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      ) : null}
+
+      <h3>Your corrections</h3>
+      {points.length === 0 ? (
+        <p className="frame-panel__note">
+          None. If a line is off, choose a landmark on it and click where that landmark really is.
+        </p>
+      ) : (
+        <table className="calibration-points">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Landmark</th>
+              <th title="Distance from your point to where the calibration puts the landmark">Miss px</th>
+              <th>
+                <span className="visually-hidden">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {points.map((p, i) => {
+              const c = corrections.get(p.landmark_id);
+              const missed = c !== undefined && !c.followed;
+              const classes = [];
+              if (p.landmark_id === activeId) classes.push('calibration-points__row--active');
+              if (missed) classes.push('calibration-points__row--rejected');
+              return (
+                <tr key={p.landmark_id} className={classes.join(' ') || undefined}>
+                  <td>{i + 1}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="calibration-points__name"
+                      onClick={() => onSelect(p.landmark_id)}
+                    >
+                      {names.get(p.landmark_id) ?? p.landmark_id}
+                    </button>
+                    {missed ? <span className="calibration-points__flag"> not followed</span> : null}
+                  </td>
+                  <td>{px(c?.image_error_px)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${names.get(p.landmark_id) ?? p.landmark_id}`}
+                      onClick={() => onRemove(p.landmark_id)}
+                    >
+                      ×
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+
+      {ok?.quality ? (
+        <details className="calibration-auto__details">
+          <summary>Technical details</summary>
+          <dl className="frame-panel__facts">
+            <dt>Line points used</dt>
+            <dd>{ok.quality.support_points}</dd>
+            <dt>Fit error</dt>
+            <dd>RMS {px(ok.quality.residual_rms_px)} px</dd>
+            <dt>Uncertainty</dt>
+            <dd>
+              {px(ok.quality.uncertainty_p90_px)} px (90% of the visible pitch) · max{' '}
+              {px(ok.quality.uncertainty_max_px)} px
+            </dd>
+            <dt>Network agrees</dt>
+            <dd>
+              landmarks {share(ok.quality.keypoint_agreement)} · lines {share(ok.quality.line_agreement)}
+            </dd>
+            {ok.camera ? (
+              <>
+                <dt>Camera</dt>
+                <dd>
+                  {ok.camera.position_m[0].toFixed(1)} m along, {ok.camera.position_m[1].toFixed(1)} m
+                  across, {ok.camera.position_m[2].toFixed(1)} m high
+                </dd>
+              </>
+            ) : null}
+            <dt>Started from</dt>
+            <dd>{ok.hypothesis ?? '–'}</dd>
+            <dt>Time</dt>
+            <dd>
+              {Object.entries(ok.timings_ms)
+                .map(([k, v]) => `${k} ${Math.round(v)} ms`)
+                .join(' · ')}
+            </dd>
+          </dl>
+        </details>
+      ) : null}
+    </section>
+  );
+}

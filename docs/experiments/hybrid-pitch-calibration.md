@@ -3,7 +3,7 @@
 **Date:** 2026-11-22
 **Scope:** Phase 5B, third of three steps towards automatic pitch detection: (1) classical candidate detection ([write-up](classical-pitch-marking-detection.md)), (2) a learned model of semantic pitch markings ([write-up](learned-semantic-pitch-markings.md)), (3) a hybrid of the two. This document covers step 3: classical image processing finds the lines, the learned model says what they are, and both feed one calibration fit.
 **Code:** [`backend/vision/calibration/hybrid_calibration`](../../backend/vision/calibration/hybrid_calibration); benchmark in [`backend/vision/evaluation`](../../backend/vision/evaluation) (`hybrid_benchmark.py`, `reference_calibration.py`, additions to `semantic_metrics.py`).
-**Status:** implemented and tested. It is not connected to the API or the UI, and manual calibration is unchanged. It uses the step-2 weights, which are not committed.
+**Status:** implemented and tested, and since step 4 used by the app's Calibration view, where a user can correct it by clicking landmarks (see [In the app](#in-the-app-step-4)). Manual calibration is unchanged and still available. It uses the step-2 weights, which are not committed.
 
 ## Question
 
@@ -221,25 +221,72 @@ The five Leicester–Arsenal frames (1280×720), run with the command line on th
 ## Known limitations
 
 - **Unusual cameras** mostly get no calibration or a low rating: goal-mounted fisheye cameras, ground-level and close-up shots, and reverse angles. The network rarely names their lines, and the one-coefficient lens model cannot follow a fisheye.
-- **Which end.** Behind-the-goal views cannot tell the left goal from the right. The result warns when the estimated camera is behind a goal line. The app should let the user flip the template.
+- **Which end.** Behind-the-goal views cannot tell the left goal from the right. The result warns when the estimated camera is behind a goal line. In the app the user can fix it by clicking four landmarks (a correction start, see below); there is no one-click "flip" yet.
 - **Lens model.** One coefficient, centred in the frame. Close to the frame edges at 1280×720, fitted lines can sit 1–2 px off the centre of wide painted lines.
 - **Penalty-arc crossings** depend on the arc, which meets the penalty-area edge at a shallow angle. A small offset of the arc moves the crossing by several pixels along the edge. The other landmarks are fixed by straight lines and are more precise.
 - **Goal posts** are not used by the fit: they stand above the ground. The template's goal-post landmarks are the posts' inner edges on the goal line.
 - **Ground truth.** Annotation error of a few pixels limits what can be measured. Below about 5 px the comparison is between two imprecise references. The manual-click comparison on the incident frames is the same kind of check.
 
-## Implications for step 4 (the app)
+## In the app (step 4)
 
-- **Entry point.** Call `HybridCalibrator().calibrate(frame_bgr, dimensions)` once per frame. Reuse the calibrator: loading the network takes a few seconds.
-- **Show the result, then decide by its rating:**
-  - draw `projected_markings` over the frame;
-  - `high`: use it, still visible for the user to see;
-  - `medium`: ask the user to confirm;
-  - `low` or `failed`: fall back to manual calibration.
+**What the user sees.** The Calibration view has a **Calibrate automatically** option above the incident list. It is ticked by default and marked *Recommended*; a quieter line says the result can still be adjusted by hand. Opening an incident that has no saved calibration then:
 
-  The warnings are written for the user.
-- **The lens is part of the calibration.** Positions must go through `pitch_to_image` / `image_to_pitch`, or apply `lens_k` the same way. The manual-calibration format is a plain homography: either extend it with `lens_k`, or accept that a plain homography is off by a few pixels near the frame edges.
-- **Pitch size.** Pass the ground's real size when it is known, with the size held fixed (`--fixed-size`, or `FitSettings(pitch_size=False)`). Otherwise show the measured size. Positions near the touchlines depend on it.
-- **Refinement by the user** is not implemented. One way: add a clicked landmark to the same fit as a high-weight keypoint, which is cheap to rerun.
+- calibrates the frame and draws the template over it, lens included, with rings where it puts each landmark;
+- shows the rating as *High*, *Medium* or *Low confidence*, with what to do in each case, followed by the warnings: every reason the rating is not higher.
+
+Every rating can be saved after the user has looked at the lines; the low-confidence text says not to rely on it without checking. When nothing is found, or the model is not installed, the view says so and offers manual calibration. An incident with a saved calibration opens as it was saved, by either method. Unticking the option, or *Calibrate manually instead*, gives the manual calibration of before, unchanged.
+
+**Corrections.** If a line is off, the user picks a landmark on it, on the diagram or in the list, and clicks where that landmark really is. The frame is refitted with each click as a constraint (`fit.Corrections`):
+
+- **A plain, not robust, residual.** Each click gets σ 0.5 px at 960 px wide, outside the Cauchy loss, so it is never discarded as an outlier. The painted lines keep their robust loss and fix the rest of the model.
+- **A new start.** With four or more clicks, the homography through them is added as a start (`corrections_hypothesis`). Clicks can then replace a wrong fit, not only bend it.
+- **Choosing the start.** The start whose fit lands on the most clicks wins; the evidence score decides between equals.
+- **A missed click is reported.** When the fit misses a click by more than 3 px (at 960 px wide), because the painted lines near it or the other clicks disagree, the user gets a warning naming the landmark. The rating is capped at medium past 5 px and set to low past 15 px.
+
+Why not seed the manual editor with the automatic result's landmarks instead? Those points all agree with each other, so the manual solver's RANSAC would reject a single corrected point as an outlier. The user would have to move many points to fix one error. A plain homography would also lose the lens.
+
+Checked on synthetic frames (`tests/unit/test_hybrid_calibration.py`):
+
+- **One click fixes what the lines cannot show.** In a 65 m-wide pitch with no touchline detected, the fit keeps the prior 68 m and puts the corner about 10 px off. One click on the corner brings every landmark within 0.5 px and measures the width as 65 m.
+- **Four clicks replace a wrong fit.** With every network landmark 70 px off, four clicks give a fit within 0.5 px. It is rated low, because the network still disagrees.
+- **A click against clear painted lines is reported, not followed.** A click 8 px from a well-observed corner moves the fit under 3 px, warns, and caps the rating at medium. One 25 px off is rated low. An exact click changes nothing.
+
+On the incident frames, a click 3 px from where the fit put a landmark gives:
+
+- on a touchline corner at the frame edge, with little evidence nearby, a fit that follows to within 0.7 px;
+- on the midfield frames' halfway-line crossings, a fit that stays with the paint, 2.5 px from the click.
+
+**Storage.** `calibration.json` is now schema version 2. For both methods it carries `homography_pitch_to_image`, `homography_image_to_pitch` and `lens_k`; manual calibrations have `lens_k = 0`. An automatic calibration also stores:
+
+- the corrections, as `points`;
+- the pitch size the fit settled on;
+- the rating and checks, as `automatic`.
+
+Version 1 files are upgraded when read. `hybrid_calibration.models.map_pitch_to_image` and `map_image_to_pitch` apply any stored calibration, lens included; later steps must map positions through them, or apply `lens_k` the same way.
+
+**Speed** (Intel Core Ultra 5 226V laptop, XPU build of PyTorch, incident frames at 1280×720):
+
+| Step | Time |
+| --- | --- |
+| Loading the model and its first network pass | about 10–12 s, once per backend run |
+| Each new frame, after that | about 1–1.5 s |
+| Each refit after a correction | 0.3–1.2 s |
+
+The app hides the load. It asks the backend to load the model in the background when it opens, and keeps the detectors' output for the last eight frames, so a correction only refits.
+
+**API.**
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/calibration/automatic` | Whether automatic calibration can run here |
+| `POST /api/calibration/automatic/warm-up` | Start loading the model in the background |
+| `POST /api/incidents/{id}/calibration/automatic` | Calibrate the stored frame, through `points` (the corrections) if given; nothing is saved |
+| `PUT /api/incidents/{id}/calibration` | Save, with `"method": "automatic"` or the default `"manual_correspondences"`. The server fits again itself, so a client cannot store an arbitrary matrix |
+
+**Not done yet.**
+
+- The pitch size cannot be entered in the UI. Automatic calibration starts from 105 × 68 m and measures the size where the view allows; manual calibration uses 105 × 68 m, as before.
+- There is no one-click flip for behind-the-goal views.
 
 ## Reproduce
 

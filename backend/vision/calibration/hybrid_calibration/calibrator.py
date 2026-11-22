@@ -4,6 +4,10 @@
 for precise line pixels and the semantic network (``semantic_markings``)
 for names, fuses them (``evidence``), fits (``pipeline``) and rates the
 result (:func:`rate`). It returns a :class:`~.models.HybridCalibration`.
+
+Detecting (:meth:`HybridCalibrator.prepare`, about half a second) and
+fitting (:func:`fit_prepared`) are separate, so a frame can be refitted
+cheaply each time a user adds a correction.
 """
 
 from __future__ import annotations
@@ -19,19 +23,31 @@ from .. import homography as hg
 from ..marking_detection import DEFAULT_SETTINGS as CLASSICAL_DEFAULTS
 from ..marking_detection import DetectionSettings, run_stages
 from ..models import PitchDimensions, Point2, ProjectedLandmark, ProjectedMarking
-from ..pitch_model import DEFAULT_PITCH, landmarks, markings
+from ..pitch_model import DEFAULT_PITCH, landmark_map, landmarks, markings
 from ..semantic_markings.classes import LINE_BY_ID, LINE_IDS
 from ..semantic_markings.detector import DEFAULT_CHECKPOINT, SemanticMarkingDetector
 from ..semantic_markings.models import SemanticDetection
 from . import evidence
-from .evidence import REFERENCE_WIDTH
+from .evidence import REFERENCE_WIDTH, Evidence
+from .fit import Corrections, correction_errors
 from .lens import distort
-from .models import CameraEstimate, Confidence, HybridCalibration, HybridQuality, MarkingEvidence
+from .models import (
+    CameraEstimate,
+    Confidence,
+    CorrectionResidual,
+    HybridCalibration,
+    HybridQuality,
+    MarkingEvidence,
+)
 from .pipeline import FrameFit, HybridSettings, fit_frame
-from .verify import MARKING_MIN_POINTS, SUPPORT_PX, Assessment, visible_pitch
+from .verify import AGREE_PX, CONTRADICT_PX, MARKING_MIN_POINTS, SUPPORT_PX, Assessment, visible_pitch
 
 #: Spacing of samples when drawing template markings (m).
 DRAW_STEP_M = 0.5
+#: A correction the fit misses by more than this gets a warning (px at 960
+#: wide). Missing one by more than ``AGREE_PX`` caps the rating at medium,
+#: and by more than ``CONTRADICT_PX`` at low.
+CORRECTION_WARN_PX = 3.0
 
 
 @dataclass(frozen=True)
@@ -160,9 +176,42 @@ def _measured(ff: FrameFit, settings: HybridSettings) -> bool:
     return bool(any(s < 0.5 * p for s, p in zip(sd, priors)))
 
 
+def _corrections(ff: FrameFit, corrections: Corrections | None, confidence: Confidence, warnings: list[str]
+                 ) -> tuple[list[CorrectionResidual], Confidence]:
+    """Each correction's residual; warnings and a lower rating for those
+    the fit cannot follow."""
+    r = ff.candidate.result
+    fitted, errors = correction_errors(r, corrections)
+    if corrections is None or not len(corrections):
+        return [], confidence
+    scale = r.width / REFERENCE_WIDTH
+    names = landmark_map(r.dimensions)
+    out = []
+    for i, landmark_id in enumerate(corrections.landmark_ids):
+        u, v = (float(c) for c in corrections.image[i])
+        ok = bool(np.isfinite(errors[i]))
+        missed = bool(errors[i] > CORRECTION_WARN_PX * scale)
+        out.append(CorrectionResidual(
+            landmark_id=landmark_id, u=u, v=v,
+            fitted_u=float(fitted[i, 0]) if ok else None, fitted_v=float(fitted[i, 1]) if ok else None,
+            image_error_px=float(errors[i]) if ok else None, followed=not missed,
+        ))
+        if missed:
+            warnings.append(
+                f"The fitted pitch misses your point for the {names[landmark_id].name.lower()} by "
+                f"{errors[i]:.0f} px: the painted lines near it, or your other points, disagree with it. "
+                "Check that point, or add points around it.")
+    worst = float(errors.max())
+    if worst > CONTRADICT_PX * scale:
+        confidence = "low"
+    elif worst > AGREE_PX * scale and confidence == "high":
+        confidence = "medium"
+    return out, confidence
+
+
 def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarray | None = None,
-             settings: HybridSettings = HybridSettings(),
-             rules: ConfidenceRules = ConfidenceRules()) -> HybridCalibration:
+             settings: HybridSettings = HybridSettings(), rules: ConfidenceRules = ConfidenceRules(),
+             corrections: Corrections | None = None) -> HybridCalibration:
     """The public result for one frame's fit."""
     w, hgt = detection.image_width, detection.image_height
     if ff is None:
@@ -178,6 +227,7 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
     h = hg.orient(r.homography, seen) if len(seen) else r.homography
     h = h if h is not None else r.homography
     confidence, warnings = rate(a, w, rules)
+    corrected, confidence = _corrections(ff, corrections, confidence, warnings)
     projected, visible = project_template(h, r.k, w, hgt, r.dimensions)
 
     support_px = SUPPORT_PX * w / REFERENCE_WIDTH
@@ -223,6 +273,7 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
         markings=evidence_list,
         projected_markings=projected,
         projected_landmarks=visible,
+        corrections=corrected,
         hypothesis=ff.candidate.hypothesis,
         model=detection.model,
         warnings=warnings,
@@ -243,8 +294,21 @@ class HybridCalibrator:
     def __post_init__(self) -> None:
         self.detector = SemanticMarkingDetector(self.checkpoint, device=self.device)
 
-    def calibrate(self, bgr: np.ndarray, dims: PitchDimensions = DEFAULT_PITCH) -> HybridCalibration:
+    def calibrate(self, bgr: np.ndarray, dims: PitchDimensions = DEFAULT_PITCH,
+                  corrections: Corrections | None = None) -> HybridCalibration:
+        if corrections is not None and len(corrections):
+            return fit_prepared(self.prepare(bgr), dims, self.settings, self.rules, corrections)
         return self.calibrate_batch([bgr], dims)[0]
+
+    def prepare(self, bgr: np.ndarray) -> PreparedFrame:
+        """Run both detectors on one 8-bit BGR frame, ready for
+        :func:`fit_prepared`."""
+        tick = time.perf_counter()
+        probs, scale = self.detector.heatmaps([bgr])[0]
+        network_ms = (time.perf_counter() - tick) * 1000
+        h, w = bgr.shape[:2]
+        return prepare_from(bgr, probs, scale, self.detector.decode(probs, scale, w, h), self.classical,
+                            network_ms)
 
     def calibrate_batch(self, images: Sequence[np.ndarray], dims: PitchDimensions = DEFAULT_PITCH
                         ) -> list[HybridCalibration]:
@@ -265,12 +329,23 @@ class HybridCalibrator:
                               network_ms)
 
 
-def calibrate_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,
-                   dims: PitchDimensions = DEFAULT_PITCH, settings: HybridSettings = HybridSettings(),
-                   classical: DetectionSettings = CLASSICAL_DEFAULTS, rules: ConfidenceRules = ConfidenceRules(),
-                   network_ms: float = 0.0) -> HybridCalibration:
-    """Everything after the network: classical detection, fusion, fit and
-    rating, for a frame whose heatmaps (and their decoded detection) exist."""
+@dataclass(frozen=True)
+class PreparedFrame:
+    """Both detectors' output for one frame, fused: everything the fit needs,
+    so the frame can be refitted (say, with corrections) without running
+    the detectors again."""
+
+    detection: SemanticDetection
+    evidence: Evidence
+    #: The classical detector's playing-field mask, or ``None``.
+    field: np.ndarray | None
+    timings_ms: dict[str, float]
+
+
+def prepare_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,
+                 classical: DetectionSettings = CLASSICAL_DEFAULTS, network_ms: float = 0.0) -> PreparedFrame:
+    """Classical detection and fusion for a frame whose heatmaps (and their
+    decoded detection) exist."""
     w = bgr.shape[1]
     tick = time.perf_counter()
     stages, working_scale = run_stages(bgr, classical)
@@ -278,8 +353,28 @@ def calibrate_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float
     classical_ms = (time.perf_counter() - tick) * 1000
     tick = time.perf_counter()
     ev = evidence.build(points, orient, probs[: len(LINE_IDS)], scale, w)
-    ff = fit_frame(detection, ev, stages.field, settings, dims)
-    result = describe(ff, detection, stages.field, settings, rules)
-    fit_ms = (time.perf_counter() - tick) * 1000
-    timings = {"network": round(network_ms, 1), "classical": round(classical_ms, 1), "fit": round(fit_ms, 1)}
+    fusion_ms = (time.perf_counter() - tick) * 1000
+    return PreparedFrame(detection, ev, stages.field, {"network": round(network_ms, 1),
+                                                       "classical": round(classical_ms, 1),
+                                                       "fusion": round(fusion_ms, 1)})
+
+
+def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
+                 settings: HybridSettings = HybridSettings(), rules: ConfidenceRules = ConfidenceRules(),
+                 corrections: Corrections | None = None) -> HybridCalibration:
+    """Fit, check and rate a prepared frame, with the user's corrections if
+    any."""
+    tick = time.perf_counter()
+    ff = fit_frame(frame.detection, frame.evidence, frame.field, settings, dims, corrections)
+    result = describe(ff, frame.detection, frame.field, settings, rules, corrections)
+    timings = {**frame.timings_ms, "fit": round((time.perf_counter() - tick) * 1000, 1)}
     return result.model_copy(update={"timings_ms": timings})
+
+
+def calibrate_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,
+                   dims: PitchDimensions = DEFAULT_PITCH, settings: HybridSettings = HybridSettings(),
+                   classical: DetectionSettings = CLASSICAL_DEFAULTS, rules: ConfidenceRules = ConfidenceRules(),
+                   network_ms: float = 0.0) -> HybridCalibration:
+    """Everything after the network: classical detection, fusion, fit and
+    rating, for a frame whose heatmaps (and their decoded detection) exist."""
+    return fit_prepared(prepare_from(bgr, probs, scale, detection, classical, network_ms), dims, settings, rules)

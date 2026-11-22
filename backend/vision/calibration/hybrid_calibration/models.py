@@ -79,6 +79,24 @@ class HybridQuality(_Model):
     axis_angle_error_deg: float | None
 
 
+class CorrectionResidual(_Model):
+    """How the calibration treats one landmark a user clicked to correct it."""
+
+    landmark_id: str
+    #: The click, image pixels.
+    u: float
+    v: float
+    #: Where the calibration puts the landmark (with the lens); ``None``
+    #: when it puts it behind the camera.
+    fitted_u: float | None
+    fitted_v: float | None
+    #: Distance between the two (px); ``None`` when behind the camera.
+    image_error_px: float | None
+    #: False when the fit misses the click by enough to warn about it
+    #: (``calibrator.CORRECTION_WARN_PX``).
+    followed: bool = True
+
+
 class HybridCalibration(_Model):
     method: Literal["hybrid"] = "hybrid"
     status: Literal["ok", "failed"]
@@ -105,6 +123,8 @@ class HybridCalibration(_Model):
     projected_markings: list[ProjectedMarking] = []
     #: Template landmarks that land inside the frame.
     projected_landmarks: list[ProjectedLandmark] = []
+    #: Landmarks the user clicked to correct the fit, in the order given.
+    corrections: list[CorrectionResidual] = []
     #: Which starting point the fit came from (see ``hypotheses``).
     hypothesis: str | None = None
     #: Semantic checkpoint used.
@@ -119,25 +139,43 @@ def _matrices(cal: HybridCalibration) -> tuple[np.ndarray, np.ndarray]:
     return np.array(cal.homography_pitch_to_image), np.array(cal.homography_image_to_pitch)
 
 
-def pitch_to_image(cal: HybridCalibration, pitch: np.ndarray) -> np.ndarray:
-    """``(n, 2)`` pitch metres to image pixels. Points behind the camera
-    come out as ``nan``."""
-    h, _ = _matrices(cal)
+def map_pitch_to_image(h_pitch_to_image: Matrix3 | np.ndarray, lens_k: float, width: int, height: int,
+                       pitch: np.ndarray) -> np.ndarray:
+    """``(n, 2)`` pitch metres to image pixels through a homography (scaled
+    so the visible pitch has positive depth) and lens. Points behind the
+    camera come out as ``nan``. Works for any stored calibration; manual
+    ones have ``lens_k = 0``."""
+    h = np.asarray(h_pitch_to_image, dtype=np.float64)
     pts = np.asarray(pitch, dtype=np.float64).reshape(-1, 2)
     hom = np.column_stack([pts, np.ones(len(pts))]) @ h.T
     with np.errstate(divide="ignore", invalid="ignore"):
         image = np.where(hom[:, 2:3] > 0, hom[:, :2] / hom[:, 2:3], np.nan)
-    return distort(image, cal.lens_k, cal.image_width, cal.image_height)
+    return distort(image, lens_k, width, height)
+
+
+def map_image_to_pitch(h_pitch_to_image: Matrix3 | np.ndarray, lens_k: float, width: int, height: int,
+                       image: np.ndarray) -> np.ndarray:
+    """``(n, 2)`` image pixels to pitch metres; the inverse of
+    :func:`map_pitch_to_image`. Points above the horizon come out as
+    ``nan``."""
+    h = np.asarray(h_pitch_to_image, dtype=np.float64)
+    pts = undistort(np.asarray(image, dtype=np.float64).reshape(-1, 2), lens_k, width, height)
+    hom = np.column_stack([pts, np.ones(len(pts))]) @ np.linalg.inv(h).T
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pitch = hom[:, :2] / hom[:, 2:3]
+        depth = np.column_stack([pitch, np.ones(len(pitch))]) @ h[2]
+    return np.where((depth > 0)[:, None], pitch, np.nan)
+
+
+def pitch_to_image(cal: HybridCalibration, pitch: np.ndarray) -> np.ndarray:
+    """``(n, 2)`` pitch metres to image pixels. Points behind the camera
+    come out as ``nan``."""
+    h, _ = _matrices(cal)
+    return map_pitch_to_image(h, cal.lens_k, cal.image_width, cal.image_height, pitch)
 
 
 def image_to_pitch(cal: HybridCalibration, image: np.ndarray) -> np.ndarray:
     """``(n, 2)`` image pixels to pitch metres. Points above the horizon
     come out as ``nan``."""
-    h, h_inv = _matrices(cal)
-    pts = undistort(np.asarray(image, dtype=np.float64).reshape(-1, 2), cal.lens_k, cal.image_width,
-                    cal.image_height)
-    hom = np.column_stack([pts, np.ones(len(pts))]) @ h_inv.T
-    with np.errstate(divide="ignore", invalid="ignore"):
-        pitch = hom[:, :2] / hom[:, 2:3]
-        depth = np.column_stack([pitch, np.ones(len(pitch))]) @ h[2]
-    return np.where((depth > 0)[:, None], pitch, np.nan)
+    h, _ = _matrices(cal)
+    return map_image_to_pitch(h, cal.lens_k, cal.image_width, cal.image_height, image)

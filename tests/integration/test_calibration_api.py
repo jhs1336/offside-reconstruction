@@ -12,9 +12,16 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.api.automatic_calibration import AutomaticCalibrationService, AutomaticCalibrationUnavailable
+from backend.api.calibration_models import AutomaticCalibrationStatus
 from backend.api.main import app
-from backend.vision.calibration import landmark_map
+from backend.vision.calibration import PitchDimensions, ProjectedMarking, landmark_map
 from backend.vision.calibration import homography as hg
+from backend.vision.calibration.hybrid_calibration.models import (
+    CorrectionResidual,
+    HybridCalibration,
+    map_pitch_to_image,
+)
 
 FFMPEG = shutil.which("ffmpeg")
 
@@ -112,11 +119,28 @@ def test_save_and_reload_calibration(client: TestClient, tmp_path: Path) -> None
     assert record["points"][1]["x"] == 16.5
     assert record["fit"]["quality"]["rating"] == "good"
     assert record["fit"]["projected_markings"] == []
+    assert record["method"] == "manual_correspondences" and record["lens_k"] == 0.0
+    assert record["homography_pitch_to_image"] == record["fit"]["homography_pitch_to_image"]
+    assert record["automatic"] is None
     assert client.get(url).json() == record
 
     on_disk = json.loads((tmp_path / "incidents" / incident["id"] / "calibration.json").read_text("utf-8"))
-    assert on_disk["schema_version"] == 1
+    assert on_disk["schema_version"] == 2
     assert on_disk["pitch_frame"] == "pitch_metres_xz"
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_version_1_records_are_read_as_version_2(client: TestClient, tmp_path: Path) -> None:
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration"
+    record = client.put(url, json={"points": _points()}).json()
+    # What the first release wrote: the matrices only inside "fit".
+    old = {k: v for k, v in record.items()
+           if k not in ("homography_pitch_to_image", "homography_image_to_pitch", "lens_k", "automatic")}
+    old["schema_version"] = 1
+    path = tmp_path / "incidents" / incident["id"] / "calibration.json"
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert client.get(url).json() == record
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
@@ -126,3 +150,134 @@ def test_save_refuses_an_unusable_calibration(client: TestClient) -> None:
     assert client.put(url, json={"points": _points()[:3]}).status_code == 422
     assert client.put("/api/incidents/inc_" + "0" * 32 + "/calibration",
                       json={"points": _points()}).status_code == 404
+
+
+# --- automatic calibration ----------------------------------------------------
+
+
+class FakeAutomatic:
+    """Stands in for the hybrid calibrator: it "finds" ``H_TRUE`` with a
+    slight lens and a measured width of 66 m, and reports each correction
+    against that."""
+
+    LENS_K = 0.01
+
+    def __init__(self, available: bool = True, fail: bool = False) -> None:
+        self.available, self.fail = available, fail
+        self.warmed = False
+        self.calls: list[tuple[str, str, float, list[tuple[str, float, float, float, float]]]] = []
+
+    def status(self) -> AutomaticCalibrationStatus:
+        return AutomaticCalibrationStatus(available=self.available, model="fake.pt",
+                                          message=None if self.available else "No model here.")
+
+    def warm_up(self) -> AutomaticCalibrationStatus:
+        self.warmed = True
+        return self.status()
+
+    def calibrate(self, key, frame_path, dimensions, corrections=()) -> HybridCalibration:
+        if not self.available:
+            raise AutomaticCalibrationUnavailable("No model here.")
+        assert Path(frame_path).is_file()
+        self.calls.append((key, Path(frame_path).name, dimensions.width,
+                           [(p.landmark_id, p.u, p.v, p.x, p.z) for p in corrections]))
+        if self.fail:
+            return HybridCalibration(status="failed", image_width=160, image_height=120, model="fake.pt",
+                                     warnings=["Too few pitch markings were recognised."])
+        dims = dimensions.model_copy(update={"width": 66.0})
+        template = landmark_map(dims)
+        fitted = map_pitch_to_image(H_TRUE, self.LENS_K, 160, 120,
+                                    np.array([(template[p.landmark_id].x, template[p.landmark_id].z)
+                                              for p in corrections]).reshape(-1, 2))
+        return HybridCalibration(
+            status="ok", confidence="high", image_width=160, image_height=120,
+            homography_pitch_to_image=H_TRUE.tolist(), homography_image_to_pitch=np.linalg.inv(H_TRUE).tolist(),
+            lens_k=self.LENS_K, dimensions=dims, dimensions_measured=True, model="fake.pt",
+            projected_markings=[ProjectedMarking(marking_id="goal_line_left", polylines=[[(10.0, 5.0), (40.0, 100.0)]])],
+            corrections=[CorrectionResidual(landmark_id=p.landmark_id, u=p.u, v=p.v, fitted_u=float(u),
+                                            fitted_v=float(v), image_error_px=float(np.hypot(u - p.u, v - p.v)))
+                         for p, (u, v) in zip(corrections, fitted)],
+        )
+
+
+def _automatic(client: TestClient, **kwargs) -> FakeAutomatic:
+    fake = FakeAutomatic(**kwargs)
+    client.app.state.automatic_calibration = fake  # type: ignore[attr-defined]
+    return fake
+
+
+def test_automatic_status_reports_whether_the_model_is_installed(client: TestClient) -> None:
+    fake = _automatic(client)
+    assert client.get("/api/calibration/automatic").json() == {"available": True, "model": "fake.pt",
+                                                               "message": None}
+    assert not fake.warmed
+    assert client.post("/api/calibration/automatic/warm-up").json()["available"] is True and fake.warmed
+    _automatic(client, available=False)
+    body = client.get("/api/calibration/automatic").json()
+    assert body["available"] is False and body["message"]
+
+
+def test_the_real_service_explains_a_missing_model(tmp_path: Path) -> None:
+    service = AutomaticCalibrationService(tmp_path / "missing.pt")
+    assert not service.status().available and "Calibrate manually" in (service.status().message or "")
+    assert not service.warm_up().available
+    with pytest.raises(AutomaticCalibrationUnavailable):
+        service.calibrate("inc", tmp_path / "frame.png", PitchDimensions())
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_automatic_calibration_runs_on_the_stored_frame_with_corrections(client: TestClient) -> None:
+    fake = _automatic(client)
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration/automatic"
+    plain = client.post(url, json={})
+    assert plain.status_code == 200, plain.text
+    assert plain.json()["confidence"] == "high" and plain.json()["corrections"] == []
+    assert fake.calls[-1][:3] == (incident["id"], "frame.png", 68.0)
+
+    click = _points(["left_penalty_area_corner_top"])
+    corrected = client.post(url, json={"points": click}).json()
+    (residual,) = corrected["corrections"]
+    assert residual["landmark_id"] == "left_penalty_area_corner_top" and residual["image_error_px"] < 5
+    # The backend supplies the pitch position of each corrected landmark.
+    assert fake.calls[-1][3] == [("left_penalty_area_corner_top", click[0]["u"], click[0]["v"], 16.5, 34 - 20.16)]
+    # Nothing is saved by solving.
+    assert client.get(f"/api/incidents/{incident['id']}/calibration").status_code == 404
+
+    assert client.post(url, json={"points": [{"landmark_id": "nope", "u": 1, "v": 1}]}).status_code == 422
+    assert client.post(url, json={"points": [{**click[0], "u": 500}]}).status_code == 422
+    assert client.post("/api/incidents/inc_" + "0" * 32 + "/calibration/automatic", json={}).status_code == 404
+    _automatic(client, available=False)
+    unavailable = client.post(url, json={})
+    assert unavailable.status_code == 503 and unavailable.json()["detail"] == "No model here."
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_save_an_automatic_calibration(client: TestClient) -> None:
+    _automatic(client)
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration"
+    click = _points(["left_penalty_area_corner_bottom"])
+    saved = client.put(url, json={"method": "automatic", "points": click})
+    assert saved.status_code == 200, saved.text
+    record = saved.json()
+    assert record["method"] == "automatic" and record["schema_version"] == 2
+    assert record["lens_k"] == FakeAutomatic.LENS_K
+    assert record["homography_pitch_to_image"] == H_TRUE.tolist()
+    # The measured width, and the correction's pitch position at that width.
+    assert record["dimensions"]["width"] == 66.0
+    assert record["points"][0]["landmark_id"] == "left_penalty_area_corner_bottom"
+    assert record["points"][0]["z"] == pytest.approx(33 + 20.16)
+    assert record["fit"] is None
+    assert record["automatic"]["confidence"] == "high" and record["automatic"]["projected_markings"] == []
+    assert client.get(url).json() == record
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_save_refuses_a_failed_automatic_calibration(client: TestClient) -> None:
+    _automatic(client, fail=True)
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration"
+    refused = client.put(url, json={"method": "automatic", "points": []})
+    assert refused.status_code == 422 and "Too few" in refused.json()["detail"]
+    assert client.get(url).status_code == 404

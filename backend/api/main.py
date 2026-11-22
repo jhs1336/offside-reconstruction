@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from .automatic_calibration import AutomaticCalibrationService
 from .calibration import router as calibration_router
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
@@ -26,6 +27,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.media_roots = default_media_roots()
     app.state.incident_store = IncidentStore(default_incidents_dir())
     app.state.video_registry = VideoRegistry()
+    # Loads its model on the first automatic calibration, not here.
+    app.state.automatic_calibration = AutomaticCalibrationService()
     try:
         yield
     finally:

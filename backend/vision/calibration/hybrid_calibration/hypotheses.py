@@ -17,6 +17,9 @@ refined one wins (see ``calibrator``):
 - ``circle``: for midfield views, which show the centre circle, the
   halfway line and a touchline but too few points (see
   :func:`circle_hypothesis`).
+- ``corrections``: when a user has clicked four or more landmarks to
+  correct the result, the homography through those clicks, so a fit the
+  user disagrees with entirely can be replaced, not only bent.
 """
 
 from __future__ import annotations
@@ -26,13 +29,14 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .. import homography as hg
 from ..models import PitchDimensions
 from ..pitch_model import DEFAULT_PITCH, landmark_map
 from ..semantic_markings.classes import KEYPOINT_BY_ID, LINE_BY_ID, LINE_IDS, line_pitch_points
 from ..semantic_markings.detector import calibrate
 from ..semantic_markings.models import SemanticDetection, SemanticKeypoint, SemanticLine
 from .evidence import REFERENCE_WIDTH, Evidence
-from .fit import normalisers
+from .fit import Corrections, normalisers
 
 #: Classical points need at least this heatmap value of a class to be
 #: refitted as that class.
@@ -70,6 +74,19 @@ class ImageLine:
 def network_hypothesis(detection: SemanticDetection, dims: PitchDimensions = DEFAULT_PITCH) -> np.ndarray | None:
     fit = calibrate(detection, dims, use_lines=True)
     return np.array(fit.homography_pitch_to_image) if fit.status == "ok" else None
+
+
+def corrections_hypothesis(corrections: Corrections, dims: PitchDimensions = DEFAULT_PITCH) -> np.ndarray | None:
+    """The plain homography through the user's clicks, when four or more
+    are in general position (as the manual solver requires)."""
+    if len(corrections) < 4:
+        return None
+    template = landmark_map(dims)
+    pitch = np.array([(template[i].x, template[i].z) for i in corrections.landmark_ids])
+    if not (hg.has_general_position(pitch, 0.5) and hg.has_general_position(corrections.image, 2.0)):
+        return None
+    h, _ = hg.fit_pitch_to_image(pitch, corrections.image, robust=False, threshold_px=0)
+    return h
 
 
 def _tls(pts: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

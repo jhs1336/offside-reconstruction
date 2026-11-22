@@ -14,6 +14,12 @@ two steps, like iterative closest point with names:
    detector barely sees contribute points sampled along the network's own
    line instead, also at a lower weight.
 
+A user correcting the result clicks landmarks on the frame
+(:class:`Corrections`). Each click is a strong constraint on where its
+landmark lands, kept outside the robust loss so it is never discarded as
+an outlier: the fit passes through the clicks, and the painted lines fix
+the rest of the model.
+
 The model has up to eleven parameters:
 
 - a homography ``H`` from the pitch to the undistorted image, parametrised
@@ -32,13 +38,14 @@ frame width.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import least_squares
 
 from ..models import PitchDimensions
-from ..pitch_model import DEFAULT_PITCH
+from ..pitch_model import DEFAULT_PITCH, landmark_map
 from ..semantic_markings.classes import LINE_IDS, mirrored
 from ..semantic_markings.models import SemanticDetection
 from .evidence import REFERENCE_WIDTH, Evidence
@@ -91,9 +98,33 @@ class FitSettings:
     pitch_size: bool = True
     length_prior_m: float = 4.0
     width_prior_m: float = 3.0
+    #: Noise of a user's correction click. Small, and under a plain
+    #: (non-robust) loss, so the fit follows the clicks.
+    correction_sigma_px: float = 0.5
 
     def px(self, value: float, width: int) -> float:
         return value * width / REFERENCE_WIDTH
+
+
+@dataclass(frozen=True)
+class Corrections:
+    """Landmarks a user clicked on the frame to correct the calibration:
+    template landmark IDs and the clicked image pixels (as seen, so with the
+    lens distortion)."""
+
+    landmark_ids: tuple[str, ...] = ()
+    image: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
+
+    def __len__(self) -> int:
+        return len(self.landmark_ids)
+
+    @staticmethod
+    def of(points: Iterable[tuple[str, float, float]]) -> Corrections:
+        items = list(points)
+        ids = tuple(i for i, _, _ in items)
+        if len(set(ids)) != len(ids):
+            raise ValueError("Each landmark can be corrected only once.")
+        return Corrections(ids, np.array([(u, v) for _, u, v in items], dtype=np.float64).reshape(-1, 2))
 
 
 @dataclass
@@ -105,6 +136,17 @@ class Assignment:
 
 
 _MIRROR = np.array([LINE_IDS.index(mirrored(c)) for c in LINE_IDS])
+
+
+def cauchy(residuals: np.ndarray, scale: float) -> np.ndarray:
+    """Residuals whose squares are the Cauchy loss of the originals, so a
+    plain least-squares solver minimises the same robust cost as
+    ``least_squares(loss="cauchy", f_scale=scale)``. Used when some
+    residuals (the corrections) must stay outside the robust loss."""
+    z = (residuals / scale) ** 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(z > 1e-12, np.log1p(z) / z, 1.0)
+    return residuals * np.sqrt(ratio)
 
 
 def covariance(information: np.ndarray) -> np.ndarray:
@@ -205,6 +247,19 @@ class FitResult:
         return distort(image, k, self.width, self.height), front
 
 
+def correction_errors(result: FitResult, corrections: Corrections | None) -> tuple[np.ndarray, np.ndarray]:
+    """For each correction: where the fit puts its landmark in the image
+    (``nan`` when behind the camera) and the distance to the click (``inf``
+    then)."""
+    if corrections is None or not len(corrections):
+        return np.zeros((0, 2)), np.zeros(0)
+    template = landmark_map(result.dimensions)
+    image, front = result.to_image(np.array([(template[i].x, template[i].z) for i in corrections.landmark_ids]))
+    image = np.where(front[:, None], image, np.nan)
+    errors = np.hypot(*(image - corrections.image).T)
+    return image, np.where(np.isfinite(errors), errors, np.inf)
+
+
 @dataclass
 class _Problem:
     """Residuals for a fixed assignment, vectorised over all points."""
@@ -227,11 +282,21 @@ class _Problem:
     layout: _Layout
     #: Prior weights (1/sigma) for k, length and width.
     priors: tuple[float, float, float]
+    #: User corrections: clicked image points, index into
+    #: ``basis.landmark_ids``, and 1/sigma. Their residuals come last.
+    user_image: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
+    user_index: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    user_weight: float = 0.0
+
+    @property
+    def robust_size(self) -> int:
+        """Residuals under the robust loss: all but the corrections'."""
+        return (len(self.line_points) + len(self.circle_points) + 2 * len(self.kp_image)
+                + self.layout.lens + 2 * self.layout.size)
 
     @property
     def size(self) -> int:
-        return (len(self.line_points) + len(self.circle_points) + 2 * len(self.kp_image)
-                + self.layout.lens + 2 * self.layout.size)
+        return self.robust_size + 2 * len(self.user_image)
 
     def residuals(self, h: np.ndarray, x: np.ndarray) -> np.ndarray:
         k = self.layout.k(x)
@@ -270,6 +335,11 @@ class _Problem:
             out.append(np.array([k * self.priors[0]]))
         if self.layout.size:
             out.append(np.array([dl * self.priors[1], dw * self.priors[2]]))
+        if len(self.user_image):
+            proj, front = project(h, self.basis.landmarks(dl, dw)[self.user_index])
+            proj = distort(proj, k, self.width, self.height)
+            err = np.where(front[:, None] & np.isfinite(proj), proj - self.user_image, _BEHIND)
+            out.append(err.ravel() * self.user_weight)
         return np.concatenate(out) if out else np.zeros(0)
 
 
@@ -314,8 +384,8 @@ def network_samples(detection: SemanticDetection, class_id: str, step: float) ->
 
 
 def _problem(h: np.ndarray, k: float, size: tuple[float, float], ev: Evidence, assignment: Assignment,
-             detection: SemanticDetection, tb: TemplateBasis, gate: float, s: FitSettings, layout: _Layout
-             ) -> tuple[_Problem, list[str], list[str]]:
+             detection: SemanticDetection, tb: TemplateBasis, gate: float, s: FitSettings, layout: _Layout,
+             corrections: Corrections | None = None) -> tuple[_Problem, list[str], list[str]]:
     w, hgt = detection.image_width, detection.image_height
     prims = primitives(tb.dimensions(*size))
     line_pos = {name: i for i, name in enumerate(tb.line_ids)}
@@ -363,22 +433,32 @@ def _problem(h: np.ndarray, k: float, size: tuple[float, float], ev: Evidence, a
         keep = front & (err <= 2 * gate)
         kp_image, kp_index = kp_image[keep], kp_index[keep]
         used = [kp.landmark_id for kp, ok in zip(kps, keep) if ok]
+    user_image, user_index = np.zeros((0, 2)), np.zeros(0, dtype=np.int64)
+    if corrections is not None and len(corrections):
+        # Never gated: a correction holds however far the model is from it.
+        unknown = [i for i in corrections.landmark_ids if i not in landmark_pos]
+        if unknown:
+            raise ValueError(f"Unknown landmark {unknown[0]!r}.")
+        user_image = corrections.image
+        user_index = np.array([landmark_pos[i] for i in corrections.landmark_ids], dtype=np.int64)
     problem = _Problem(
         w, hgt, tb, stack(lp, (0, 2)), stack(li, (0,), np.int64), stack(lw, (0,)), stack(cp, (0, 2)),
         stack(ci, (0,), np.int64), stack(cw, (0,)), kp_image, kp_index, 1 / s.px(s.keypoint_sigma_px, w), layout,
         (1 / s.lens_prior_sigma, 1 / s.length_prior_m, 1 / s.width_prior_m),
+        user_image, user_index, 1 / s.px(s.correction_sigma_px, w),
     )
     return problem, used, network_lines
 
 
 def refine(h0: np.ndarray, ev: Evidence, detection: SemanticDetection, s: FitSettings = FitSettings(),
            dims: PitchDimensions = DEFAULT_PITCH, k0: float = 0.0, size0: tuple[float, float] = (0.0, 0.0),
-           gates: tuple[float, ...] | None = None) -> FitResult | None:
+           gates: tuple[float, ...] | None = None, corrections: Corrections | None = None) -> FitResult | None:
     """ICP-style refinement of ``h0`` (pitch to image, for ``dims``), with
     the lens coefficient and pitch size change (from ``dims``) starting at
     ``k0`` and ``size0``. ``gates`` overrides ``s.gates_px``, e.g. to run
-    only some of the rounds. ``None`` when the evidence holds too few
-    residuals to fix the model."""
+    only some of the rounds. ``corrections`` are the user's clicks (see the
+    module docs). ``None`` when the evidence holds too few residuals to fix
+    the model."""
     gates = s.gates_px if gates is None else gates
     w, hgt = detection.image_width, detection.image_height
     tb = basis(dims)
@@ -401,22 +481,29 @@ def refine(h0: np.ndarray, ev: Evidence, detection: SemanticDetection, s: FitSet
         gate = s.px(gate_ref, w)
         prims = primitives(tb.dimensions(*size))
         assignment = assign(h, k, ev, prims, gate, s, w, hgt)
-        problem, used, network_lines = _problem(h, k, size, ev, assignment, detection, tb, gate, s, layout)
+        problem, used, network_lines = _problem(h, k, size, ev, assignment, detection, tb, gate, s, layout,
+                                                corrections)
         if problem.size - layout.lens - 2 * layout.size < 8:
             return None
         hn0 = a @ h @ np.linalg.inv(b)
         hn0 = hn0 / np.linalg.norm(hn0)
+        # With corrections the robust loss is applied here, to every residual
+        # but theirs; without, the solver applies it, as tuned.
+        split = problem.robust_size if len(problem.user_image) else None
 
         def fun(x: np.ndarray) -> np.ndarray:
-            return problem.residuals(a_inv @ _chart(hn0, x[:8]) @ b, x)
+            r = problem.residuals(a_inv @ _chart(hn0, x[:8]) @ b, x)
+            if split is None:
+                return r
+            return np.concatenate([cauchy(r[:split], s.robust_scale), r[split:]])
 
         x0 = np.zeros(layout.count)
         if s.lens:
             x0[8] = k
         if s.pitch_size:
             x0[8 + s.lens: 10 + s.lens] = size
-        sol = least_squares(fun, x0, bounds=(lower, upper), loss="cauchy", f_scale=s.robust_scale, method="trf",
-                            x_scale="jac", max_nfev=s.max_evaluations)
+        sol = least_squares(fun, x0, bounds=(lower, upper), loss="cauchy" if split is None else "linear",
+                            f_scale=s.robust_scale, method="trf", x_scale="jac", max_nfev=s.max_evaluations)
         k = layout.k(sol.x)
         size = layout.size_change(sol.x)
         h = oriented(a_inv @ _chart(hn0, sol.x[:8]) @ b, undistort(ev.points, k, w, hgt))

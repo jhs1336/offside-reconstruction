@@ -7,6 +7,11 @@ starting homography from ``hypotheses`` through the first, widest round of
 the remaining rounds, and assesses it with ``verify``.
 Running the detectors themselves is ``calibrator``'s job, so experiments
 can feed cached detector outputs through exactly this code.
+
+With user corrections (see ``fit.Corrections``), every start is refined
+with the clicks as constraints, a start through the clicks themselves is
+added, and the start whose fit lands on the most clicks wins before the
+evidence score is compared.
 """
 
 from __future__ import annotations
@@ -19,8 +24,15 @@ from ..models import PitchDimensions
 from ..pitch_model import DEFAULT_PITCH, landmark_map
 from ..semantic_markings.models import SemanticDetection
 from .evidence import REFERENCE_WIDTH, Evidence
-from .fit import FitResult, FitSettings, refine
-from .hypotheses import circle_hypothesis, lines_hypothesis, network_hypothesis, refined_hypothesis, refit_lines
+from .fit import Corrections, FitResult, FitSettings, correction_errors, refine
+from .hypotheses import (
+    circle_hypothesis,
+    corrections_hypothesis,
+    lines_hypothesis,
+    network_hypothesis,
+    refined_hypothesis,
+    refit_lines,
+)
 from .template import project, to_pitch
 from .verify import AGREE_PX, CHECK_CONFIDENCE, CONTRADICT_PX, SUPPORT_PX, Assessment, assess
 
@@ -42,6 +54,8 @@ class Candidate:
     hypothesis: str
     result: FitResult
     score: float
+    #: User corrections the fit lands on (within ``AGREE_PX``).
+    agreeing: int = 0
 
 
 @dataclass
@@ -71,6 +85,17 @@ def score(result: FitResult, detection: SemanticDetection) -> float:
     return support + KEYPOINT_BONUS * agree - KEYPOINT_PENALTY * contradict
 
 
+def agreeing(result: FitResult, corrections: Corrections | None) -> int:
+    """How many of the user's clicks the fit lands on."""
+    _, errors = correction_errors(result, corrections)
+    return int((errors <= AGREE_PX * result.width / REFERENCE_WIDTH).sum())
+
+
+def _candidate(name: str, result: FitResult, detection: SemanticDetection, corrections: Corrections | None
+               ) -> Candidate:
+    return Candidate(name, result, score(result, detection), agreeing(result, corrections))
+
+
 def _same(h1: np.ndarray, h2: np.ndarray, width: int, height: int, tol_px: float) -> bool:
     """True when two homographies put the frame's pitch in the same place."""
     corners = np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9], [0.5, 0.5]]) * [width, height]
@@ -80,7 +105,7 @@ def _same(h1: np.ndarray, h2: np.ndarray, width: int, height: int, tol_px: float
 
 
 def starts(detection: SemanticDetection, ev: Evidence, settings: HybridSettings = HybridSettings(),
-           dims: PitchDimensions = DEFAULT_PITCH) -> dict[str, np.ndarray]:
+           dims: PitchDimensions = DEFAULT_PITCH, corrections: Corrections | None = None) -> dict[str, np.ndarray]:
     """Distinct starting homographies by hypothesis name."""
     lines = refit_lines(ev, detection.image_width)
     makers = {
@@ -88,9 +113,11 @@ def starts(detection: SemanticDetection, ev: Evidence, settings: HybridSettings 
         "refined": lambda: refined_hypothesis(detection, lines, dims),
         "lines": lambda: lines_hypothesis(detection, lines, dims),
         "circle": lambda: circle_hypothesis(detection, ev, lines, dims),
+        "corrections": lambda: corrections_hypothesis(corrections, dims),
     }
+    names = settings.hypotheses + (("corrections",) if corrections is not None and len(corrections) else ())
     out: dict[str, np.ndarray] = {}
-    for name in settings.hypotheses:
+    for name in names:
         h = makers[name]()
         if h is None:
             continue
@@ -101,26 +128,28 @@ def starts(detection: SemanticDetection, ev: Evidence, settings: HybridSettings 
 
 
 def fit_frame(detection: SemanticDetection, ev: Evidence, field: np.ndarray | None = None,
-              settings: HybridSettings = HybridSettings(), dims: PitchDimensions = DEFAULT_PITCH) -> FrameFit | None:
-    """Refine every start through the first round, carry the best scoring
-    one through the remaining rounds, and assess it. ``None`` when no start
-    can be made or refined."""
+              settings: HybridSettings = HybridSettings(), dims: PitchDimensions = DEFAULT_PITCH,
+              corrections: Corrections | None = None) -> FrameFit | None:
+    """Refine every start through the first round, carry the best one
+    through the remaining rounds, and assess it. The best lands on the most
+    user corrections, then has the highest evidence score. ``None`` when no
+    start can be made or refined."""
     gates = settings.fit.gates_px
     candidates = []
-    for name, h0 in starts(detection, ev, settings, dims).items():
-        result = refine(h0, ev, detection, settings.fit, dims, gates=gates[:1])
+    for name, h0 in starts(detection, ev, settings, dims, corrections).items():
+        result = refine(h0, ev, detection, settings.fit, dims, gates=gates[:1], corrections=corrections)
         if result is not None:
-            candidates.append(Candidate(name, result, score(result, detection)))
+            candidates.append(_candidate(name, result, detection, corrections))
     if not candidates:
         return None
     scores = {c.hypothesis: c.score for c in candidates}
-    for c in sorted(candidates, key=lambda c: -c.score):
+    for c in sorted(candidates, key=lambda c: (-c.agreeing, -c.score)):
         r = c.result
         if len(gates) > 1:
             r = refine(r.homography, ev, detection, settings.fit, dims, k0=r.k, size0=r.layout.size_change(r.x),
-                       gates=gates[1:])
+                       gates=gates[1:], corrections=corrections)
         if r is not None:
-            best = Candidate(c.hypothesis, r, score(r, detection))
+            best = _candidate(c.hypothesis, r, detection, corrections)
             scores[c.hypothesis] = best.score
             return FrameFit(best, assess(r, detection, field), scores)
     return None

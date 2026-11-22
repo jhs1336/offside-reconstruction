@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { solveCalibration, type CalibrationFit, type CalibrationPointInput } from './calibration-api';
 
 /** Wait this long after the last click before refitting. */
-const DEBOUNCE_MS = 150;
+export const DEBOUNCE_MS = 150;
 
 export interface CalibrationFitState {
   readonly fit: CalibrationFit | null;
@@ -23,12 +23,14 @@ interface Result {
 /**
  * Refit the homography on the backend whenever the points change. Only the
  * newest request's answer is kept, so a slow fit never overwrites a newer
- * one. The previous fit stays on screen until the new one arrives.
+ * one. The previous fit stays on screen until the new one arrives. While
+ * `enabled` is false nothing is fitted and the state is empty.
  */
 export function useCalibrationFit(
   width: number,
   height: number,
   points: readonly CalibrationPointInput[],
+  enabled = true,
 ): CalibrationFitState {
   const [result, setResult] = useState<Result>({
     fit: null,
@@ -39,6 +41,7 @@ export function useCalibrationFit(
   });
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       solveCalibration(width, height, points, controller.signal).then(
@@ -59,8 +62,9 @@ export function useCalibrationFit(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [width, height, points]);
+  }, [width, height, points, enabled]);
 
+  if (!enabled) return { fit: null, error: null, pending: false };
   // Derived during render: pending until a result for exactly these inputs.
   const pending = result.points !== points || result.width !== width || result.height !== height;
   return { fit: result.fit, error: result.error, pending };

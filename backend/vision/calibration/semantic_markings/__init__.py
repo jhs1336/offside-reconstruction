@@ -8,8 +8,8 @@ ID, so detections match the pitch template directly. See ``classes`` for
 the vocabulary and the experiment write-up in ``docs/experiments`` for how
 it was trained and how well it works.
 
-This is separate from the classical detector in ``marking_detection`` and
-is not yet connected to the API; manual calibration is unchanged.
+This is separate from the classical detector in ``marking_detection``. The
+API uses both through ``hybrid_calibration``, not this package on its own.
 """
 
 from .classes import KEYPOINT_CLASSES, KEYPOINT_IDS, LINE_CLASSES, LINE_IDS

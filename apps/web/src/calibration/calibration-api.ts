@@ -1,11 +1,15 @@
 /**
- * Client for manual pitch calibration. Points carry only a landmark ID and
- * the clicked source pixel; the backend supplies each landmark's pitch
- * position, so a stored correspondence cannot have a mismatched coordinate.
+ * Client for pitch calibration, manual and automatic. Points carry only a
+ * landmark ID and the clicked source pixel; the backend supplies each
+ * landmark's pitch position, so a stored point cannot have a mismatched
+ * coordinate.
  *
  * Pitch frame: metres, x along the length from the left goal line, z across
  * the width from the top touchline (world point (x, 0, z)).
  * Homographies are row-major 3x3: [x, z, 1] ~ H_image_to_pitch [u, v, 1].
+ * An automatic calibration also has a lens coefficient `lens_k`: pitch maps
+ * to the image as distort(H_pitch_to_image [x, z, 1]) (see the backend's
+ * hybrid_calibration.lens); manual calibrations have lens_k = 0.
  */
 import { requestJson } from '../video/api';
 
@@ -83,6 +87,18 @@ export interface CalibrationQuality {
   readonly outlier_threshold_px: number;
 }
 
+/** A pitch marking drawn through a calibration, in source pixels. */
+export interface ProjectedMarking {
+  readonly marking_id: string;
+  readonly polylines: readonly (readonly Point2[])[];
+}
+
+export interface ProjectedLandmark {
+  readonly landmark_id: string;
+  readonly u: number;
+  readonly v: number;
+}
+
 export interface CalibrationFit {
   readonly status: 'ok' | 'insufficient_points' | 'degenerate';
   readonly method: 'exact' | 'least_squares' | 'ransac' | null;
@@ -91,21 +107,86 @@ export interface CalibrationFit {
   readonly residuals: readonly PointResidual[];
   readonly quality: CalibrationQuality | null;
   readonly warnings: readonly string[];
-  readonly projected_markings: readonly {
-    readonly marking_id: string;
-    readonly polylines: readonly (readonly Point2[])[];
+  readonly projected_markings: readonly ProjectedMarking[];
+  readonly projected_landmarks: readonly ProjectedLandmark[];
+}
+
+export type CalibrationMethod = 'manual_correspondences' | 'automatic';
+export type Confidence = 'high' | 'medium' | 'low';
+
+/** How the automatic calibration treats one landmark the user clicked. */
+export interface CorrectionResidual {
+  readonly landmark_id: string;
+  readonly u: number;
+  readonly v: number;
+  /** Where the calibration puts the landmark; null when behind the camera. */
+  readonly fitted_u: number | null;
+  readonly fitted_v: number | null;
+  readonly image_error_px: number | null;
+  /** False when the fit misses the click by enough to warn about it. */
+  readonly followed: boolean;
+}
+
+export interface AutomaticQuality {
+  readonly support_points: number;
+  readonly markings_seen: number;
+  readonly residual_rms_px: number | null;
+  readonly uncertainty_p90_px: number | null;
+  readonly uncertainty_max_px: number | null;
+  readonly keypoint_agreement: number;
+  readonly line_agreement: number;
+  readonly keypoints_contradicting: number;
+  readonly axis_angle_error_deg: number | null;
+}
+
+/** The backend's hybrid automatic calibration of one frame. */
+export interface AutomaticCalibration {
+  readonly method: 'hybrid';
+  readonly status: 'ok' | 'failed';
+  /** null when no calibration was found. */
+  readonly confidence: Confidence | null;
+  readonly image_width: number;
+  readonly image_height: number;
+  readonly homography_pitch_to_image: Matrix3 | null;
+  readonly homography_image_to_pitch: Matrix3 | null;
+  readonly lens_k: number;
+  readonly dimensions: PitchDimensions | null;
+  /** True when the pitch size was measured from the frame. */
+  readonly dimensions_measured: boolean;
+  readonly camera: {
+    readonly focal_px: number;
+    /** Along the length, across the width (template z), and height, metres. */
+    readonly position_m: readonly [number, number, number];
+  } | null;
+  readonly quality: AutomaticQuality | null;
+  readonly markings: readonly {
+    readonly class_id: string;
+    readonly points: number;
+    readonly rms_px: number | null;
+    readonly source: 'classical' | 'network';
   }[];
-  readonly projected_landmarks: readonly {
-    readonly landmark_id: string;
-    readonly u: number;
-    readonly v: number;
-  }[];
+  /** Drawn with the lens, so they follow the painted lines. */
+  readonly projected_markings: readonly ProjectedMarking[];
+  readonly projected_landmarks: readonly ProjectedLandmark[];
+  readonly corrections: readonly CorrectionResidual[];
+  readonly hypothesis: string | null;
+  readonly model: string;
+  /** Written for the user. */
+  readonly warnings: readonly string[];
+  readonly timings_ms: Readonly<Record<string, number>>;
+}
+
+export interface AutomaticCalibrationStatus {
+  readonly available: boolean;
+  readonly model: string;
+  /** Why it is unavailable, written for the user. */
+  readonly message: string | null;
 }
 
 export interface CalibrationRecord {
-  readonly schema_version: 1;
+  readonly schema_version: 2;
   readonly incident_id: string;
-  readonly method: 'manual_correspondences';
+  readonly method: CalibrationMethod;
   readonly updated_at: string;
   readonly frame: {
     readonly video_id: string;
@@ -116,8 +197,15 @@ export interface CalibrationRecord {
     readonly height: number;
   };
   readonly dimensions: PitchDimensions;
+  /** Manual: the correspondences. Automatic: the user's corrections. */
   readonly points: readonly CalibrationPoint[];
-  readonly fit: CalibrationFit;
+  readonly homography_pitch_to_image: Matrix3;
+  readonly homography_image_to_pitch: Matrix3;
+  readonly lens_k: number;
+  /** Manual only. */
+  readonly fit: CalibrationFit | null;
+  /** Automatic only. */
+  readonly automatic: AutomaticCalibration | null;
 }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -151,6 +239,34 @@ export function getCalibration(incidentId: string, signal?: AbortSignal): Promis
 export function saveCalibration(
   incidentId: string,
   points: readonly CalibrationPointInput[],
+  method: CalibrationMethod = 'manual_correspondences',
 ): Promise<CalibrationRecord> {
-  return requestJson<CalibrationRecord>(calibrationUrl(incidentId), json('PUT', { points }));
+  return requestJson<CalibrationRecord>(calibrationUrl(incidentId), json('PUT', { method, points }));
+}
+
+export function getAutomaticStatus(signal?: AbortSignal): Promise<AutomaticCalibrationStatus> {
+  return requestJson<AutomaticCalibrationStatus>('/api/calibration/automatic', { signal });
+}
+
+/** Start loading the automatic calibration's model so the first frame is quicker. */
+export function warmUpAutomatic(signal?: AbortSignal): Promise<AutomaticCalibrationStatus> {
+  return requestJson<AutomaticCalibrationStatus>('/api/calibration/automatic/warm-up', {
+    method: 'POST',
+    signal,
+  });
+}
+
+/**
+ * Calibrate the incident's frame automatically, refitted through the user's
+ * corrections. Nothing is saved.
+ */
+export function solveAutomatic(
+  incidentId: string,
+  points: readonly CalibrationPointInput[],
+  signal?: AbortSignal,
+): Promise<AutomaticCalibration> {
+  return requestJson<AutomaticCalibration>(`${calibrationUrl(incidentId)}/automatic`, {
+    ...json('POST', { points }),
+    signal,
+  });
 }

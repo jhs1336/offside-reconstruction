@@ -1,0 +1,127 @@
+"""Automatic calibration of stored incident frames, with the hybrid calibrator.
+
+The semantic network loads on the first request (a few seconds) and stays
+loaded. Both detectors' output for the last few frames is kept, so a user's
+correction refits in a fraction of a second instead of running the
+detectors again. PyTorch is imported only when the network is first needed.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import cv2
+import numpy as np
+
+from backend.vision.calibration import PitchDimensions
+from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
+
+from .calibration_models import AutomaticCalibrationStatus, CalibrationPoint
+from .media import REPO_ROOT
+
+if TYPE_CHECKING:
+    from backend.vision.calibration.hybrid_calibration import HybridCalibrator, PreparedFrame
+
+#: Frames whose detector output is kept for refitting.
+CACHE_SIZE = 8
+#: Where the semantic package's default checkpoint is. Restated rather than
+#: imported, because that package imports PyTorch.
+DEFAULT_CHECKPOINT = REPO_ROOT / "models" / "semantic_markings" / "semantic_markings.pt"
+
+
+class AutomaticCalibrationUnavailable(RuntimeError):
+    """The automatic calibration cannot run here; the message is for the user."""
+
+
+def read_frame(path: Path) -> np.ndarray:
+    """An 8-bit BGR frame from disk (also for paths OpenCV cannot open by name)."""
+    image = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise OSError(f"Cannot read the frame image {path}.")
+    return image
+
+
+class AutomaticCalibrationService:
+    """Loads the calibrator on first use and keeps recent frames' detections."""
+
+    def __init__(self, checkpoint: Path | None = None, device: str | None = None,
+                 cache_size: int = CACHE_SIZE) -> None:
+        self.checkpoint = checkpoint or DEFAULT_CHECKPOINT
+        self.device = device
+        self.cache_size = cache_size
+        self._calibrator: HybridCalibrator | None = None
+        self._frames: OrderedDict[str, PreparedFrame] = OrderedDict()
+        # Loading and detecting are serialised: they are heavy, and two
+        # requests for a new frame should not both run the detectors.
+        self._lock = threading.Lock()
+        self._warming = False
+
+    def status(self) -> AutomaticCalibrationStatus:
+        if self.checkpoint.is_file():
+            return AutomaticCalibrationStatus(available=True, model=self.checkpoint.name)
+        return AutomaticCalibrationStatus(
+            available=False, model=self.checkpoint.name,
+            message=("Automatic calibration needs the trained pitch-marking model, which is not installed "
+                     f"(expected at {self.checkpoint}). Calibrate manually, or see the README to train it."),
+        )
+
+    def _load(self) -> HybridCalibrator:
+        if self._calibrator is None:
+            status = self.status()
+            if not status.available:
+                raise AutomaticCalibrationUnavailable(status.message or "Automatic calibration is unavailable.")
+            from backend.vision.calibration.hybrid_calibration import HybridCalibrator
+
+            try:
+                self._calibrator = HybridCalibrator(self.checkpoint, device=self.device)
+            except Exception as exc:  # a corrupt or incompatible checkpoint
+                raise AutomaticCalibrationUnavailable(f"The pitch-marking model could not be loaded: {exc}") from exc
+        return self._calibrator
+
+    def warm_up(self) -> AutomaticCalibrationStatus:
+        """Start loading the model in the background, so the first frame does
+        not wait for it (loading and the first network pass take several
+        seconds). Returns at once."""
+        status = self.status()
+        if status.available and self._calibrator is None and not self._warming:
+            self._warming = True
+            threading.Thread(target=self._warm, name="calibration-warm-up", daemon=True).start()
+        return status
+
+    def _warm(self) -> None:
+        try:
+            with self._lock:
+                calibrator = self._load()
+                # The first pass on a device is much slower than later ones.
+                calibrator.detector.heatmaps([np.zeros((720, 1280, 3), np.uint8)])
+        except Exception:  # noqa: BLE001 - a real request reports the error
+            pass
+        finally:
+            self._warming = False
+
+    def prepare(self, key: str, frame_path: Path) -> PreparedFrame:
+        """Both detectors' output for a frame, from the cache when present."""
+        with self._lock:
+            frame = self._frames.get(key)
+            if frame is not None:
+                self._frames.move_to_end(key)
+                return frame
+            frame = self._load().prepare(read_frame(frame_path))
+            self._frames[key] = frame
+            while len(self._frames) > self.cache_size:
+                self._frames.popitem(last=False)
+            return frame
+
+    def calibrate(self, key: str, frame_path: Path, dimensions: PitchDimensions,
+                  corrections: Sequence[CalibrationPoint] = ()) -> HybridCalibration:
+        """Calibrate the frame, refitted through the user's corrections."""
+        from backend.vision.calibration.hybrid_calibration import Corrections, fit_prepared
+
+        frame = self.prepare(key, frame_path)
+        clicks = Corrections.of((p.landmark_id, p.u, p.v) for p in corrections)
+        calibrator = self._load()
+        return fit_prepared(frame, dimensions, calibrator.settings, calibrator.rules, clicks)
