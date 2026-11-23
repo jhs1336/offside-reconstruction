@@ -20,6 +20,8 @@ interface CalibrationOverlayProps {
   readonly predicted: ReadonlyMap<string, Point2>;
   /** Markings to draw brighter: the ones through the selected landmark. */
   readonly highlighted: ReadonlySet<string>;
+  /** Goal posts and crossbars drawn through the camera. */
+  readonly goalFrames?: readonly ProjectedMarking[];
 }
 
 /**
@@ -36,6 +38,7 @@ export function CalibrationOverlay({
   points,
   predicted,
   highlighted,
+  goalFrames = [],
 }: CalibrationOverlayProps) {
   const byId = new Map(landmarks.map((l) => [l.id, l]));
   const placed = new Set(points.map((p) => p.landmark_id));
@@ -61,6 +64,18 @@ export function CalibrationOverlay({
             strokeWidth={1.5 * unit}
             d={pathData(line)}
           />
+        )),
+      )}
+      {goalFrames.map((m) =>
+        m.polylines.map((line, i) => (
+          <path
+            key={`${m.marking_id}-${i}`}
+            className="calibration-overlay__goal"
+            strokeWidth={1.5 * unit}
+            d={pathData(line)}
+          >
+            <title>Goal frame through the camera</title>
+          </path>
         )),
       )}
       {projectedLandmarks

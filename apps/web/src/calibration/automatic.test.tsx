@@ -4,14 +4,17 @@ import type {
   AutomaticCalibration,
   AutomaticCalibrationStatus,
   CalibrationRecord,
+  CameraModel,
   Landmark,
   PitchTemplate,
 } from './calibration-api';
 import {
   automaticPredictions,
+  cameraPredictions,
   editorModeOf,
   hasUnsavedChanges,
   manualPredictions,
+  pickableLandmarks,
 } from './calibration';
 import { CalibrationView } from './CalibrationView';
 
@@ -43,6 +46,16 @@ const TEMPLATE: PitchTemplate = {
     lm('left_penalty_spot', 'Left penalty spot', 11, 34),
   ],
   markings: [{ id: 'penalty_area_left', name: 'Left penalty area', points: [[0, 13.84], [16.5, 13.84]] }],
+  goal_landmarks: [
+    {
+      id: 'left_crossbar_top',
+      name: 'Left goal: crossbar × post, inside corner (top)',
+      group: 'Left goal frame (above the ground)',
+      x: 0,
+      y: 2.44,
+      z: 30.34,
+    },
+  ],
 };
 const INCIDENT = {
   schema_version: 1,
@@ -70,6 +83,66 @@ const H = [
   [0, 0, 1],
 ];
 
+const CAMERA: CameraModel = {
+  status: 'ok',
+  image_width: 1280,
+  image_height: 720,
+  intrinsics: {
+    focal_px: 4200,
+    principal_point: [640, 360],
+    skew: 0,
+    pixel_aspect: 1,
+    matrix: [
+      [4200, 0, 640],
+      [0, 4200, 360],
+      [0, 0, 1],
+    ],
+    fov_deg: [17.3, 9.8],
+  },
+  lens: { model: 'division', k: 0.02, centre: [640, 360], radius_px: 734 },
+  pose: {
+    rotation_world_to_camera: H,
+    translation: [0, 0, 0],
+    position_m: [53.4, 12.3, 98.0],
+    pan_deg: -40,
+    tilt_deg: 8,
+    roll_deg: 0.3,
+  },
+  projection_matrix: [
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+  ],
+  uncertainty: {
+    focal_relative: 0.03,
+    fov_deg: 0.5,
+    position_m: [0.4, 0.3, 2.1],
+    pan_deg: 0.1,
+    tilt_deg: 0.1,
+    roll_deg: 0.05,
+    ground_px: 0.9,
+    height_px: 0.6,
+    parameters: [],
+    covariance: [],
+  },
+  quality: {
+    rating: 'good',
+    ground_rms_px: 0.7,
+    goal_rms_px: 1.1,
+    goal_structures: ['goal_left_post_top'],
+    homography_agreement_px: 1.5,
+    clicks: [],
+  },
+  focal_source: 'measured',
+  focal_start: 'homography',
+  focal_candidates: { homography: 4150, prior: 3200 },
+  position_source: 'frame',
+  evidence: ['ground markings', 'goal frame'],
+  assumptions: ['Square pixels and no skew.', 'The principal point is at the frame centre.'],
+  warnings: [],
+  projected_goal_frames: [{ marking_id: 'goal_left_post_top', polylines: [[[120, 300], [121, 250]]] }],
+};
+
 const automatic = (over: Partial<AutomaticCalibration> = {}): AutomaticCalibration => ({
   method: 'hybrid',
   status: 'ok',
@@ -81,7 +154,9 @@ const automatic = (over: Partial<AutomaticCalibration> = {}): AutomaticCalibrati
   lens_k: 0.02,
   dimensions: DIMS,
   dimensions_measured: false,
-  camera: { focal_px: 2000, position_m: [52, -30, 14] },
+  camera: CAMERA,
+  names_from: 'network',
+  ends: 'as_detected',
   quality: {
     support_points: 900,
     markings_seen: 6,
@@ -105,7 +180,7 @@ const automatic = (over: Partial<AutomaticCalibration> = {}): AutomaticCalibrati
 });
 
 const record = (over: Partial<CalibrationRecord> = {}): CalibrationRecord => ({
-  schema_version: 2,
+  schema_version: 3,
   incident_id: ID,
   method: 'automatic',
   updated_at: '2026-11-22T11:00:00Z',
@@ -117,6 +192,7 @@ const record = (over: Partial<CalibrationRecord> = {}): CalibrationRecord => ({
   lens_k: 0.02,
   fit: null,
   automatic: null,
+  camera: null,
   ...over,
 });
 
@@ -163,8 +239,11 @@ function mockApi({ status, stored = null, solve = () => automatic() }: Api = {})
           return reply(INCIDENT);
         case `GET ${calibration}`:
           return stored ? reply(stored) : reply({ detail: 'No calibration for this incident.' }, 404);
-        case `POST ${calibration}/automatic`:
-          return reply(solve((body as { points: unknown }).points));
+        case `POST ${calibration}/automatic`: {
+          const request = body as { points: unknown; swap_ends?: boolean };
+          const result = solve(request.points);
+          return reply(request.swap_ends ? { ...result, ends: 'swapped_by_user' } : result);
+        }
         case `PUT ${calibration}`:
           return reply(record({ method: (body as { method: 'automatic' }).method }));
         default:
@@ -259,6 +338,76 @@ describe('opening an incident', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Calibrate manually' }));
     await screen.findByText('Manual calibration');
     expect(screen.getByRole('button', { name: 'Calibrate automatically' })).toBeEnabled();
+  });
+});
+
+describe('the camera and the ends of the pitch', () => {
+  it('shows the camera with its rating, focal length and what it assumes, and draws the goal frame', async () => {
+    mockApi();
+    render(<CalibrationView />);
+    await openIncident();
+    const camera = await screen.findByRole('region', { name: 'Camera' });
+    expect(within(camera).getByText('Good')).toBeInTheDocument();
+    expect(within(camera).getByText(/4200 px \(17\.3° across\) ± 3%/)).toBeInTheDocument();
+    expect(within(camera).getByText(/measured from the frame/)).toBeInTheDocument();
+    expect(within(camera).getByText(/30\.0 m behind the near touchline/)).toBeInTheDocument();
+    expect(within(camera).getByText(/head is placed to within 0\.6 px/)).toBeInTheDocument();
+    expect(within(camera).getByText(/pitch markings, goal posts and crossbar/)).toBeInTheDocument();
+    expect(within(camera).getByText('The principal point is at the frame centre.')).toBeInTheDocument();
+    expect(document.querySelectorAll('.calibration-overlay__goal')).toHaveLength(1);
+  });
+
+  it('says when the frame could not measure the focal length', async () => {
+    mockApi({
+      solve: () =>
+        automatic({
+          camera: {
+            ...CAMERA,
+            focal_source: 'prior',
+            quality: { ...CAMERA.quality!, rating: 'usable' },
+            warnings: ['This view has too little perspective to measure the focal length.'],
+          },
+        }),
+    });
+    render(<CalibrationView />);
+    await openIncident();
+    const camera = await screen.findByRole('region', { name: 'Camera' });
+    expect(within(camera).getByText('Usable')).toBeInTheDocument();
+    expect(within(camera).getByText(/typical broadcast value/)).toBeInTheDocument();
+    expect(within(camera).getByText('This view has too little perspective to measure the focal length.')).toBeInTheDocument();
+  });
+
+  it('swaps the ends on request and saves the choice', async () => {
+    mockApi();
+    render(<CalibrationView />);
+    await openIncident();
+    await screen.findByText('High confidence');
+    const swap = screen.getByRole('button', { name: 'Swap ends' });
+    expect(swap).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(swap);
+    await waitFor(() => expect(solves().at(-1)?.body).toEqual({ points: [], swap_ends: true }));
+    await screen.findByText('You swapped the ends.');
+    expect(screen.getByRole('button', { name: 'Swap ends' })).toHaveAttribute('aria-pressed', 'true');
+    const save = screen.getByRole('button', { name: 'Save calibration' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await screen.findByText(/Saved the automatic calibration at/);
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
+      method: 'automatic',
+      points: [],
+      swap_ends: true,
+    });
+  });
+
+  it('offers the goal-frame landmarks for correcting the camera', async () => {
+    mockApi();
+    render(<CalibrationView />);
+    await openIncident();
+    await screen.findByText('High confidence');
+    const picker = screen.getByRole('combobox', { name: /landmark to correct/i });
+    const option = within(picker).getByRole('option', { name: /crossbar × post, inside corner \(top\)/ });
+    fireEvent.change(picker, { target: { value: (option as HTMLOptionElement).value } });
+    expect(screen.getByText(/2\.44 m up: it fixes the camera, not the pitch lines/)).toBeInTheDocument();
   });
 });
 
@@ -363,6 +512,34 @@ describe('editor state helpers', () => {
     expect(hasUnsavedChanges('automatic', [p('a')], saved)).toBe(false);
     expect(hasUnsavedChanges('manual', [p('a')], saved)).toBe(true);
     expect(hasUnsavedChanges('automatic', [p('a', 2)], saved)).toBe(true);
+  });
+
+  it('counts a change of ends as unsaved in automatic mode only', () => {
+    const saved = { mode: 'automatic' as const, points: [], swapEnds: false };
+    expect(hasUnsavedChanges('automatic', [], saved, true)).toBe(true);
+    expect(hasUnsavedChanges('automatic', [], saved, false)).toBe(false);
+    expect(hasUnsavedChanges('manual', [], { mode: 'manual', points: [] }, true)).toBe(false);
+  });
+
+  it('lists goal-frame landmarks after the ground ones, and places goal clicks through the camera', () => {
+    const all = pickableLandmarks(TEMPLATE);
+    expect(all.map((l) => l.id)).toEqual([
+      'left_penalty_area_corner_top',
+      'left_penalty_spot',
+      'left_crossbar_top',
+    ]);
+    expect(all[2].y).toBe(2.44);
+    // The ground homography does not place a point above the ground.
+    expect(manualPredictions(H, all, [p('left_crossbar_top')]).size).toBe(0);
+    const camera = {
+      ...CAMERA,
+      quality: {
+        ...CAMERA.quality!,
+        clicks: [{ landmark_id: 'left_crossbar_top', u: 1, v: 2, fitted_u: 1.5, fitted_v: 2, image_error_px: 0.5 }],
+      },
+    };
+    expect([...cameraPredictions(camera)]).toEqual([['left_crossbar_top', [1.5, 2]]]);
+    expect(cameraPredictions(null).size).toBe(0);
   });
 
   it('predicts placed landmarks from a homography or from the automatic corrections', () => {

@@ -15,10 +15,12 @@ import {
 } from './calibration-api';
 import {
   automaticPredictions,
+  cameraPredictions,
   editorModeOf,
   hasUnsavedChanges,
   landmarkAfterPlacing,
   manualPredictions,
+  pickableLandmarks,
   removePoint,
   upsertPoint,
   type EditorMode,
@@ -49,8 +51,10 @@ const toInput = ({ landmark_id, u, v }: CalibrationPointInput): CalibrationPoint
  * Calibrate one stored incident frame. Automatically: the pitch lines are
  * found for the user, who can correct any that are off by choosing a
  * landmark and clicking where it really is. Manually: choose a landmark on
- * the diagram or in the list, then click it on the frame. Remount (change
- * `key`) for another incident.
+ * the diagram or in the list, then click it on the frame. Either way the
+ * camera behind the calibration is shown, and goal-frame landmarks (above
+ * the ground) can be clicked to help fix it. Remount (change `key`) for
+ * another incident.
  */
 export function CalibrationEditor({
   incident,
@@ -60,11 +64,16 @@ export function CalibrationEditor({
   automaticAvailable,
 }: CalibrationEditorProps) {
   const { width, height } = incident.frame_image;
+  const landmarks = useMemo(() => pickableLandmarks(template), [template]);
   const initial = useMemo<SavedCalibration | null>(
     () =>
       stored === null
         ? null
-        : { mode: editorModeOf(stored.method), points: stored.points.map(toInput) },
+        : {
+            mode: editorModeOf(stored.method),
+            points: stored.points.map(toInput),
+            swapEnds: stored.automatic?.ends === 'swapped_by_user',
+          },
     [stored],
   );
   const [saved, setSaved] = useState<SavedCalibration | null>(initial);
@@ -72,6 +81,7 @@ export function CalibrationEditor({
     () => initial?.mode ?? (automatic && automaticAvailable ? 'automatic' : 'manual'),
   );
   const [points, setPoints] = useState<readonly CalibrationPointInput[]>(initial?.points ?? []);
+  const [swapEnds, setSwapEnds] = useState(initial?.swapEnds ?? false);
   // Automatic: nothing selected, so looking round the frame places nothing.
   const [activeId, setActiveId] = useState<string | null>(() =>
     mode === 'automatic' ? null : (template.landmarks[0]?.id ?? null),
@@ -82,11 +92,11 @@ export function CalibrationEditor({
   const [saveError, setSaveError] = useState<string | null>(null);
   const src = useLoadedImage(incidentFrameUrl(incident.id));
   const manual = useCalibrationFit(width, height, points, mode === 'manual');
-  const auto = useAutomaticCalibration(incident.id, points, mode === 'automatic');
+  const auto = useAutomaticCalibration(incident.id, points, mode === 'automatic', swapEnds);
 
-  const active = template.landmarks.find((l) => l.id === activeId) ?? null;
+  const active = landmarks.find((l) => l.id === activeId) ?? null;
   const placed = new Map(points.map((p, i) => [p.landmark_id, i + 1]));
-  const dirty = hasUnsavedChanges(mode, points, saved);
+  const dirty = hasUnsavedChanges(mode, points, saved, swapEnds);
 
   // What the current method shows: the lines, the rings and where each
   // placed landmark lands, and which points it could not follow.
@@ -96,7 +106,8 @@ export function CalibrationEditor({
       return {
         markings: r?.projected_markings ?? null,
         landmarks: r?.projected_landmarks ?? [],
-        predicted: automaticPredictions(r?.corrections ?? []),
+        goalFrames: r?.camera?.projected_goal_frames ?? [],
+        predicted: new Map([...cameraPredictions(r?.camera), ...automaticPredictions(r?.corrections ?? [])]),
         rejected: new Set((r?.corrections ?? []).filter((c) => !c.followed).map((c) => c.landmark_id)),
         canSave: r !== null && !auto.pending,
       };
@@ -105,7 +116,11 @@ export function CalibrationEditor({
     return {
       markings: fit?.projected_markings ?? null,
       landmarks: fit?.projected_landmarks ?? [],
-      predicted: manualPredictions(fit?.homography_pitch_to_image ?? null, template.landmarks, points),
+      goalFrames: fit?.camera?.projected_goal_frames ?? [],
+      predicted: new Map([
+        ...cameraPredictions(fit?.camera),
+        ...manualPredictions(fit?.homography_pitch_to_image ?? null, landmarks, points),
+      ]),
       rejected: new Set((manual.fit?.residuals ?? []).filter((r) => !r.inlier).map((r) => r.landmark_id)),
       canSave: fit !== null && !manual.pending,
     };
@@ -122,7 +137,7 @@ export function CalibrationEditor({
     edit(next);
     // A correction usually stands alone, so it stays selected to be nudged;
     // manual points move on through their group.
-    if (mode === 'manual') setActiveId(landmarkAfterPlacing(template.landmarks, points, next, activeId));
+    if (mode === 'manual') setActiveId(landmarkAfterPlacing(landmarks, points, next, activeId));
   };
 
   const changeMode = (next: EditorMode) => {
@@ -148,7 +163,13 @@ export function CalibrationEditor({
   const revert = () => {
     if (saved === null) return;
     setMode(saved.mode);
+    setSwapEnds(saved.swapEnds ?? false);
     edit(saved.points);
+  };
+
+  const changeEnds = (swap: boolean) => {
+    setSwapEnds(swap);
+    setSaveMessage(null);
   };
 
   const save = async () => {
@@ -159,8 +180,9 @@ export function CalibrationEditor({
         incident.id,
         points,
         mode === 'automatic' ? 'automatic' : 'manual_correspondences',
+        mode === 'automatic' && swapEnds,
       );
-      setSaved({ mode, points });
+      setSaved({ mode, points, swapEnds: mode === 'automatic' && swapEnds });
       const time = new Date(record.updated_at).toLocaleTimeString();
       const n = record.points.length;
       setSaveMessage(
@@ -202,10 +224,11 @@ export function CalibrationEditor({
                   height={height}
                   markings={view.markings}
                   projectedLandmarks={view.landmarks}
-                  landmarks={template.landmarks}
+                  landmarks={landmarks}
                   points={points}
                   predicted={view.predicted}
                   highlighted={new Set(active?.lines ?? [])}
+                  goalFrames={view.goalFrames}
                 />
               ) : undefined
             }
@@ -227,7 +250,7 @@ export function CalibrationEditor({
         mode={mode}
         onModeChange={changeMode}
         automaticAvailable={automaticAvailable}
-        landmarks={template.landmarks}
+        landmarks={landmarks}
         active={active}
         placed={placed}
         onSelect={setActiveId}
@@ -249,19 +272,22 @@ export function CalibrationEditor({
           result={auto.result}
           pending={auto.pending}
           error={auto.error}
-          landmarks={template.landmarks}
+          landmarks={landmarks}
           points={points}
           activeId={activeId}
           onSelect={setActiveId}
           onRemove={(id) => edit(removePoint(points, id))}
           onManual={() => changeMode('manual')}
+          swapEnds={swapEnds}
+          onSwapEnds={changeEnds}
         />
       ) : (
         <CalibrationResults
           fit={manual.fit}
+          pitchWidth={template.dimensions.width}
           pending={manual.pending}
           error={manual.error}
-          landmarks={template.landmarks}
+          landmarks={landmarks}
           points={points}
           activeId={activeId}
           onSelect={setActiveId}

@@ -3,7 +3,7 @@
 **Date:** 2026-11-22
 **Scope:** Phase 5B, third of three steps towards automatic pitch detection: (1) classical candidate detection ([write-up](classical-pitch-marking-detection.md)), (2) a learned model of semantic pitch markings ([write-up](learned-semantic-pitch-markings.md)), (3) a hybrid of the two. This document covers step 3: classical image processing finds the lines, the learned model says what they are, and both feed one calibration fit.
 **Code:** [`backend/vision/calibration/hybrid_calibration`](../../backend/vision/calibration/hybrid_calibration); benchmark in [`backend/vision/evaluation`](../../backend/vision/evaluation) (`hybrid_benchmark.py`, `reference_calibration.py`, additions to `semantic_metrics.py`).
-**Status:** implemented and tested, and since step 4 used by the app's Calibration view, where a user can correct it by clicking landmarks (see [In the app](#in-the-app-step-4)). Manual calibration is unchanged and still available. It uses the step-2 weights, which are not committed.
+**Status:** implemented and tested, and since step 4 used by the app's Calibration view, where a user can correct it by clicking landmarks (see [In the app](#in-the-app-step-4)). Manual calibration is unchanged and still available. It uses the step-2 weights, which are not committed. Since then the calibration also recovers the full camera ([camera model](camera-model.md)) and can be turned end for end ([correspondence matching](correspondence-matching.md)).
 
 ## Question
 
@@ -221,10 +221,10 @@ The five Leicester–Arsenal frames (1280×720), run with the command line on th
 ## Known limitations
 
 - **Unusual cameras** mostly get no calibration or a low rating: goal-mounted fisheye cameras, ground-level and close-up shots, and reverse angles. The network rarely names their lines, and the one-coefficient lens model cannot follow a fisheye.
-- **Which end.** Behind-the-goal views cannot tell the left goal from the right. The result warns when the estimated camera is behind a goal line. In the app the user can fix it by clicking four landmarks (a correction start, see below); there is no one-click "flip" yet.
+- **Which end.** Behind-the-goal views cannot tell the left goal from the right. The result warns when the estimated camera is behind a goal line. The user can fix it with *Swap ends*, and other frames of the same camera now choose the end automatically ([correspondence matching](correspondence-matching.md)).
 - **Lens model.** One coefficient, centred in the frame. Close to the frame edges at 1280×720, fitted lines can sit 1–2 px off the centre of wide painted lines.
 - **Penalty-arc crossings** depend on the arc, which meets the penalty-area edge at a shallow angle. A small offset of the arc moves the crossing by several pixels along the edge. The other landmarks are fixed by straight lines and are more precise.
-- **Goal posts** are not used by the fit: they stand above the ground. The template's goal-post landmarks are the posts' inner edges on the goal line.
+- **Goal posts** are not used by this fit: they stand above the ground. The template's goal-post landmarks are the posts' inner edges on the goal line. The [camera model](camera-model.md) uses the posts and crossbars.
 - **Ground truth.** Annotation error of a few pixels limits what can be measured. Below about 5 px the comparison is between two imprecise references. The manual-click comparison on the incident frames is the same kind of check.
 
 ## In the app (step 4)
@@ -264,6 +264,8 @@ On the incident frames, a click 3 px from where the fit put a landmark gives:
 
 Version 1 files are upgraded when read. `hybrid_calibration.models.map_pitch_to_image` and `map_image_to_pitch` apply any stored calibration, lens included; later steps must map positions through them, or apply `lens_k` the same way.
 
+Since the camera model, files are schema version 3: both methods also store the camera (`camera`), and versions 1 and 2 are read without one ([camera model](camera-model.md#in-the-app)).
+
 **Speed** (Intel Core Ultra 5 226V laptop, XPU build of PyTorch, incident frames at 1280×720):
 
 | Step | Time |
@@ -286,8 +288,6 @@ The app hides the load. It asks the backend to load the model in the background 
 **Not done yet.**
 
 - The pitch size cannot be entered in the UI. Automatic calibration starts from 105 × 68 m and measures the size where the view allows; manual calibration uses 105 × 68 m, as before.
-- There is no one-click flip for behind-the-goal views.
-
 ## Reproduce
 
 ```powershell

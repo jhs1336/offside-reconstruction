@@ -8,11 +8,12 @@
 
     uv run python -m backend.vision.evaluation hybrid [--checkpoint FILE] [--data DIR]
         [--split dev|test] [--per-match N] [--limit N] [--seed S] [--device D] [--workers N]
-        [--report FILE]
+        [--geometric] [--report FILE]
 
 ``markings`` benchmarks the classical pitch-marking detector, ``semantic``
 the learned semantic one and ``hybrid`` the automatic calibration that
-combines them, on SoccerNet camera calibration frames (default folder:
+combines them, with the camera model behind it scored in 3D on the goal
+frames, on SoccerNet camera calibration frames (default folder:
 ``data/samples/camera-callibration-frames/train``). Tune on ``dev``; report
 on ``test``. ``semantic`` and ``hybrid`` use every frame of the split unless
 ``--per-match`` is given.
@@ -67,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     hyb.add_argument("--seed", type=int, default=0)
     hyb.add_argument("--device", default=None)
     hyb.add_argument("--workers", type=_positive, default=4, help="Processes for classical detection and fitting.")
+    hyb.add_argument("--geometric", action="store_true",
+                     help="Also use the geometric line matcher's starts, and its names alone as a fallback.")
     hyb.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -145,6 +148,8 @@ def _hybrid(args: argparse.Namespace, dataset: SoccerNetCalibrationSet, progress
         SemanticMarkingDetector,
     )
 
+    from backend.vision.calibration.hybrid_calibration.pipeline import HYPOTHESES, HybridSettings
+
     from .hybrid_benchmark import run_hybrid_benchmark
 
     try:
@@ -152,8 +157,14 @@ def _hybrid(args: argparse.Namespace, dataset: SoccerNetCalibrationSet, progress
     except FileNotFoundError as exc:
         print(exc, file=sys.stderr)
         return 1
+    settings = HybridSettings()
+    if args.geometric:
+        # The geometric matcher's starts on every frame, and its names alone
+        # where the network's give no start (off by default; see the
+        # correspondence write-up).
+        settings = HybridSettings(hypotheses=HYPOTHESES + ("geometric",), name_free_fallback=True)
     result = run_hybrid_benchmark(dataset, detector, args.split, args.per_match, limit=args.limit, seed=args.seed,
-                                  workers=args.workers, progress=progress)
+                                  workers=args.workers, settings=settings, progress=progress)
     report = result.to_dict()
     ms = report["median_ms"]
     print(f"{report['split']} split, {report['frame_count']} frames; median ms per frame: network "
@@ -168,7 +179,8 @@ def _hybrid(args: argparse.Namespace, dataset: SoccerNetCalibrationSet, progress
     for mode in ("strict", "symmetric"):
         print(f"{mode} (share of all annotated markings / all frames):")
         for variant, label in (("hybrid", "hybrid"), ("network", "network alone (step 2)"),
-                               ("ceiling", "ceiling (fit to annotations)")):
+                               ("ceiling", "ceiling (fit to annotations)"),
+                               ("camera_ground", "camera model's ground view")):
             print(line(label, report["calibration"][variant][mode]))
     print("hybrid by confidence (symmetric; accuracy over that level's frames):")
     for level, c in report["by_confidence"].items():
@@ -178,6 +190,23 @@ def _hybrid(args: argparse.Namespace, dataset: SoccerNetCalibrationSet, progress
               + " | frames with every marking within "
               + " ".join(f"{t} {v:5.1%}" for t, v in s["frames_all_lines_within"].items()))
     print(f"  none    {report['no_calibration_share']:6.1%} of frames")
+    cam = report["camera"]
+
+    def goal_line(label: str, c: dict) -> str:
+        return (f"  {label:28s} fitted {c['completeness']:6.1%} | structures within "
+                + " ".join(f"{t} {v:5.1%}" for t, v in c["structure_accuracy"].items())
+                + " | frames with every structure within "
+                + " ".join(f"{t} {v:5.1%}" for t, v in c["frames_all_structures_within"].items()))
+
+    for mode in ("strict", "symmetric"):
+        print(f"camera model, goal posts and crossbars, {mode} (share of all annotated structures):")
+        for variant, label in (("camera", "camera"), ("camera_ceiling", "ceiling (fit to annotations)")):
+            print(goal_line(label, cam["goal_frames"][variant][mode]))
+    print("camera by rating (symmetric; accuracy over that rating's frames with goals):")
+    for rating, c in cam["goal_frames_by_rating"].items():
+        print(goal_line(f"{rating} ({c['share_of_cameras']:.1%})", c["symmetric"]))
+    print(f"  focal length measured by the frame on {cam['focal_measured_share']:.1%} of cameras; "
+          f"median field of view {cam['median_fov_deg'] or float('nan'):.1f} deg")
     if args.report is not None:
         args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return 0

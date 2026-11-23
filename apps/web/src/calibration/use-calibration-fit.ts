@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
-import { solveCalibration, type CalibrationFit, type CalibrationPointInput } from './calibration-api';
+import { solveCalibration, type CalibrationPointInput, type ManualCalibration } from './calibration-api';
 
 /** Wait this long after the last click before refitting. */
 export const DEBOUNCE_MS = 150;
 
 export interface CalibrationFitState {
-  readonly fit: CalibrationFit | null;
+  readonly fit: ManualCalibration | null;
   readonly error: string | null;
   /** True while a refit for the current points is outstanding. */
   readonly pending: boolean;
 }
 
 interface Result {
-  readonly fit: CalibrationFit | null;
+  readonly fit: ManualCalibration | null;
   readonly error: string | null;
   /** The points this result answers; compared by identity. */
   readonly points: readonly CalibrationPointInput[] | null;

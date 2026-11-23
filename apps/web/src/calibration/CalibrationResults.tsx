@@ -1,7 +1,10 @@
-import type { CalibrationFit, CalibrationPointInput, Landmark } from './calibration-api';
+import type { CalibrationPointInput, Landmark, ManualCalibration } from './calibration-api';
+import { CameraSummary } from './CameraSummary';
 
 interface CalibrationResultsProps {
-  readonly fit: CalibrationFit | null;
+  readonly fit: ManualCalibration | null;
+  /** Pitch width (m), for describing the camera's position. */
+  readonly pitchWidth: number;
   readonly pending: boolean;
   readonly error: string | null;
   readonly landmarks: readonly Landmark[];
@@ -30,6 +33,7 @@ const px = (value: number | null | undefined) =>
 /** Placed points with their errors, and the fit's quality summary. */
 export function CalibrationResults({
   fit,
+  pitchWidth,
   pending,
   error,
   landmarks,
@@ -40,6 +44,7 @@ export function CalibrationResults({
 }: CalibrationResultsProps) {
   const names = new Map(landmarks.map((l) => [l.id, l.name]));
   const residuals = new Map((fit?.residuals ?? []).map((r) => [r.landmark_id, r]));
+  const camera = new Map((fit?.camera?.quality?.clicks ?? []).map((c) => [c.landmark_id, c]));
   const q = fit?.status === 'ok' ? fit.quality : null;
 
   return (
@@ -79,6 +84,7 @@ export function CalibrationResults({
           ))}
         </ul>
       ) : null}
+      {fit?.status === 'ok' ? <CameraSummary camera={fit.camera} pitchWidth={pitchWidth} /> : null}
 
       <h3>Points</h3>
       {points.length === 0 ? (
@@ -99,6 +105,8 @@ export function CalibrationResults({
           <tbody>
             {points.map((p, i) => {
               const r = residuals.get(p.landmark_id);
+              // Goal-frame points are fitted by the camera, not the homography.
+              const above = r === undefined ? camera.get(p.landmark_id) : undefined;
               const classes = [];
               if (p.landmark_id === activeId) classes.push('calibration-points__row--active');
               if (r && !r.inlier) classes.push('calibration-points__row--rejected');
@@ -115,8 +123,8 @@ export function CalibrationResults({
                     </button>
                     {r && !r.inlier ? <span className="calibration-points__flag"> outlier</span> : null}
                   </td>
-                  <td>{px(r?.image_error_px)}</td>
-                  <td>{px(r?.leave_one_out_px)}</td>
+                  <td>{px(r?.image_error_px ?? above?.image_error_px)}</td>
+                  <td>{above ? 'camera' : px(r?.leave_one_out_px)}</td>
                   <td>
                     <button
                       type="button"

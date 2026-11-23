@@ -182,8 +182,10 @@ uv run --no-sync python -m backend.vision.evaluation semantic --split test --rep
 
 - Opening an incident that has no saved calibration calibrates its frame automatically. It draws the pitch lines over the frame and shows the rating and its reasons.
 - To correct a line that is off, choose a landmark on it and click where that landmark really is. The frame is refitted through the click.
+- If the two ends of the pitch are the wrong way round (common from behind a goal), *Swap ends* turns them. Other incidents from the same video, once saved, choose the end automatically.
 - *Calibrate manually instead*, or unticking the option, gives the manual calibration of before, unchanged.
-- Saving stores the calibration with its lens coefficient in the incident's `calibration.json` (schema version 2; version 1 files are still read).
+- Either way the result shows the [camera](#camera-model) behind the calibration, and the goal frames drawn through it.
+- Saving stores the calibration, its lens coefficient and its camera in the incident's `calibration.json` (schema version 3; versions 1 and 2 are still read, without a camera).
 
 It needs the semantic weights above (`models/semantic_markings/semantic_markings.pt`). Without them the option is disabled and says why, and manual calibration works as before.
 
@@ -193,19 +195,45 @@ The app asks the backend to load the model in the background when it opens; that
 | --- | --- |
 | `GET /api/calibration/automatic` | Whether automatic calibration can run here |
 | `POST /api/calibration/automatic/warm-up` | Start loading the model in the background |
-| `POST /api/incidents/{id}/calibration/automatic` | Calibrate the stored frame, through `points` (the user's corrections) if given; nothing is saved |
-| `PUT /api/incidents/{id}/calibration` | Save, with `"method": "automatic"` or the default `"manual_correspondences"` |
+| `POST /api/incidents/{id}/calibration/automatic` | Calibrate the stored frame, through `points` (the user's corrections) if given, turned end for end with `"swap_ends": true`; nothing is saved |
+| `PUT /api/incidents/{id}/calibration` | Save, with `"method": "automatic"` (and `swap_ends`) or the default `"manual_correspondences"` |
 
 Design, tuning, results and the correction method are in [`docs/experiments/hybrid-pitch-calibration.md`](./docs/experiments/hybrid-pitch-calibration.md).
 
 ```powershell
-# Calibrate frames: writes <name>.hybrid.png (template over the frame, with the confidence) and, with --json, the full result
+# Calibrate frames: writes <name>.hybrid.png (template over the frame, goal frames through the camera, the confidence) and, with --json, the full result
 uv run --no-sync python -m backend.vision.calibration.hybrid_calibration data/incidents/<id>/frame.png --json --out <dir>
 # Known pitch size: give it, and keep it fixed instead of measuring it from the frame
 uv run --no-sync python -m backend.vision.calibration.hybrid_calibration <images>... --length 100 --width 64 --fixed-size
-# Benchmark on the held-out test matches, against the network alone and a fit to the annotations themselves
+# Benchmark on the held-out test matches, against the network alone and a fit to the annotations themselves,
+# with the camera scored in 3D on the goal frames (add --geometric to also use the geometric line matcher)
 uv run --no-sync python -m backend.vision.evaluation hybrid --split test --report report.json
 ```
+
+### Camera model
+
+[`backend/vision/calibration/camera_model`](./backend/vision/calibration/camera_model) recovers the camera behind a calibration, `p ~ K [R | t] P`, so points above the ground (a player's head, the crossbar) can be projected too:
+
+- **From the calibration:** focal length, position, rotation (as pan, tilt and roll), lens and pitch size.
+- **From the frame:** the ground markings, the goal posts and crossbars the network finds, and any clicked landmarks, including the goal frames' top corners.
+- **Assumed:** square pixels, no skew and a centred principal point.
+
+The fit reports one-sigma uncertainties, whether the frame measured the focal length or a typical broadcast value was assumed (one planar view cannot always tell), and how precisely a player-sized vertical is placed. It is rated good, usable or poor.
+
+Every automatic and manual calibration in the app now has a camera, stored in `calibration.json`. `camera_model.models.camera_of(record.camera)` rebuilds it for projecting world points (`project`) or casting image points onto a horizontal plane (`to_plane`). Results are in [`docs/experiments/camera-model.md`](./docs/experiments/camera-model.md).
+
+### Correspondence matching
+
+[`backend/vision/calibration/correspondence`](./backend/vision/calibration/correspondence) decides which image line is which pitch line from geometry, without the network's names. It uses:
+
+- **parallelism:** vanishing-point families;
+- **known dimensions:** spacing ratios, in 1D coordinates that are affine in pitch position;
+- **relative line lengths and intersections;**
+- **symmetry;**
+- **goal locations;**
+- **previously identified landmarks:** clicks, and the camera position from other frames.
+
+It also turns a calibration end for end, and chooses the end from other frames of the same camera. On SoccerNet the network's names were better wherever both worked. So the matcher runs while the user is correcting a calibration, and otherwise only on request (`HybridSettings`, or `--geometric` in the benchmark). Results are in [`docs/experiments/correspondence-matching.md`](./docs/experiments/correspondence-matching.md).
 
 ## Tests
 

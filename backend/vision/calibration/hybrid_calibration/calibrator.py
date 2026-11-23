@@ -8,18 +8,26 @@ result (:func:`rate`). It returns a :class:`~.models.HybridCalibration`.
 Detecting (:meth:`HybridCalibrator.prepare`, about half a second) and
 fitting (:func:`fit_prepared`) are separate, so a frame can be refitted
 cheaply each time a user adds a correction.
+
+:func:`fit_prepared` also recovers the camera (``camera_model``), turns the
+pitch end for end when the user asks or when other frames of the same
+camera say so (``correspondence.symmetry``), and falls back on the
+geometric matcher's names when the network's are too few.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 
 from .. import homography as hg
+from ..camera_model.refine import CameraPrior, Click
+from ..camera_model.solve import camera_for_hybrid
+from ..correspondence.symmetry import choose_end, turned_detection, turned_evidence
 from ..marking_detection import DEFAULT_SETTINGS as CLASSICAL_DEFAULTS
 from ..marking_detection import DetectionSettings, run_stages
 from ..models import PitchDimensions, Point2, ProjectedLandmark, ProjectedMarking
@@ -32,14 +40,13 @@ from .evidence import REFERENCE_WIDTH, Evidence
 from .fit import Corrections, correction_errors
 from .lens import distort
 from .models import (
-    CameraEstimate,
     Confidence,
     CorrectionResidual,
     HybridCalibration,
     HybridQuality,
     MarkingEvidence,
 )
-from .pipeline import FrameFit, HybridSettings, fit_frame
+from .pipeline import FrameFit, HybridSettings, anchors_for, fit_frame
 from .verify import AGREE_PX, CONTRADICT_PX, MARKING_MIN_POINTS, SUPPORT_PX, Assessment, visible_pitch
 
 #: Spacing of samples when drawing template markings (m).
@@ -247,7 +254,12 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
     cam = a.camera
     if cam is not None and not (0 <= cam.position_m[0] <= size.length):
         warnings.append("The camera is behind a goal line, where the two ends of the pitch look alike; "
-                        "check that the template is the right way round.")
+                        "check that the template is the right way round, and swap the ends if it is not.")
+    if ff.names_from == "geometry":
+        if confidence == "high":
+            confidence = "medium"
+        warnings.append("The network did not recognise enough markings, so the lines were matched to the pitch "
+                        "by their spacing, lengths and crossings alone. Check that they are the right ones.")
 
     def finite(value: float) -> float | None:
         return float(value) if np.isfinite(value) else None
@@ -262,7 +274,7 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
         lens_k=r.k,
         dimensions=size,
         dimensions_measured=measured,
-        camera=None if cam is None else CameraEstimate(focal_px=cam.focal_px, position_m=cam.position_m),
+        names_from=ff.names_from,
         quality=HybridQuality(
             support_points=a.support, markings_seen=len(a.markings), residual_rms_px=finite(a.residual_rms_px),
             uncertainty_p90_px=finite(a.uncertainty_p90_px), uncertainty_max_px=finite(a.uncertainty_max_px),
@@ -340,6 +352,14 @@ class PreparedFrame:
     #: The classical detector's playing-field mask, or ``None``.
     field: np.ndarray | None
     timings_ms: dict[str, float]
+    #: The classical detector's straight segments ``(n, 4)``, source pixels
+    #: (continuous), for the geometric matcher.
+    segments: np.ndarray | None = None
+
+    def turned(self) -> PreparedFrame:
+        """The frame with every detected name replaced by its twin under the
+        pitch's half turn, so the fit finds the other end."""
+        return replace(self, detection=turned_detection(self.detection), evidence=turned_evidence(self.evidence))
 
 
 def prepare_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,
@@ -354,21 +374,63 @@ def prepare_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float],
     tick = time.perf_counter()
     ev = evidence.build(points, orient, probs[: len(LINE_IDS)], scale, w)
     fusion_ms = (time.perf_counter() - tick) * 1000
+    segments = (np.asarray(stages.segments, dtype=np.float64).reshape(-1, 4) + 0.5) * working_scale
     return PreparedFrame(detection, ev, stages.field, {"network": round(network_ms, 1),
                                                        "classical": round(classical_ms, 1),
-                                                       "fusion": round(fusion_ms, 1)})
+                                                       "fusion": round(fusion_ms, 1)}, segments)
+
+
+def _fit(frame: PreparedFrame, dims: PitchDimensions, settings: HybridSettings, corrections: Corrections | None,
+         prior: CameraPrior | None) -> FrameFit | None:
+    xz_height = None
+    if prior is not None:
+        x, y, z = prior.position_m
+        xz_height = (x, z, y)
+    anchors = anchors_for(frame.detection, corrections, xz_height)
+    return fit_frame(frame.detection, frame.evidence, frame.field, settings, dims, corrections, frame.segments,
+                     anchors)
 
 
 def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
                  settings: HybridSettings = HybridSettings(), rules: ConfidenceRules = ConfidenceRules(),
-                 corrections: Corrections | None = None) -> HybridCalibration:
+                 corrections: Corrections | None = None, *, swap_ends: bool = False,
+                 camera_prior: CameraPrior | None = None, goal_clicks: Sequence[Click] = (),
+                 camera: bool = True, given_focal_px: float | None = None) -> HybridCalibration:
     """Fit, check and rate a prepared frame, with the user's corrections if
-    any."""
+    any, and recover its camera.
+
+    ``swap_ends`` turns the pitch end for end (the user's choice).
+    ``camera_prior`` is where other frames of the same camera put it: it
+    decides the end when the frame cannot, and helps fix the camera.
+    ``goal_clicks`` are clicks on goal-frame landmarks (above the ground),
+    which only the camera uses.
+    """
     tick = time.perf_counter()
-    ff = fit_frame(frame.detection, frame.evidence, frame.field, settings, dims, corrections)
-    result = describe(ff, frame.detection, frame.field, settings, rules, corrections)
+    used = frame.turned() if swap_ends else frame
+    ff = _fit(used, dims, settings, corrections, camera_prior)
+    ends = "swapped_by_user" if swap_ends else "as_detected"
+    if ff is not None and not swap_ends and camera_prior is not None and ff.assessment.camera is not None:
+        x, z, height = ff.assessment.camera.position_m
+        if choose_end(np.array([x, height, z]), ff.candidate.result.dimensions,
+                      np.asarray(camera_prior.position_m)):
+            turned_frame = frame.turned()
+            turned_ff = _fit(turned_frame, dims, settings, corrections, camera_prior)
+            if turned_ff is not None:
+                used, ff, ends = turned_frame, turned_ff, "swapped_to_match_other_frames"
+    result = describe(ff, used.detection, used.field, settings, rules, corrections)
     timings = {**frame.timings_ms, "fit": round((time.perf_counter() - tick) * 1000, 1)}
-    return result.model_copy(update={"timings_ms": timings})
+    update: dict = {"ends": ends}
+    if camera and ff is not None:
+        tick = time.perf_counter()
+        clicks = list(goal_clicks)
+        if corrections is not None:
+            ground = [Click(i, float(u), float(v)) for i, (u, v) in zip(corrections.landmark_ids, corrections.image)]
+            clicks = ground + clicks
+        model, _ = camera_for_hybrid(ff.candidate.result, dims, used.detection, used.evidence, used.field, clicks,
+                                     camera_prior, given_focal_px, ground_rating=result.confidence)
+        update["camera"] = model
+        timings["camera"] = round((time.perf_counter() - tick) * 1000, 1)
+    return result.model_copy(update={**update, "timings_ms": timings})
 
 
 def calibrate_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,

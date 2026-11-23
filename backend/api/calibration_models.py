@@ -11,6 +11,10 @@ two ways:
 Either way the client sends only landmark IDs and clicked pixels; the
 backend looks up each landmark's pitch position and fits the calibration
 itself, so a client cannot store a mismatched world coordinate or matrix.
+
+Landmarks are on the ground (``pitch_model``) or on the goal frames, above
+it (``camera_model.goal_frame``). Only the camera uses the latter: the
+ground homography is fitted to ground landmarks alone.
 """
 
 from __future__ import annotations
@@ -26,10 +30,11 @@ from backend.vision.calibration import (
     Marking,
     PitchDimensions,
 )
+from backend.vision.calibration.camera_model.models import CameraModel
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
 from backend.vision.calibration.models import Matrix3
 
-CALIBRATION_SCHEMA_VERSION = 2
+CALIBRATION_SCHEMA_VERSION = 3
 MAX_CALIBRATION_POINTS = 64
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 CalibrationMethod = Literal["manual_correspondences", "automatic"]
@@ -39,10 +44,24 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class GoalLandmark(_Model):
+    """A landmark on a goal frame, above the ground: world ``(x, y, z)`` with
+    ``y`` the height in metres."""
+
+    id: str
+    name: str
+    group: str
+    x: float
+    y: float
+    z: float
+
+
 class PitchTemplate(_Model):
     dimensions: PitchDimensions
     landmarks: list[Landmark]
     markings: list[Marking]
+    #: Goal-frame landmarks, which only the camera uses.
+    goal_landmarks: list[GoalLandmark] = []
 
 
 class CalibrationPointInput(_Model):
@@ -53,9 +72,11 @@ class CalibrationPointInput(_Model):
 
 
 class CalibrationPoint(CalibrationPointInput):
-    #: Pitch position of the landmark in metres, filled in by the backend.
+    #: World position of the landmark in metres, filled in by the backend:
+    #: ``x`` and ``z`` on the pitch, ``y`` the height (0 on the ground).
     x: float
     z: float
+    y: float = 0.0
 
 
 class SolveRequest(_Model):
@@ -70,6 +91,9 @@ class AutomaticSolveRequest(_Model):
     dimensions: PitchDimensions = PitchDimensions()
     #: The user's corrections: landmarks clicked where they really are.
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)] = []
+    #: Turn the pitch end for end: the user says the detected ends are the
+    #: wrong way round.
+    swap_ends: bool = False
 
 
 class SaveCalibrationRequest(_Model):
@@ -77,6 +101,16 @@ class SaveCalibrationRequest(_Model):
     dimensions: PitchDimensions = PitchDimensions()
     #: Manual: the correspondences. Automatic: the corrections, often none.
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)]
+    #: Automatic only: as in :class:`AutomaticSolveRequest`.
+    swap_ends: bool = False
+
+
+class ManualCalibration(CalibrationFit):
+    """A manual fit (``CalibrationFit``) with the camera behind it, recovered
+    from the homography and the clicked landmarks (goal-frame ones
+    included); ``None`` until the homography can be fitted."""
+
+    camera: CameraModel | None = None
 
 
 class AutomaticCalibrationStatus(_Model):
@@ -105,22 +139,27 @@ class CalibrationRecord(_Model):
     ``map_image_to_pitch`` in ``hybrid_calibration.models`` do both).
     Manual calibrations have ``lens_k = 0``: a plain homography.
 
-    Version 1 records (manual only, matrices inside ``fit``) are upgraded
-    when read."""
+    Points above the ground (world ``(x, y, z)``, ``y`` up) need ``camera``:
+    ``distort(K [R | t] P)`` (``camera_model.models.camera_of`` rebuilds it).
 
-    schema_version: Literal[2] = CALIBRATION_SCHEMA_VERSION
+    Version 1 records (manual only, matrices inside ``fit``) and version 2
+    records (no camera) are upgraded when read, without a camera: saving the
+    calibration again adds one."""
+
+    schema_version: Literal[3] = CALIBRATION_SCHEMA_VERSION
     incident_id: str
     method: CalibrationMethod = "manual_correspondences"
     updated_at: datetime
     image_frame: Literal["source_pixels_top_left"] = "source_pixels_top_left"
     #: x along the length from the left goal line, z across the width from
-    #: the top touchline, metres; world point (x, 0, z).
+    #: the top touchline, metres; world point (x, 0, z), with y up.
     pitch_frame: Literal["pitch_metres_xz"] = "pitch_metres_xz"
     frame: CalibrationFrame
     #: The pitch size the mapping refers to. For an automatic calibration it
     #: may have been measured from the frame (``automatic.dimensions_measured``).
     dimensions: PitchDimensions
-    #: Manual: the correspondences the homography is fitted to. Automatic:
+    #: Manual: the correspondences the homography is fitted to (goal-frame
+    #: landmarks, with ``y > 0``, are used by the camera only). Automatic:
     #: the landmarks the user clicked to correct the result.
     points: list[CalibrationPoint]
     homography_pitch_to_image: Matrix3
@@ -130,8 +169,11 @@ class CalibrationRecord(_Model):
     #: Manual only: the fit at save time, without the projected overlay.
     fit: CalibrationFit | None = None
     #: Automatic only: the result at save time (confidence, checks,
-    #: warnings), without the projected overlay.
+    #: warnings), without the projected overlay or the camera (``camera``).
     automatic: HybridCalibration | None = None
+    #: The camera, for either method, without its projected overlay; ``None``
+    #: when none could be recovered or the record predates the camera model.
+    camera: CameraModel | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -145,4 +187,11 @@ class CalibrationRecord(_Model):
                 "homography_image_to_pitch": fit.get("homography_image_to_pitch"),
                 "lens_k": 0.0,
             }
+        if isinstance(data, dict) and data.get("schema_version") == 2:
+            automatic = data.get("automatic")
+            if isinstance(automatic, dict) and isinstance(automatic.get("camera"), dict):
+                # Version 2 kept only an estimate of the camera (focal length
+                # and position) from the homography, not a camera model.
+                automatic = {**automatic, "camera": None}
+            data = {**data, "schema_version": 3, "automatic": automatic, "camera": None}
         return data

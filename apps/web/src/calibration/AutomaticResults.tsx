@@ -4,6 +4,7 @@ import type {
   Confidence,
   Landmark,
 } from './calibration-api';
+import { CameraSummary } from './CameraSummary';
 
 interface AutomaticResultsProps {
   readonly result: AutomaticCalibration | null;
@@ -17,7 +18,16 @@ interface AutomaticResultsProps {
   readonly onRemove: (landmarkId: string) => void;
   /** Switch this frame to manual calibration. */
   readonly onManual: () => void;
+  /** True when the user has turned the pitch end for end. */
+  readonly swapEnds: boolean;
+  readonly onSwapEnds: (swap: boolean) => void;
 }
+
+const ENDS: Record<string, string> = {
+  swapped_by_user: 'You swapped the ends.',
+  swapped_to_match_other_frames:
+    'The ends were swapped to match where other frames of this video put the camera.',
+};
 
 const CONFIDENCE: Record<Confidence, { readonly title: string; readonly text: string }> = {
   high: {
@@ -49,6 +59,8 @@ export function AutomaticResults({
   onSelect,
   onRemove,
   onManual,
+  swapEnds,
+  onSwapEnds,
 }: AutomaticResultsProps) {
   const names = new Map(landmarks.map((l) => [l.id, l.name]));
   const corrections = new Map((result?.corrections ?? []).map((c) => [c.landmark_id, c]));
@@ -112,6 +124,18 @@ export function AutomaticResults({
           ))}
         </ul>
       ) : null}
+      {ok ? (
+        <div className="frame-panel__row calibration-auto__ends">
+          <button type="button" aria-pressed={swapEnds} onClick={() => onSwapEnds(!swapEnds)}>
+            Swap ends
+          </button>
+          <span className="frame-panel__note">
+            {ENDS[ok.ends ?? ''] ??
+              'If the left and right goals are the wrong way round (common from behind a goal), swap them.'}
+          </span>
+        </div>
+      ) : null}
+      {ok ? <CameraSummary camera={ok.camera} pitchWidth={ok.dimensions?.width ?? 68} /> : null}
 
       <h3>Your corrections</h3>
       {points.length === 0 ? (
@@ -184,17 +208,11 @@ export function AutomaticResults({
             <dd>
               landmarks {share(ok.quality.keypoint_agreement)} · lines {share(ok.quality.line_agreement)}
             </dd>
-            {ok.camera ? (
-              <>
-                <dt>Camera</dt>
-                <dd>
-                  {ok.camera.position_m[0].toFixed(1)} m along, {ok.camera.position_m[1].toFixed(1)} m
-                  across, {ok.camera.position_m[2].toFixed(1)} m high
-                </dd>
-              </>
-            ) : null}
             <dt>Started from</dt>
-            <dd>{ok.hypothesis ?? '–'}</dd>
+            <dd>
+              {ok.hypothesis ?? '–'}
+              {ok.names_from === 'geometry' ? ' · lines named by their geometry alone' : ''}
+            </dd>
             <dt>Time</dt>
             <dd>
               {Object.entries(ok.timings_ms)

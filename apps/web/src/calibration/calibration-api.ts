@@ -10,6 +10,10 @@
  * An automatic calibration also has a lens coefficient `lens_k`: pitch maps
  * to the image as distort(H_pitch_to_image [x, z, 1]) (see the backend's
  * hybrid_calibration.lens); manual calibrations have lens_k = 0.
+ *
+ * Both kinds also carry the camera (`CameraModel`): p ~ K [R | t] P for any
+ * world point P = (x, y, z), y up, with the same lens. Goal-frame landmarks
+ * stand above the ground (y > 0) and are used by the camera only.
  */
 import { requestJson } from '../video/api';
 
@@ -41,6 +45,18 @@ export interface Landmark {
    * hard to place exactly. Prefer other landmarks when they are visible.
    */
   readonly approximate: boolean;
+  /** Height above the ground, metres: set for goal-frame landmarks only. */
+  readonly y?: number;
+}
+
+/** A landmark on a goal frame, above the ground. */
+export interface GoalLandmark {
+  readonly id: string;
+  readonly name: string;
+  readonly group: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
 }
 
 export interface Marking {
@@ -53,6 +69,8 @@ export interface PitchTemplate {
   readonly dimensions: PitchDimensions;
   readonly landmarks: readonly Landmark[];
   readonly markings: readonly Marking[];
+  /** Goal-frame landmarks, used by the camera only. */
+  readonly goal_landmarks?: readonly GoalLandmark[];
 }
 
 export interface CalibrationPointInput {
@@ -65,6 +83,8 @@ export interface CalibrationPointInput {
 export interface CalibrationPoint extends CalibrationPointInput {
   readonly x: number;
   readonly z: number;
+  /** Height above the ground; 0 for ground landmarks. */
+  readonly y?: number;
 }
 
 export interface PointResidual {
@@ -111,8 +131,95 @@ export interface CalibrationFit {
   readonly projected_landmarks: readonly ProjectedLandmark[];
 }
 
+/** A manual fit and the camera behind it (null until it can be fitted). */
+export interface ManualCalibration extends CalibrationFit {
+  readonly camera?: CameraModel | null;
+}
+
 export type CalibrationMethod = 'manual_correspondences' | 'automatic';
 export type Confidence = 'high' | 'medium' | 'low';
+export type CameraRating = 'good' | 'usable' | 'poor';
+export type Vector3 = readonly [number, number, number];
+
+/** How the camera treats one landmark the user clicked. */
+export interface CameraClick {
+  readonly landmark_id: string;
+  readonly u: number;
+  readonly v: number;
+  readonly fitted_u: number | null;
+  readonly fitted_v: number | null;
+  readonly image_error_px: number | null;
+}
+
+/**
+ * The camera behind a calibration: world (x, y, z) metres, x along the
+ * pitch, y up, z across from the top touchline, to image pixels as
+ * distort(K [R | t] P). Uncertainties are one sigma.
+ */
+export interface CameraModel {
+  readonly status: 'ok' | 'failed';
+  readonly image_width: number;
+  readonly image_height: number;
+  readonly intrinsics: {
+    readonly focal_px: number;
+    readonly principal_point: Point2;
+    readonly skew: number;
+    readonly pixel_aspect: number;
+    readonly matrix: Matrix3;
+    /** Horizontal and vertical. */
+    readonly fov_deg: Point2;
+  } | null;
+  readonly lens: {
+    readonly model: 'division';
+    readonly k: number;
+    readonly centre: Point2;
+    readonly radius_px: number;
+  } | null;
+  readonly pose: {
+    readonly rotation_world_to_camera: Matrix3;
+    readonly translation: Vector3;
+    /** Camera centre: along the pitch, height, across the pitch. */
+    readonly position_m: Vector3;
+    readonly pan_deg: number;
+    readonly tilt_deg: number;
+    readonly roll_deg: number;
+  } | null;
+  readonly projection_matrix: readonly (readonly number[])[] | null;
+  readonly uncertainty: {
+    /** Of the focal length, as a fraction of it. */
+    readonly focal_relative: number;
+    readonly fov_deg: number;
+    readonly position_m: Vector3;
+    readonly pan_deg: number;
+    readonly tilt_deg: number;
+    readonly roll_deg: number;
+    /** 90th percentile over the visible pitch, px. */
+    readonly ground_px: number | null;
+    /** Where the top of a 1.8 m vertical lands relative to its foot, px. */
+    readonly height_px: number | null;
+    readonly parameters: readonly string[];
+    readonly covariance: readonly (readonly number[])[];
+  } | null;
+  readonly quality: {
+    readonly rating: CameraRating;
+    readonly ground_rms_px: number | null;
+    readonly goal_rms_px: number | null;
+    readonly goal_structures: readonly string[];
+    readonly homography_agreement_px: number | null;
+    readonly clicks: readonly CameraClick[];
+  } | null;
+  /** measured: the frame fixed it; prior: a typical broadcast value; given: supplied. */
+  readonly focal_source: 'measured' | 'prior' | 'given' | null;
+  readonly focal_start: 'given' | 'homography' | 'vertical' | 'prior' | null;
+  readonly focal_candidates: Readonly<Record<string, number>>;
+  readonly position_source: 'frame' | 'other_frames' | null;
+  readonly evidence: readonly string[];
+  readonly assumptions: readonly string[];
+  /** Written for the user. */
+  readonly warnings: readonly string[];
+  /** Posts and crossbars drawn through the camera; empty when stored. */
+  readonly projected_goal_frames: readonly ProjectedMarking[];
+}
 
 /** How the automatic calibration treats one landmark the user clicked. */
 export interface CorrectionResidual {
@@ -153,11 +260,11 @@ export interface AutomaticCalibration {
   readonly dimensions: PitchDimensions | null;
   /** True when the pitch size was measured from the frame. */
   readonly dimensions_measured: boolean;
-  readonly camera: {
-    readonly focal_px: number;
-    /** Along the length, across the width (template z), and height, metres. */
-    readonly position_m: readonly [number, number, number];
-  } | null;
+  readonly camera: CameraModel | null;
+  /** network: the network's names drove the fit; geometry: the lines' geometry alone. */
+  readonly names_from?: 'network' | 'geometry';
+  /** Which end is which: as detected, or turned end for end. */
+  readonly ends?: 'as_detected' | 'swapped_by_user' | 'swapped_to_match_other_frames';
   readonly quality: AutomaticQuality | null;
   readonly markings: readonly {
     readonly class_id: string;
@@ -184,7 +291,7 @@ export interface AutomaticCalibrationStatus {
 }
 
 export interface CalibrationRecord {
-  readonly schema_version: 2;
+  readonly schema_version: 3;
   readonly incident_id: string;
   readonly method: CalibrationMethod;
   readonly updated_at: string;
@@ -206,6 +313,8 @@ export interface CalibrationRecord {
   readonly fit: CalibrationFit | null;
   /** Automatic only. */
   readonly automatic: AutomaticCalibration | null;
+  /** Either method; null when none could be recovered or the record is older. */
+  readonly camera?: CameraModel | null;
 }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -225,8 +334,8 @@ export function solveCalibration(
   height: number,
   points: readonly CalibrationPointInput[],
   signal?: AbortSignal,
-): Promise<CalibrationFit> {
-  return requestJson<CalibrationFit>('/api/calibration/solve', {
+): Promise<ManualCalibration> {
+  return requestJson<ManualCalibration>('/api/calibration/solve', {
     ...json('POST', { width, height, points }),
     signal,
   });
@@ -240,8 +349,10 @@ export function saveCalibration(
   incidentId: string,
   points: readonly CalibrationPointInput[],
   method: CalibrationMethod = 'manual_correspondences',
+  swapEnds = false,
 ): Promise<CalibrationRecord> {
-  return requestJson<CalibrationRecord>(calibrationUrl(incidentId), json('PUT', { method, points }));
+  const body = method === 'automatic' && swapEnds ? { method, points, swap_ends: true } : { method, points };
+  return requestJson<CalibrationRecord>(calibrationUrl(incidentId), json('PUT', body));
 }
 
 export function getAutomaticStatus(signal?: AbortSignal): Promise<AutomaticCalibrationStatus> {
@@ -258,15 +369,17 @@ export function warmUpAutomatic(signal?: AbortSignal): Promise<AutomaticCalibrat
 
 /**
  * Calibrate the incident's frame automatically, refitted through the user's
- * corrections. Nothing is saved.
+ * corrections, turned end for end when `swapEnds`. Nothing is saved.
  */
 export function solveAutomatic(
   incidentId: string,
   points: readonly CalibrationPointInput[],
   signal?: AbortSignal,
+  swapEnds = false,
 ): Promise<AutomaticCalibration> {
+  const body = swapEnds ? { points, swap_ends: true } : { points };
   return requestJson<AutomaticCalibration>(`${calibrationUrl(incidentId)}/automatic`, {
-    ...json('POST', { points }),
+    ...json('POST', body),
     signal,
   });
 }

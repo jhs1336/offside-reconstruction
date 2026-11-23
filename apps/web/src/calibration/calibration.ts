@@ -1,10 +1,12 @@
 import type {
   CalibrationMethod,
   CalibrationPointInput,
+  CameraModel,
   CorrectionResidual,
   Landmark,
   Matrix3,
   PitchDimensions,
+  PitchTemplate,
   Point2,
 } from './calibration-api';
 
@@ -18,6 +20,8 @@ export type EditorMode = 'automatic' | 'manual';
 export interface SavedCalibration {
   readonly mode: EditorMode;
   readonly points: readonly CalibrationPointInput[];
+  /** Automatic only: the user turned the pitch end for end. */
+  readonly swapEnds?: boolean;
 }
 
 export function editorModeOf(method: CalibrationMethod): EditorMode {
@@ -32,9 +36,39 @@ export function hasUnsavedChanges(
   mode: EditorMode,
   points: readonly CalibrationPointInput[],
   saved: SavedCalibration | null,
+  swapEnds = false,
 ): boolean {
   if (saved === null) return mode === 'automatic' || points.length > 0;
-  return mode !== saved.mode || !samePoints(points, saved.points);
+  return (
+    mode !== saved.mode ||
+    !samePoints(points, saved.points) ||
+    (mode === 'automatic' && swapEnds !== (saved.swapEnds ?? false))
+  );
+}
+
+/**
+ * Every landmark a user can click: the ground template's, then the goal
+ * frames' (above the ground, `y` set), which only the camera uses.
+ */
+export function pickableLandmarks(template: PitchTemplate): Landmark[] {
+  const goal = (template.goal_landmarks ?? []).map(
+    (g): Landmark => ({ id: g.id, name: g.name, group: g.group, x: g.x, z: g.z, y: g.y, lines: [], approximate: false }),
+  );
+  return [...template.landmarks, ...goal];
+}
+
+/** True for a landmark above the ground (a goal frame's). */
+export function isAboveGround(landmark: Landmark | null | undefined): boolean {
+  return (landmark?.y ?? 0) > 0;
+}
+
+/** Where the camera puts each clicked landmark (for goal-frame clicks). */
+export function cameraPredictions(camera: CameraModel | null | undefined): Map<string, Point2> {
+  const out = new Map<string, Point2>();
+  for (const c of camera?.quality?.clicks ?? []) {
+    if (c.fitted_u !== null && c.fitted_v !== null) out.set(c.landmark_id, [c.fitted_u, c.fitted_v]);
+  }
+  return out;
 }
 
 /** Where a manual homography puts each placed landmark. */
@@ -48,7 +82,8 @@ export function manualPredictions(
   const byId = new Map(landmarks.map((l) => [l.id, l]));
   for (const p of points) {
     const l = byId.get(p.landmark_id);
-    const mapped = l ? applyHomography(h, l.x, l.z) : null;
+    // The ground homography cannot place a point above the ground.
+    const mapped = l && !isAboveGround(l) ? applyHomography(h, l.x, l.z) : null;
     if (mapped !== null) out.set(p.landmark_id, mapped);
   }
   return out;

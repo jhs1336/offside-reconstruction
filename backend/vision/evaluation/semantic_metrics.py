@@ -135,6 +135,20 @@ def _project_class(h: np.ndarray, class_id: str, dims: PitchDimensions,
     return image if distortion is None else distortion(image)
 
 
+def marking_errors(h_pitch_to_image: np.ndarray, truth: SemanticLabels, dims: PitchDimensions = DEFAULT_PITCH,
+                   distortion: Distortion | None = None) -> dict[str, float]:
+    """Annotated ground marking -> the largest distance (px) of its
+    annotated points from the projected template marking of the same name
+    (``inf`` when it projects behind the camera)."""
+    out = {}
+    for name, pts in truth.lines.items():
+        if LINE_BY_ID[name].kind == "goal_frame":
+            continue
+        projected = _project_class(h_pitch_to_image, name, dims, distortion)
+        out[name] = float("inf") if projected is None else float(max(distance_to_polyline(projected, p) for p in pts))
+    return out
+
+
 def rotated_half_turn(h_pitch_to_image: np.ndarray, dims: PitchDimensions = DEFAULT_PITCH) -> np.ndarray:
     """The same camera with the pitch turned end for end (left <-> right and
     top <-> bottom). The pitch looks the same, so a view that shows neither
@@ -163,11 +177,8 @@ class CalibrationScore:
 
     def _worst(self, h: np.ndarray, ground: dict[str, np.ndarray], dims: PitchDimensions,
                distortion: Distortion | None) -> list[float]:
-        worst = []
-        for name, pts in ground.items():
-            projected = _project_class(h, name, dims, distortion)
-            worst.append(np.inf if projected is None else max(distance_to_polyline(projected, p) for p in pts))
-        return worst
+        errors = marking_errors(h, SemanticLabels(0, 0, ground), dims, distortion)
+        return [errors[name] for name in ground]
 
     def add(self, h_pitch_to_image: np.ndarray | None, truth: SemanticLabels,
             dims: PitchDimensions = DEFAULT_PITCH, distortion: Distortion | None = None) -> None:

@@ -13,6 +13,9 @@ The camera model is a homography plus one radial lens coefficient ``k``
 
 With ``k = 0`` this is a plain homography, as manual calibration produces.
 :func:`pitch_to_image` and :func:`image_to_pitch` do both mappings.
+
+Points above the ground need the camera itself, ``camera`` (see
+``camera_model``): ``p ~ K [R | t] P`` with the same lens.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..camera_model.models import CameraModel
 from ..models import Matrix3, PitchDimensions, ProjectedLandmark, ProjectedMarking
 from .lens import distort, undistort
 
@@ -44,17 +48,6 @@ class MarkingEvidence(_Model):
     #: ``classical`` when classical points carried this marking, ``network``
     #: when only the network's own line did.
     source: Literal["classical", "network"]
-
-
-class CameraEstimate(_Model):
-    """The pinhole camera the homography implies (square pixels, principal
-    point at the frame centre). Approximate: for plausibility checks and as
-    a starting point for a full camera model."""
-
-    focal_px: float
-    #: Pitch metres along the length and across the width (template ``z``),
-    #: and height above the pitch.
-    position_m: tuple[float, float, float]
 
 
 class HybridQuality(_Model):
@@ -115,7 +108,19 @@ class HybridCalibration(_Model):
     #: the frame where the view shows enough of the pitch to do so.
     dimensions: PitchDimensions | None = None
     dimensions_measured: bool = False
-    camera: CameraEstimate | None = None
+    #: The full camera (``camera_model``), for projecting points above the
+    #: ground; ``None`` when the calibration failed or the camera was not
+    #: asked for.
+    camera: CameraModel | None = None
+    #: ``network`` when the semantic network's names drove the fit,
+    #: ``geometry`` when the lines were matched to the pitch by their
+    #: geometry alone (``correspondence``), because the network named too
+    #: little to start from.
+    names_from: Literal["network", "geometry"] = "network"
+    #: Which end of the pitch is which: as the detections say, turned end
+    #: for end because the user asked, or because other frames of the same
+    #: camera put it at the other end.
+    ends: Literal["as_detected", "swapped_by_user", "swapped_to_match_other_frames"] = "as_detected"
     quality: HybridQuality | None = None
     markings: list[MarkingEvidence] = []
     #: Every template marking drawn through the calibration (with the lens),

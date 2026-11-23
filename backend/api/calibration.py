@@ -1,15 +1,22 @@
 """Calibration routes: the pitch template, live fitting, and per-incident storage.
 
 ``POST /api/calibration/solve`` is stateless so the UI can refit on every
-click. ``POST /api/incidents/{id}/calibration/automatic`` calibrates the
-stored frame automatically, refitted through any corrections the user has
-clicked; the first call for a frame runs the detectors, later ones reuse
-them. ``PUT /api/incidents/{id}/calibration`` fits again on the server, by
-either method, and saves the result next to the frame.
+click; it returns the manual fit and the camera behind it. ``POST
+/api/incidents/{id}/calibration/automatic`` calibrates the stored frame
+automatically, refitted through any corrections the user has clicked; the
+first call for a frame runs the detectors, later ones reuse them. ``PUT
+/api/incidents/{id}/calibration`` fits again on the server, by either
+method, and saves the result, camera included, next to the frame.
+
+Other incidents from the same video that have a saved camera give a prior
+on where the camera is (a broadcast camera pans and zooms but stays put):
+it decides which end of the pitch is which when a frame cannot, and helps
+fix the camera's distance when the view has little perspective.
 """
 
 from __future__ import annotations
 
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.vision.calibration import (
@@ -21,6 +28,10 @@ from backend.vision.calibration import (
     markings,
     solve,
 )
+from backend.vision.calibration.camera_model.goal_frame import landmark_3d_map, landmarks_3d
+from backend.vision.calibration.camera_model.models import CameraModel
+from backend.vision.calibration.camera_model.refine import CameraPrior, Click
+from backend.vision.calibration.camera_model.solve import camera_for_points, prior_from_positions
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
 
 from .automatic_calibration import AutomaticCalibrationService, AutomaticCalibrationUnavailable
@@ -31,6 +42,8 @@ from .calibration_models import (
     CalibrationPoint,
     CalibrationPointInput,
     CalibrationRecord,
+    GoalLandmark,
+    ManualCalibration,
     PitchTemplate,
     SaveCalibrationRequest,
     SolveRequest,
@@ -40,6 +53,8 @@ from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 
 router = APIRouter(tags=["calibration"])
 _UNPROCESSABLE = 422
+#: Cameras of other frames rated at least this well count towards a prior.
+_PRIOR_RATINGS = ("good", "usable")
 
 
 def _store(request: Request) -> IncidentStore:
@@ -60,45 +75,69 @@ def _incident(request: Request, incident_id: str) -> IncidentRecord:
 def resolve_points(
     points: list[CalibrationPointInput], dimensions: PitchDimensions, width: int, height: int
 ) -> list[CalibrationPoint]:
-    """Attach each landmark's pitch position and check the clicks."""
+    """Attach each landmark's world position and check the clicks."""
     known = landmark_map(dimensions)
+    goal = landmark_3d_map(dimensions)
     seen: set[str] = set()
     out = []
     for point in points:
         landmark = known.get(point.landmark_id)
-        if landmark is None:
+        above = goal.get(point.landmark_id)
+        if landmark is None and above is None:
             raise ValueError(f"Unknown landmark {point.landmark_id!r}.")
         if point.landmark_id in seen:
             raise ValueError(f"Landmark {point.landmark_id!r} is used more than once.")
         if not (0 <= point.u <= width and 0 <= point.v <= height):
             raise ValueError(f"Point ({point.u}, {point.v}) is outside the {width}x{height} frame.")
         seen.add(point.landmark_id)
-        out.append(CalibrationPoint(**point.model_dump(), x=landmark.x, z=landmark.z))
+        if landmark is not None:
+            out.append(CalibrationPoint(**point.model_dump(), x=landmark.x, z=landmark.z))
+        else:
+            out.append(CalibrationPoint(**point.model_dump(), x=above.x, z=above.z, y=above.y))
     return out
 
 
 def _fit(points: list[CalibrationPoint], width: int, height: int, d: PitchDimensions) -> CalibrationFit:
-    pairs = [Correspondence(landmark_id=p.landmark_id, u=p.u, v=p.v, x=p.x, z=p.z) for p in points]
+    """The manual homography, from the ground landmarks only."""
+    pairs = [Correspondence(landmark_id=p.landmark_id, u=p.u, v=p.v, x=p.x, z=p.z) for p in points if p.y == 0]
     return solve(pairs, width, height, d)
+
+
+def _manual_camera(fit: CalibrationFit, points: list[CalibrationPoint], width: int, height: int,
+                   d: PitchDimensions, prior: CameraPrior | None = None) -> CameraModel | None:
+    """The camera behind a manual fit: its homography, the ground clicks it
+    kept as inliers, and every goal-frame click."""
+    if fit.status != "ok" or fit.homography_pitch_to_image is None:
+        return None
+    inlier = {r.landmark_id for r in fit.residuals if r.inlier}
+    clicks = [Click(p.landmark_id, p.u, p.v) for p in points if p.y != 0 or p.landmark_id in inlier]
+    rating = None if fit.quality is None else fit.quality.rating
+    model, _ = camera_for_points(np.array(fit.homography_pitch_to_image), width, height, d, clicks, prior,
+                                 ground_rating=None if rating == "unchecked" else rating)
+    return model
 
 
 @router.get("/api/calibration/template")
 def pitch_template(length: float | None = None, width: float | None = None) -> PitchTemplate:
-    """Landmarks and markings in pitch metres for the given pitch size."""
+    """Landmarks and markings in pitch metres for the given pitch size, and
+    the goal-frame landmarks above the ground."""
     try:
         d = PitchDimensions(**{k: v for k, v in (("length", length), ("width", width)) if v is not None})
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
-    return PitchTemplate(dimensions=d, landmarks=list(landmarks(d)), markings=list(markings(d)))
+    goal = [GoalLandmark(id=g.id, name=g.name, group=g.group, x=g.x, y=g.y, z=g.z) for g in landmarks_3d(d)]
+    return PitchTemplate(dimensions=d, landmarks=list(landmarks(d)), markings=list(markings(d)), goal_landmarks=goal)
 
 
 @router.post("/api/calibration/solve")
-def solve_calibration(body: SolveRequest) -> CalibrationFit:
+def solve_calibration(body: SolveRequest) -> ManualCalibration:
     try:
         points = resolve_points(body.points, body.dimensions, body.width, body.height)
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
-    return _fit(points, body.width, body.height, body.dimensions)
+    fit = _fit(points, body.width, body.height, body.dimensions)
+    camera = _manual_camera(fit, points, body.width, body.height, body.dimensions)
+    return ManualCalibration(**fit.model_dump(), camera=camera)
 
 
 @router.get("/api/incidents/{incident_id}/calibration")
@@ -122,8 +161,29 @@ def warm_up_automatic_calibration(request: Request) -> AutomaticCalibrationStatu
     return _automatic(request).warm_up()
 
 
+def camera_prior(store: IncidentStore, incident: IncidentRecord) -> CameraPrior | None:
+    """Where other incidents from the same video put the camera, from their
+    saved cameras rated good or usable; ``None`` when there are none."""
+    positions, sources = [], []
+    for summary in store.list():
+        if summary.id == incident.id:
+            continue
+        try:
+            record = store.get_calibration(summary.id)
+        except (IncidentNotFoundError, ValueError):
+            continue
+        cam = record.camera
+        if (record.frame.video_id != incident.video.video_id or cam is None or cam.status != "ok"
+                or cam.pose is None or cam.quality is None or cam.quality.rating not in _PRIOR_RATINGS):
+            continue
+        positions.append(cam.pose.position_m)
+        sources.append(summary.id)
+    return prior_from_positions(positions, sources)
+
+
 def _calibrate_automatically(
-    request: Request, incident: IncidentRecord, dimensions: PitchDimensions, points: list[CalibrationPointInput]
+    request: Request, incident: IncidentRecord, dimensions: PitchDimensions, points: list[CalibrationPointInput],
+    swap_ends: bool = False,
 ) -> tuple[HybridCalibration, list[CalibrationPoint]]:
     w, h = incident.frame_image.width, incident.frame_image.height
     try:
@@ -132,7 +192,9 @@ def _calibrate_automatically(
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
     try:
         frame = _store(request).frame_path(incident.id)
-        result = _automatic(request).calibrate(incident.id, frame, dimensions, corrections)
+        prior = camera_prior(_store(request), incident)
+        result = _automatic(request).calibrate(incident.id, frame, dimensions, corrections, swap_ends=swap_ends,
+                                               camera_prior=prior)
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The incident's frame image is missing.") from None
     except AutomaticCalibrationUnavailable as exc:
@@ -147,8 +209,9 @@ def automatic_calibration(
     incident_id: str, body: AutomaticSolveRequest, request: Request
 ) -> HybridCalibration:
     """Calibrate the incident's frame automatically, through the user's
-    corrections if any. Nothing is saved."""
-    result, _ = _calibrate_automatically(request, _incident(request, incident_id), body.dimensions, body.points)
+    corrections if any, and recover its camera. Nothing is saved."""
+    result, _ = _calibrate_automatically(request, _incident(request, incident_id), body.dimensions, body.points,
+                                         body.swap_ends)
     return result
 
 
@@ -163,12 +226,16 @@ def _frame(incident: IncidentRecord) -> CalibrationFrame:
     )
 
 
+def _stored_camera(camera: CameraModel | None) -> CameraModel | None:
+    return None if camera is None else camera.model_copy(update={"projected_goal_frames": []})
+
+
 def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCalibrationRequest) -> CalibrationRecord:
-    result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points)
+    result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
     if result.status != "ok" or result.dimensions is None:
         raise HTTPException(_UNPROCESSABLE, " ".join(result.warnings) or "No automatic calibration was found.")
     w, h = incident.frame_image.width, incident.frame_image.height
-    # The corrections' pitch positions at the pitch size the fit settled on.
+    # The corrections' world positions at the pitch size the fit settled on.
     corrections = resolve_points(
         [CalibrationPointInput(landmark_id=p.landmark_id, u=p.u, v=p.v) for p in corrections],
         result.dimensions, w, h,
@@ -183,11 +250,12 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
         homography_pitch_to_image=result.homography_pitch_to_image,
         homography_image_to_pitch=result.homography_image_to_pitch,
         lens_k=result.lens_k,
-        automatic=result.model_copy(update={"projected_markings": [], "projected_landmarks": []}),
+        automatic=result.model_copy(update={"projected_markings": [], "projected_landmarks": [], "camera": None}),
+        camera=_stored_camera(result.camera),
     )
 
 
-def _manual_record(incident: IncidentRecord, body: SaveCalibrationRequest) -> CalibrationRecord:
+def _manual_record(request: Request, incident: IncidentRecord, body: SaveCalibrationRequest) -> CalibrationRecord:
     w, h = incident.frame_image.width, incident.frame_image.height
     try:
         points = resolve_points(body.points, body.dimensions, w, h)
@@ -196,6 +264,7 @@ def _manual_record(incident: IncidentRecord, body: SaveCalibrationRequest) -> Ca
     fit = _fit(points, w, h, body.dimensions)
     if fit.status != "ok":
         raise HTTPException(_UNPROCESSABLE, " ".join(fit.warnings) or "The calibration could not be fitted.")
+    camera = _manual_camera(fit, points, w, h, body.dimensions, camera_prior(_store(request), incident))
     return CalibrationRecord(
         incident_id=incident.id,
         updated_at=now_utc(),
@@ -205,6 +274,7 @@ def _manual_record(incident: IncidentRecord, body: SaveCalibrationRequest) -> Ca
         homography_pitch_to_image=fit.homography_pitch_to_image,
         homography_image_to_pitch=fit.homography_image_to_pitch,
         fit=fit.model_copy(update={"projected_markings": [], "projected_landmarks": []}),
+        camera=_stored_camera(camera),
     )
 
 
@@ -216,5 +286,5 @@ def save_calibration(
     if body.method == "automatic":
         record = _automatic_record(request, incident, body)
     else:
-        record = _manual_record(incident, body)
+        record = _manual_record(request, incident, body)
     return _store(request).save_calibration(record)

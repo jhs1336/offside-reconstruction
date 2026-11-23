@@ -617,9 +617,14 @@ def test_calibrator_runs_from_an_image(tiny_checkpoint):
     calibrator = HybridCalibrator(tiny_checkpoint, device="cpu")
     cal = calibrator.calibrate(_synthetic_image(VIEW))
     # An untrained network names nothing reliably; the pipeline must still
-    # return a well-formed result.
+    # return a well-formed result. The geometric matcher names the lines
+    # instead, so the synthetic frame is calibrated anyway, with a camera.
     assert cal.status in ("ok", "failed") and cal.image_width == W
-    assert set(cal.timings_ms) == {"network", "classical", "fusion", "fit"}
+    expected = {"network", "classical", "fusion", "fit"} | ({"camera"} if cal.status == "ok" else set())
+    assert set(cal.timings_ms) == expected
+    if cal.status == "ok":
+        assert cal.camera is not None and cal.camera.status in ("ok", "failed")
+        assert cal.names_from in ("network", "geometry")
     json.loads(cal.model_dump_json())
     # Preparing once and refitting gives the same answer as calibrating.
     frame = calibrator.prepare(_synthetic_image(VIEW))
@@ -627,7 +632,7 @@ def test_calibrator_runs_from_an_image(tiny_checkpoint):
     assert again.model_copy(update={"timings_ms": {}}) == cal.model_copy(update={"timings_ms": {}})
     clicks = _clicks(["left_penalty_area_corner_top"])
     corrected = calibrator.calibrate(_synthetic_image(VIEW), corrections=clicks)
-    assert corrected.status == "failed" or [c.landmark_id for c in corrected.corrections] == clicks.landmark_ids
+    assert corrected.status == "failed" or tuple(c.landmark_id for c in corrected.corrections) == clicks.landmark_ids
 
 
 def test_command_line_writes_overlay_and_json(tiny_checkpoint, tmp_path):

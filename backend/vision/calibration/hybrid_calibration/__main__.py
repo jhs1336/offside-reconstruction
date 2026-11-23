@@ -74,6 +74,16 @@ def main(argv: list[str] | None = None) -> int:
                   f"{sum(cal.timings_ms.values()):.0f} ms")
         else:
             print(f"{path.name}: no calibration")
+        cam = cal.camera
+        if cam is not None and cam.status == "ok":
+            x, y, z = cam.pose.position_m
+            print(f"  camera: {cam.quality.rating}; focal {cam.intrinsics.focal_px:.0f}px "
+                  f"({cam.intrinsics.fov_deg[0]:.1f} deg, +/-{100 * cam.uncertainty.focal_relative:.0f}%, "
+                  f"{cam.focal_source}); at x {x:.1f} m, height {y:.1f} m, z {z:.1f} m; pan {cam.pose.pan_deg:.1f}, "
+                  f"tilt {cam.pose.tilt_deg:.1f}, roll {cam.pose.roll_deg:.1f} deg; "
+                  f"1.8 m vertical +/-{cam.uncertainty.height_px or float('nan'):.1f}px")
+            for warning in cam.warnings:
+                print(f"    - {warning}")
         for warning in cal.warnings:
             print(f"  - {warning}")
     return status

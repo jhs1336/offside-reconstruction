@@ -31,7 +31,10 @@ function instruction(mode: EditorMode, active: Landmark | null, placed: Readonly
       ? 'To correct a line, choose a landmark on it here or on the pitch diagram, then click where that landmark really is on the frame.'
       : 'Choose a landmark.';
   }
-  const where = ` Pitch position (${active.x.toFixed(2)}, ${active.z.toFixed(2)}) m.`;
+  const where =
+    (active.y ?? 0) > 0
+      ? ` Pitch position (${active.x.toFixed(2)}, ${active.z.toFixed(2)}) m, ${(active.y ?? 0).toFixed(2)} m up: it fixes the camera, not the pitch lines.`
+      : ` Pitch position (${active.x.toFixed(2)}, ${active.z.toFixed(2)}) m.`;
   if (mode === 'automatic') {
     return (
       `Click where the ${active.name.toLowerCase()} really is on the frame` +

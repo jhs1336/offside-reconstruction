@@ -24,6 +24,7 @@ from .calibration_models import AutomaticCalibrationStatus, CalibrationPoint
 from .media import REPO_ROOT
 
 if TYPE_CHECKING:
+    from backend.vision.calibration.camera_model.refine import CameraPrior
     from backend.vision.calibration.hybrid_calibration import HybridCalibrator, PreparedFrame
 
 #: Frames whose detector output is kept for refitting.
@@ -117,11 +118,18 @@ class AutomaticCalibrationService:
             return frame
 
     def calibrate(self, key: str, frame_path: Path, dimensions: PitchDimensions,
-                  corrections: Sequence[CalibrationPoint] = ()) -> HybridCalibration:
-        """Calibrate the frame, refitted through the user's corrections."""
+                  corrections: Sequence[CalibrationPoint] = (), swap_ends: bool = False,
+                  camera_prior: CameraPrior | None = None) -> HybridCalibration:
+        """Calibrate the frame, refitted through the user's corrections, and
+        recover its camera. Clicks on goal-frame landmarks (``y > 0``) go to
+        the camera only. ``swap_ends`` turns the pitch end for end;
+        ``camera_prior`` is where other frames of the same camera put it."""
+        from backend.vision.calibration.camera_model.refine import Click
         from backend.vision.calibration.hybrid_calibration import Corrections, fit_prepared
 
         frame = self.prepare(key, frame_path)
-        clicks = Corrections.of((p.landmark_id, p.u, p.v) for p in corrections)
+        ground = Corrections.of((p.landmark_id, p.u, p.v) for p in corrections if p.y == 0)
+        goal = [Click(p.landmark_id, p.u, p.v) for p in corrections if p.y != 0]
         calibrator = self._load()
-        return fit_prepared(frame, dimensions, calibrator.settings, calibrator.rules, clicks)
+        return fit_prepared(frame, dimensions, calibrator.settings, calibrator.rules, ground, swap_ends=swap_ends,
+                            camera_prior=camera_prior, goal_clicks=goal)

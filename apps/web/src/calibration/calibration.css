@@ -347,3 +347,64 @@
 .calibration-confidence--low strong {
   color: #fca5a5;
 }
+
+/* Goal posts and crossbars drawn through the recovered camera. */
+.calibration-overlay__goal {
+  fill: none;
+  stroke: rgba(251, 146, 60, 0.95);
+  stroke-linecap: round;
+  stroke-dasharray: 6 3;
+}
+
+.calibration-auto__ends {
+  align-items: center;
+  margin: 8px 0;
+}
+
+.calibration-auto__ends button[aria-pressed='true'] {
+  border-color: #fcd34d;
+  color: #fcd34d;
+}
+
+.calibration-camera {
+  margin-top: 12px;
+}
+
+.calibration-camera h3 {
+  margin-bottom: 4px;
+}
+
+.calibration-camera__rating {
+  margin: 4px 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.calibration-camera__rating--good {
+  border-color: #86efac;
+  background: rgba(134, 239, 172, 0.08);
+}
+
+.calibration-camera__rating--good strong {
+  color: #86efac;
+}
+
+.calibration-camera__rating--usable {
+  border-color: #fcd34d;
+  background: rgba(252, 211, 77, 0.08);
+}
+
+.calibration-camera__rating--usable strong {
+  color: #fcd34d;
+}
+
+.calibration-camera__rating--poor {
+  border-color: #fca5a5;
+  background: rgba(252, 165, 165, 0.08);
+}
+
+.calibration-camera__rating--poor strong {
+  color: #fca5a5;
+}

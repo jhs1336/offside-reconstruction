@@ -185,7 +185,7 @@ def oriented(h: np.ndarray, image_points: np.ndarray) -> np.ndarray:
 
 
 @dataclass(frozen=True)
-class _Layout:
+class Layout:
     """Where each kind of parameter sits in the solution vector."""
 
     lens: bool
@@ -226,7 +226,7 @@ class FitResult:
     x: np.ndarray
     covariance: np.ndarray
     information: np.ndarray
-    layout: _Layout
+    layout: Layout
     #: Robust spread of the last round's residuals, in sigma units (>= 1).
     residual_scale: float
     residual_count: int
@@ -261,8 +261,10 @@ def correction_errors(result: FitResult, corrections: Corrections | None) -> tup
 
 
 @dataclass
-class _Problem:
-    """Residuals for a fixed assignment, vectorised over all points."""
+class GroundProblem:
+    """Residuals for a fixed assignment, vectorised over all points.
+    :meth:`residuals` reads the lens coefficient and pitch size change from
+    ``x`` at the positions ``layout`` gives; the homography is passed in."""
 
     width: int
     height: int
@@ -279,7 +281,7 @@ class _Problem:
     kp_image: np.ndarray
     kp_index: np.ndarray
     kp_weight: float
-    layout: _Layout
+    layout: Layout
     #: Prior weights (1/sigma) for k, length and width.
     priors: tuple[float, float, float]
     #: User corrections: clicked image points, index into
@@ -383,9 +385,12 @@ def network_samples(detection: SemanticDetection, class_id: str, step: float) ->
     return np.zeros((0, 2))
 
 
-def _problem(h: np.ndarray, k: float, size: tuple[float, float], ev: Evidence, assignment: Assignment,
-             detection: SemanticDetection, tb: TemplateBasis, gate: float, s: FitSettings, layout: _Layout,
-             corrections: Corrections | None = None) -> tuple[_Problem, list[str], list[str]]:
+def ground_problem(h: np.ndarray, k: float, size: tuple[float, float], ev: Evidence, assignment: Assignment,
+                   detection: SemanticDetection, tb: TemplateBasis, gate: float, s: FitSettings, layout: Layout,
+                   corrections: Corrections | None = None) -> tuple[GroundProblem, list[str], list[str]]:
+    """The residuals of one refinement round (see the module docs), for a
+    fixed ``assignment``. Also used by the camera model's fit, which feeds
+    them the homography its camera implies."""
     w, hgt = detection.image_width, detection.image_height
     prims = primitives(tb.dimensions(*size))
     line_pos = {name: i for i, name in enumerate(tb.line_ids)}
@@ -441,7 +446,7 @@ def _problem(h: np.ndarray, k: float, size: tuple[float, float], ev: Evidence, a
             raise ValueError(f"Unknown landmark {unknown[0]!r}.")
         user_image = corrections.image
         user_index = np.array([landmark_pos[i] for i in corrections.landmark_ids], dtype=np.int64)
-    problem = _Problem(
+    problem = GroundProblem(
         w, hgt, tb, stack(lp, (0, 2)), stack(li, (0,), np.int64), stack(lw, (0,)), stack(cp, (0, 2)),
         stack(ci, (0,), np.int64), stack(cw, (0,)), kp_image, kp_index, 1 / s.px(s.keypoint_sigma_px, w), layout,
         (1 / s.lens_prior_sigma, 1 / s.length_prior_m, 1 / s.width_prior_m),
@@ -462,7 +467,7 @@ def refine(h0: np.ndarray, ev: Evidence, detection: SemanticDetection, s: FitSet
     gates = s.gates_px if gates is None else gates
     w, hgt = detection.image_width, detection.image_height
     tb = basis(dims)
-    layout = _Layout(s.lens, s.pitch_size)
+    layout = Layout(s.lens, s.pitch_size)
     a, b = normalisers(w, hgt, dims)
     a_inv = np.linalg.inv(a)
     k = float(np.clip(k0, -s.lens_limit, s.lens_limit)) if s.lens else 0.0
@@ -481,8 +486,8 @@ def refine(h0: np.ndarray, ev: Evidence, detection: SemanticDetection, s: FitSet
         gate = s.px(gate_ref, w)
         prims = primitives(tb.dimensions(*size))
         assignment = assign(h, k, ev, prims, gate, s, w, hgt)
-        problem, used, network_lines = _problem(h, k, size, ev, assignment, detection, tb, gate, s, layout,
-                                                corrections)
+        problem, used, network_lines = ground_problem(h, k, size, ev, assignment, detection, tb, gate, s, layout,
+                                                     corrections)
         if problem.size - layout.lens - 2 * layout.size < 8:
             return None
         hn0 = a @ h @ np.linalg.inv(b)
