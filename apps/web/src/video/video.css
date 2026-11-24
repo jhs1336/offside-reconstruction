@@ -555,3 +555,169 @@
   outline: 2px solid #ffeb3b;
   outline-offset: 2px;
 }
+
+/* Camera tracking */
+.camera-track-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.camera-track-overlay__line {
+  fill: none;
+  stroke-linejoin: round;
+}
+
+.camera-track-overlay__line--keyframe {
+  stroke: rgba(253, 224, 71, 0.95);
+}
+
+.camera-track-overlay__line--tracked {
+  stroke: rgba(74, 222, 128, 0.9);
+}
+
+.camera-track-overlay__line--extrapolated {
+  stroke: rgba(56, 189, 248, 0.9);
+}
+
+.camera-track-overlay__line--interpolated {
+  stroke: rgba(248, 113, 113, 0.9);
+}
+
+.camera-track-overlay__goal {
+  fill: none;
+  stroke: rgba(251, 146, 60, 0.95);
+  stroke-linecap: round;
+  stroke-dasharray: 6 3;
+}
+
+.camera-track progress {
+  width: 100%;
+}
+
+.camera-track__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+
+.camera-track button {
+  margin-top: 8px;
+}
+
+.shot-strip {
+  margin: 8px 0 0;
+}
+
+.shot-strip svg {
+  display: block;
+  width: 100%;
+  height: 60px;
+  cursor: pointer;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.shot-strip__shot {
+  fill: rgba(148, 163, 184, 0.25);
+}
+
+.shot-strip__shot--analysed {
+  fill: rgba(96, 165, 250, 0.55);
+}
+
+.shot-strip__boundary--cut {
+  fill: #f87171;
+}
+
+.shot-strip__boundary--transition {
+  fill: rgba(248, 113, 113, 0.45);
+}
+
+.shot-strip__source--keyframe,
+.shot-strip__key--keyframe::before {
+  fill: #fde047;
+  background: #fde047;
+}
+
+.shot-strip__source--tracked,
+.shot-strip__key--tracked::before {
+  fill: #4ade80;
+  background: #4ade80;
+}
+
+.shot-strip__source--extrapolated,
+.shot-strip__key--extrapolated::before {
+  fill: #38bdf8;
+  background: #38bdf8;
+}
+
+.shot-strip__source--interpolated,
+.shot-strip__key--interpolated::before {
+  fill: #f87171;
+  background: #f87171;
+}
+
+.shot-strip__zoom {
+  fill: none;
+  stroke: #e2e8f0;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.shot-strip__keyframe--used {
+  fill: #fde047;
+}
+
+.shot-strip__keyframe--rejected {
+  fill: #f87171;
+}
+
+.shot-strip__keyframe--unreliable,
+.shot-strip__keyframe--failed {
+  fill: rgba(148, 163, 184, 0.7);
+}
+
+.shot-strip__incident {
+  fill: rgba(255, 235, 59, 0.5);
+}
+
+.shot-strip__current {
+  fill: #fff;
+}
+
+.shot-strip__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.shot-strip__key::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.shot-strip__key--analysed::before {
+  background: rgba(96, 165, 250, 0.55);
+}
+
+.shot-strip__key--other::before {
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.shot-strip__key--zoom::before {
+  height: 2px;
+  background: #e2e8f0;
+}
