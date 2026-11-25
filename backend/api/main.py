@@ -1,58 +1,63 @@
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-
-import os
-from pathlib import Path
-
-from fastapi import FastAPI
-
-from .automatic_calibration import AutomaticCalibrationService
-from .calibration import router as calibration_router
-from .incident_store import IncidentStore
-from .incidents import router as incidents_router
-from .media import REPO_ROOT, default_media_roots
-from .video_registry import VideoRegistry
-from .videos import router as videos_router
-
-INCIDENTS_DIR_ENV = "OFFSIDE_INCIDENTS_DIR"
-
-
-def default_incidents_dir() -> Path:
-    raw = os.environ.get(INCIDENTS_DIR_ENV, "").strip()
-    return Path(raw).expanduser().resolve() if raw else REPO_ROOT / "data" / "incidents"
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    app.state.media_roots = default_media_roots()
-    app.state.incident_store = IncidentStore(default_incidents_dir())
-    app.state.video_registry = VideoRegistry()
-    # Loads its model on the first automatic calibration, not here.
-    app.state.automatic_calibration = AutomaticCalibrationService()
-    try:
-        yield
-    finally:
-        app.state.video_registry.close()
-
-
-app = FastAPI(
-    title="offside-reconstruction",
-    version="0.1.0",
-    description="Backend for the offside reconstruction pipeline.",
-    lifespan=lifespan,
-)
-app.include_router(videos_router)
-app.include_router(incidents_router)
-app.include_router(calibration_router)
-
-
-@app.get("/health", tags=["meta"])
-def health() -> dict[str, str]:
-    """Liveness probe.
-
-    Returns ``{"status": "ok"}`` with HTTP 200 whenever the process is
-    serving requests. Intended for container/orchestrator health checks
-    and smoke tests, not for deep dependency checks (DB, model load,
-    etc.) which belong on a separate ``/ready`` endpoint later.
-    """
-    return {"status": "ok"}
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import os
+from pathlib import Path
+
+from fastapi import FastAPI
+
+from .automatic_calibration import AutomaticCalibrationService
+from .calibration import router as calibration_router
+from .camera_tracking import CameraTrackingService
+from .camera_tracking import router as camera_tracking_router
+from .incident_store import IncidentStore
+from .incidents import router as incidents_router
+from .media import REPO_ROOT, default_media_roots
+from .video_registry import VideoRegistry
+from .videos import router as videos_router
+
+INCIDENTS_DIR_ENV = "OFFSIDE_INCIDENTS_DIR"
+
+
+def default_incidents_dir() -> Path:
+    raw = os.environ.get(INCIDENTS_DIR_ENV, "").strip()
+    return Path(raw).expanduser().resolve() if raw else REPO_ROOT / "data" / "incidents"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.media_roots = default_media_roots()
+    app.state.incident_store = IncidentStore(default_incidents_dir())
+    app.state.video_registry = VideoRegistry()
+    # Loads its model on the first automatic calibration, not here.
+    app.state.automatic_calibration = AutomaticCalibrationService()
+    app.state.camera_tracking = CameraTrackingService()
+    try:
+        yield
+    finally:
+        app.state.camera_tracking.close()
+        app.state.video_registry.close()
+
+
+app = FastAPI(
+    title="offside-reconstruction",
+    version="0.1.0",
+    description="Backend for the offside reconstruction pipeline.",
+    lifespan=lifespan,
+)
+app.include_router(videos_router)
+app.include_router(incidents_router)
+app.include_router(calibration_router)
+app.include_router(camera_tracking_router)
+
+
+@app.get("/health", tags=["meta"])
+def health() -> dict[str, str]:
+    """Liveness probe.
+
+    Returns ``{"status": "ok"}`` with HTTP 200 whenever the process is
+    serving requests. Intended for container/orchestrator health checks
+    and smoke tests, not for deep dependency checks (DB, model load,
+    etc.) which belong on a separate ``/ready`` endpoint later.
+    """
+    return {"status": "ok"}

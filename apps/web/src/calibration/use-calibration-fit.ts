@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
-import { solveCalibration, type CalibrationPointInput, type ManualCalibration } from './calibration-api';
+import {
+  solveIncidentCalibration,
+  type CalibrationPointInput,
+  type ManualCalibration,
+} from './calibration-api';
 
 /** Wait this long after the last click before refitting. */
 export const DEBOUNCE_MS = 150;
@@ -21,12 +25,15 @@ interface Result {
 }
 
 /**
- * Refit the homography on the backend whenever the points change. Only the
+ * Refit the incident's homography on the backend whenever the points
+ * change; each fit comes back validated against the frame's detected lines
+ * (the first one detects them, which can take a second). Only the
  * newest request's answer is kept, so a slow fit never overwrites a newer
  * one. The previous fit stays on screen until the new one arrives. While
  * `enabled` is false nothing is fitted and the state is empty.
  */
 export function useCalibrationFit(
+  incidentId: string,
   width: number,
   height: number,
   points: readonly CalibrationPointInput[],
@@ -44,7 +51,7 @@ export function useCalibrationFit(
     if (!enabled) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      solveCalibration(width, height, points, controller.signal).then(
+      solveIncidentCalibration(incidentId, points, controller.signal).then(
         (fit) => setResult({ fit, error: null, points, width, height }),
         (err: unknown) => {
           if (controller.signal.aborted) return;
@@ -62,7 +69,7 @@ export function useCalibrationFit(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [width, height, points, enabled]);
+  }, [incidentId, width, height, points, enabled]);
 
   if (!enabled) return { fit: null, error: null, pending: false };
   // Derived during render: pending until a result for exactly these inputs.

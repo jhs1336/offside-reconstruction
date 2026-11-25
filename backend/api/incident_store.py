@@ -1,171 +1,209 @@
-"""File-based incident storage under ``data/incidents/<incident_id>/``.
-
-Each incident folder holds ``incident.json`` and a lossless ``frame.png``.
-New incidents are written to a temporary folder and renamed into place, so a
-crash never leaves a half-written incident. The frame image is never
-rewritten; only the annotations in ``incident.json`` can change, and those
-are replaced atomically. The plan's later SQLite project store can replace
-this class without changing the API.
-"""
-
-from __future__ import annotations
-
-import json
-import os
-import re
-import shutil
-import threading
-import uuid
-from datetime import datetime, timezone
-from pathlib import Path
-
-from .calibration_models import CalibrationRecord
-from .incident_models import (
-    AnnotationPoint,
-    Annotations,
-    AnnotationsInput,
-    IncidentRecord,
-    IncidentSummary,
-)
-
-RECORD_NAME = "incident.json"
-FRAME_NAME = "frame.png"
-CALIBRATION_NAME = "calibration.json"
-_ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
-
-
-class IncidentNotFoundError(KeyError):
-    pass
-
-
-def now_utc() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def new_incident_id() -> str:
-    return "inc_" + uuid.uuid4().hex
-
-
-def build_annotations(data: AnnotationsInput, width: int, height: int) -> Annotations:
-    """Validate points against the frame size and give each an ID."""
-    stamp = now_utc()
-    points = []
-    for point in data.points:
-        if not (0 <= point.x <= width and 0 <= point.y <= height):
-            raise ValueError(
-                f"Point ({point.x}, {point.y}) is outside the {width}x{height} frame."
-            )
-        points.append(
-            AnnotationPoint(
-                id="pt_" + uuid.uuid4().hex[:12],
-                label=point.label.strip(),
-                x=point.x,
-                y=point.y,
-                created_at=stamp,
-            )
-        )
-    return Annotations(note=data.note, points=points, updated_at=stamp)
-
-
-class IncidentStore:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self._lock = threading.Lock()
-
-    def _folder(self, incident_id: str) -> Path:
-        # The ID pattern also blocks path traversal ("..", separators).
-        if not _ID_PATTERN.fullmatch(incident_id):
-            raise IncidentNotFoundError(incident_id)
-        return self.root / incident_id
-
-    def create(self, record: IncidentRecord, frame_png: bytes) -> IncidentRecord:
-        folder = self._folder(record.id)
-        self.root.mkdir(parents=True, exist_ok=True)
-        staging = self.root / f".staging-{record.id}"
-        staging.mkdir()
-        try:
-            (staging / FRAME_NAME).write_bytes(frame_png)
-            (staging / RECORD_NAME).write_text(
-                record.model_dump_json(indent=2), encoding="utf-8"
-            )
-            if folder.exists():
-                raise FileExistsError(f"Incident {record.id} already exists.")
-            os.replace(staging, folder)
-        except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
-        return record
-
-    def get(self, incident_id: str) -> IncidentRecord:
-        path = self._folder(incident_id) / RECORD_NAME
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            raise IncidentNotFoundError(incident_id) from None
-        return IncidentRecord.model_validate(json.loads(text))
-
-    def frame_path(self, incident_id: str) -> Path:
-        path = self._folder(incident_id) / FRAME_NAME
-        if not path.is_file():
-            raise IncidentNotFoundError(incident_id)
-        return path
-
-    def update_annotations(self, incident_id: str, data: AnnotationsInput) -> IncidentRecord:
-        with self._lock:
-            record = self.get(incident_id)
-            annotations = build_annotations(
-                data, record.frame_image.width, record.frame_image.height
-            )
-            updated = record.model_copy(update={"annotations": annotations})
-            path = self._folder(incident_id) / RECORD_NAME
-            temp = path.with_suffix(".json.tmp")
-            temp.write_text(updated.model_dump_json(indent=2), encoding="utf-8")
-            os.replace(temp, path)
-        return updated
-
-    def get_calibration(self, incident_id: str) -> CalibrationRecord:
-        path = self._folder(incident_id) / CALIBRATION_NAME
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            raise IncidentNotFoundError(incident_id) from None
-        return CalibrationRecord.model_validate(json.loads(text))
-
-    def save_calibration(self, record: CalibrationRecord) -> CalibrationRecord:
-        """Replace the incident's calibration atomically."""
-        with self._lock:
-            folder = self._folder(record.incident_id)
-            if not (folder / RECORD_NAME).is_file():
-                raise IncidentNotFoundError(record.incident_id)
-            path = folder / CALIBRATION_NAME
-            temp = path.with_suffix(".json.tmp")
-            temp.write_text(record.model_dump_json(indent=2), encoding="utf-8")
-            os.replace(temp, path)
-        return record
-
-    def list(self) -> list[IncidentSummary]:
-        if not self.root.is_dir():
-            return []
-        summaries = []
-        for folder in self.root.iterdir():
-            if not _ID_PATTERN.fullmatch(folder.name):
-                continue  # skips staging folders and stray files
-            try:
-                record = self.get(folder.name)
-            except (IncidentNotFoundError, ValueError):
-                continue  # unreadable record; never crash the listing
-            note = record.annotations.note.strip()
-            summaries.append(
-                IncidentSummary(
-                    id=record.id,
-                    created_at=record.created_at,
-                    file_name=record.video.file_name,
-                    pts=record.timing.pts,
-                    time_s=record.timing.time_s,
-                    frame_index=record.timing.frame_index,
-                    note_preview=note[:120],
-                    point_count=len(record.annotations.points),
-                )
-            )
-        summaries.sort(key=lambda s: s.created_at, reverse=True)
-        return summaries
+"""File-based incident storage under ``data/incidents/<incident_id>/``.
+
+Each incident folder holds ``incident.json`` and a lossless ``frame.png``,
+and once made, ``calibration.json`` (with its debug image,
+``calibration_debug.png``) and ``camera_track.json``.
+New incidents are written to a temporary folder and renamed into place, so a
+crash never leaves a half-written incident. The frame image is never
+rewritten; only the annotations in ``incident.json`` can change, and those
+are replaced atomically. The plan's later SQLite project store can replace
+this class without changing the API.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .calibration_models import CalibrationRecord
+from .camera_tracking_models import CameraTrackRecord
+from .incident_models import (
+    AnnotationPoint,
+    Annotations,
+    AnnotationsInput,
+    IncidentRecord,
+    IncidentSummary,
+)
+
+RECORD_NAME = "incident.json"
+FRAME_NAME = "frame.png"
+CALIBRATION_NAME = "calibration.json"
+CAMERA_TRACK_NAME = "camera_track.json"
+DEBUG_IMAGE_NAME = "calibration_debug.png"
+_ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
+
+
+class IncidentNotFoundError(KeyError):
+    pass
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_incident_id() -> str:
+    return "inc_" + uuid.uuid4().hex
+
+
+def build_annotations(data: AnnotationsInput, width: int, height: int) -> Annotations:
+    """Validate points against the frame size and give each an ID."""
+    stamp = now_utc()
+    points = []
+    for point in data.points:
+        if not (0 <= point.x <= width and 0 <= point.y <= height):
+            raise ValueError(
+                f"Point ({point.x}, {point.y}) is outside the {width}x{height} frame."
+            )
+        points.append(
+            AnnotationPoint(
+                id="pt_" + uuid.uuid4().hex[:12],
+                label=point.label.strip(),
+                x=point.x,
+                y=point.y,
+                created_at=stamp,
+            )
+        )
+    return Annotations(note=data.note, points=points, updated_at=stamp)
+
+
+class IncidentStore:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._lock = threading.Lock()
+
+    def _folder(self, incident_id: str) -> Path:
+        # The ID pattern also blocks path traversal ("..", separators).
+        if not _ID_PATTERN.fullmatch(incident_id):
+            raise IncidentNotFoundError(incident_id)
+        return self.root / incident_id
+
+    def create(self, record: IncidentRecord, frame_png: bytes) -> IncidentRecord:
+        folder = self._folder(record.id)
+        self.root.mkdir(parents=True, exist_ok=True)
+        staging = self.root / f".staging-{record.id}"
+        staging.mkdir()
+        try:
+            (staging / FRAME_NAME).write_bytes(frame_png)
+            (staging / RECORD_NAME).write_text(
+                record.model_dump_json(indent=2), encoding="utf-8"
+            )
+            if folder.exists():
+                raise FileExistsError(f"Incident {record.id} already exists.")
+            os.replace(staging, folder)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        return record
+
+    def get(self, incident_id: str) -> IncidentRecord:
+        path = self._folder(incident_id) / RECORD_NAME
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise IncidentNotFoundError(incident_id) from None
+        return IncidentRecord.model_validate(json.loads(text))
+
+    def frame_path(self, incident_id: str) -> Path:
+        path = self._folder(incident_id) / FRAME_NAME
+        if not path.is_file():
+            raise IncidentNotFoundError(incident_id)
+        return path
+
+    def update_annotations(self, incident_id: str, data: AnnotationsInput) -> IncidentRecord:
+        with self._lock:
+            record = self.get(incident_id)
+            annotations = build_annotations(
+                data, record.frame_image.width, record.frame_image.height
+            )
+            updated = record.model_copy(update={"annotations": annotations})
+            path = self._folder(incident_id) / RECORD_NAME
+            temp = path.with_suffix(".json.tmp")
+            temp.write_text(updated.model_dump_json(indent=2), encoding="utf-8")
+            os.replace(temp, path)
+        return updated
+
+    def get_calibration(self, incident_id: str) -> CalibrationRecord:
+        path = self._folder(incident_id) / CALIBRATION_NAME
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise IncidentNotFoundError(incident_id) from None
+        return CalibrationRecord.model_validate(json.loads(text))
+
+    def save_calibration(self, record: CalibrationRecord) -> CalibrationRecord:
+        """Replace the incident's calibration atomically."""
+        self._replace(record.incident_id, CALIBRATION_NAME, record.model_dump_json(indent=2))
+        return record
+
+    def save_debug_image(self, incident_id: str, png: bytes) -> None:
+        """Replace the calibration's debug image atomically."""
+        with self._lock:
+            folder = self._folder(incident_id)
+            if not (folder / RECORD_NAME).is_file():
+                raise IncidentNotFoundError(incident_id)
+            path = folder / DEBUG_IMAGE_NAME
+            temp = path.with_suffix(".png.tmp")
+            temp.write_bytes(png)
+            os.replace(temp, path)
+
+    def debug_image_path(self, incident_id: str) -> Path:
+        path = self._folder(incident_id) / DEBUG_IMAGE_NAME
+        if not path.is_file():
+            raise IncidentNotFoundError(incident_id)
+        return path
+
+    def get_camera_track(self, incident_id: str) -> CameraTrackRecord:
+        path = self._folder(incident_id) / CAMERA_TRACK_NAME
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise IncidentNotFoundError(incident_id) from None
+        return CameraTrackRecord.model_validate(json.loads(text))
+
+    def save_camera_track(self, record: CameraTrackRecord) -> CameraTrackRecord:
+        """Replace the incident's camera track atomically."""
+        self._replace(record.incident_id, CAMERA_TRACK_NAME, record.model_dump_json())
+        return record
+
+    def _replace(self, incident_id: str, name: str, text: str) -> None:
+        with self._lock:
+            folder = self._folder(incident_id)
+            if not (folder / RECORD_NAME).is_file():
+                raise IncidentNotFoundError(incident_id)
+            path = folder / name
+            temp = path.with_suffix(".json.tmp")
+            temp.write_text(text, encoding="utf-8")
+            os.replace(temp, path)
+
+    def list(self) -> list[IncidentSummary]:
+        if not self.root.is_dir():
+            return []
+        summaries = []
+        for folder in self.root.iterdir():
+            if not _ID_PATTERN.fullmatch(folder.name):
+                continue  # skips staging folders and stray files
+            try:
+                record = self.get(folder.name)
+            except (IncidentNotFoundError, ValueError):
+                continue  # unreadable record; never crash the listing
+            note = record.annotations.note.strip()
+            summaries.append(
+                IncidentSummary(
+                    id=record.id,
+                    created_at=record.created_at,
+                    file_name=record.video.file_name,
+                    pts=record.timing.pts,
+                    time_s=record.timing.time_s,
+                    frame_index=record.timing.frame_index,
+                    note_preview=note[:120],
+                    point_count=len(record.annotations.points),
+                )
+            )
+        summaries.sort(key=lambda s: s.created_at, reverse=True)
+        return summaries

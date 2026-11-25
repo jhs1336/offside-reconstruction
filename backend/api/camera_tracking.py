@@ -1,0 +1,210 @@
+"""Camera tracking routes: follow the camera through the incident's shot.
+
+``POST /api/incidents/{id}/camera-track`` starts tracking in the background
+and returns at once; ``GET`` on the same path reports progress, then the
+saved track. The incident's source video must be open (``POST
+/api/incidents/{id}/open``, then probed), since every frame around the
+incident is read from it. ``GET .../camera-track/frames/{pts}`` draws the
+pitch through one tracked frame's camera.
+
+Tracking needs the automatic calibration's model for its keyframes. When
+the incident has a saved calibration, it is the first keyframe and is never
+overruled. Only the continuous shot around the incident is tracked for
+now; frames across a cut are reported but not tracked.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+
+from fastapi import APIRouter, HTTPException, Request, status
+
+from backend.vision.calibration.camera_tracking import (
+    KeyframeCalibration,
+    KeyframeSettings,
+    ReaderFrames,
+    TrackingSettings,
+    keyframe_from_mapping,
+    track_incident,
+)
+from backend.vision.calibration.camera_tracking.draw import frame_overlay
+from backend.vision.calibration.camera_tracking.keyframes import KeyframeCalibrator
+from backend.vision.video import FrameNotFoundError
+
+from .automatic_calibration import AutomaticCalibrationUnavailable
+from .calibration_models import CalibrationRecord
+from .camera_tracking_models import (
+    CameraTrackProgress,
+    CameraTrackRecord,
+    CameraTrackRequest,
+    CameraTrackStatus,
+    TrackedFrameView,
+)
+from .incident_models import IncidentRecord
+from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
+
+router = APIRouter(tags=["camera tracking"])
+
+
+def saved_keyframe(record: CalibrationRecord) -> KeyframeCalibration:
+    """The incident's saved calibration as the track's first keyframe."""
+    return keyframe_from_mapping(record.homography_pitch_to_image, record.lens_k, record.frame.width,
+                                 record.frame.height, record.dimensions, record.camera,
+                                 lens_measured=record.method == "automatic")
+
+
+@dataclass
+class _Job:
+    progress: CameraTrackProgress
+    error: str | None = None
+    running: bool = True
+
+
+class CameraTrackingService:
+    """Runs one track at a time in the background and remembers each
+    incident's latest job. ``calibrator`` makes the keyframe calibrator
+    (default: the automatic calibration service's)."""
+
+    def __init__(self, calibrator: Callable[[], KeyframeCalibrator] | None = None) -> None:
+        self._calibrator = calibrator
+        self._jobs: dict[str, _Job] = {}
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera-track")
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def job(self, incident_id: str) -> _Job | None:
+        with self._lock:
+            return self._jobs.get(incident_id)
+
+    def start(self, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry, body: CameraTrackRequest,
+              calibrator: Callable[[], KeyframeCalibrator]) -> _Job:
+        with self._lock:
+            job = self._jobs.get(incident.id)
+            if job is not None and job.running:
+                return job
+            job = _Job(CameraTrackProgress(stage="queued", done=0, total=1))
+            self._jobs[incident.id] = job
+        self._executor.submit(self._run, job, store, incident, entry, body, self._calibrator or calibrator)
+        return job
+
+    def _run(self, job: _Job, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry,
+             body: CameraTrackRequest, calibrator: Callable[[], KeyframeCalibrator]) -> None:
+        def progress(stage: str, done: int, total: int) -> None:
+            job.progress = CameraTrackProgress(stage=stage, done=done, total=total)
+
+        try:
+            try:
+                saved_record = store.get_calibration(incident.id)
+            except (IncidentNotFoundError, ValueError):
+                saved_record = None
+            saved = None if saved_record is None else saved_keyframe(saved_record)
+            source = ReaderFrames(entry.reader)
+            frame = source.index.position_of(incident.timing.pts)
+            settings = TrackingSettings(before_s=body.before_s, after_s=body.after_s,
+                                        keyframes=replace(KeyframeSettings(), interval_s=body.keyframe_interval_s))
+            track = track_incident(source, frame, calibrator(), settings, saved, progress)
+            store.save_camera_track(CameraTrackRecord(
+                incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
+                calibration_updated_at=None if saved_record is None else saved_record.updated_at, track=track))
+        except AutomaticCalibrationUnavailable as exc:
+            job.error = str(exc)
+        except FrameNotFoundError:
+            job.error = "The incident's frame is not in the opened video."
+        except Exception as exc:  # report, never leave a job running forever
+            job.error = f"Tracking failed: {exc}"
+        finally:
+            job.running = False
+
+
+def _service(request: Request) -> CameraTrackingService:
+    return request.app.state.camera_tracking
+
+
+def _store(request: Request) -> IncidentStore:
+    return request.app.state.incident_store
+
+
+def _registry(request: Request) -> VideoRegistry:
+    return request.app.state.video_registry
+
+
+def _incident(request: Request, incident_id: str) -> IncidentRecord:
+    try:
+        return _store(request).get(incident_id)
+    except IncidentNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
+
+
+def _stored(store: IncidentStore, incident_id: str) -> CameraTrackRecord | None:
+    try:
+        return store.get_camera_track(incident_id)
+    except (IncidentNotFoundError, ValueError):
+        return None
+
+
+def _stale(store: IncidentStore, record: CameraTrackRecord) -> bool:
+    try:
+        calibration = store.get_calibration(record.incident_id)
+    except (IncidentNotFoundError, ValueError):
+        return record.calibration_updated_at is not None
+    return calibration.updated_at != record.calibration_updated_at
+
+
+@router.post("/api/incidents/{incident_id}/camera-track", status_code=status.HTTP_202_ACCEPTED)
+def start_camera_track(incident_id: str, body: CameraTrackRequest, request: Request) -> CameraTrackStatus:
+    """Start tracking the camera through the incident's shot. Poll ``GET``
+    on the same path until it is done."""
+    incident = _incident(request, incident_id)
+    try:
+        entry = _registry(request).get(body.video_id)
+    except VideoNotFoundError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Open the incident's video first.") from None
+    if entry.status != "ready" or entry.reader is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"The video is {entry.status}; wait until it is ready.")
+    if entry.id != incident.video.video_id:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "That video is not the one the incident was taken from.")
+    automatic = request.app.state.automatic_calibration
+    service = _service(request)
+    if service._calibrator is None and not automatic.status().available:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            automatic.status().message or "Automatic calibration is unavailable.")
+    job = service.start(_store(request), incident, entry, body, automatic.keyframe_calibrator)
+    return CameraTrackStatus(state="running" if job.running else "failed", progress=job.progress, error=job.error,
+                             record=_stored(_store(request), incident_id))
+
+
+@router.get("/api/incidents/{incident_id}/camera-track")
+def camera_track_status(incident_id: str, request: Request) -> CameraTrackStatus:
+    _incident(request, incident_id)
+    store = _store(request)
+    job = _service(request).job(incident_id)
+    record = _stored(store, incident_id)
+    stale = record is not None and _stale(store, record)
+    if job is not None and job.running:
+        return CameraTrackStatus(state="running", progress=job.progress, record=record, stale=stale)
+    if job is not None and job.error is not None:
+        return CameraTrackStatus(state="failed", error=job.error, record=record, stale=stale)
+    if record is None:
+        return CameraTrackStatus(state="none")
+    return CameraTrackStatus(state="done", record=record, stale=stale)
+
+
+@router.get("/api/incidents/{incident_id}/camera-track/frames/{pts}")
+def camera_track_frame(incident_id: str, pts: int, request: Request) -> TrackedFrameView:
+    """One tracked frame, with the pitch drawn through its camera."""
+    _incident(request, incident_id)
+    record = _stored(_store(request), incident_id)
+    if record is None or record.track.status != "ok":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The camera has not been tracked for this incident.")
+    frame = next((f for f in record.track.frames if f.pts == pts), None)
+    if frame is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This frame is outside the tracked shot.")
+    markings, landmarks, goals = frame_overlay(record.track, frame)
+    return TrackedFrameView(frame=frame, markings=markings, landmarks=landmarks, goal_frames=goals)

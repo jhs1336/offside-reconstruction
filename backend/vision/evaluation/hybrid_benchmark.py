@@ -34,18 +34,21 @@ import numpy as np
 import torch
 
 from backend.vision.calibration.camera_model.models import camera_of
-from backend.vision.calibration.hybrid_calibration.calibrator import calibrate_from
+from backend.vision.calibration.hybrid_calibration.calibrator import fit_prepared, prepare_from
 from backend.vision.calibration.hybrid_calibration.lens import distort
 from backend.vision.calibration.hybrid_calibration.pipeline import HybridSettings
 from backend.vision.calibration.semantic_markings.decode import DecodeSettings, decode
 from backend.vision.calibration.semantic_markings.detector import SemanticMarkingDetector, calibrate
 from backend.vision.calibration.semantic_markings.labels import from_soccernet
 from backend.vision.calibration.semantic_markings.models import SemanticDetection
+from backend.vision.calibration.validation.acceptance import features_of
+from backend.vision.calibration.validation.measure import measure
+from backend.vision.calibration.validation.validate import detections_of, mapping_of
 
 from .camera_ceiling import annotation_camera
 from .camera_metrics import GoalFrameScore, goal_count, half_turned, structure_errors
 from .reference_calibration import annotation_fit
-from .semantic_metrics import CalibrationScore, marking_errors
+from .semantic_metrics import CalibrationScore, marking_errors, rotated_half_turn
 from .soccernet_calibration import SoccerNetCalibrationSet, Split
 
 LEVELS = ("high", "medium", "low")
@@ -157,9 +160,14 @@ def _work(job: _Job) -> dict:
     detection = SemanticDetection(model=job.model, image_width=frame.width, image_height=frame.height,
                                   input_width=job.input_size[0], input_height=job.input_size[1],
                                   keypoints=keypoints, lines=lines)
-    cal = calibrate_from(image, probs, job.scale, detection, settings=job.settings)
+    prepared = prepare_from(image, probs, job.scale, detection)
+    cal = fit_prepared(prepared, settings=job.settings)
     truth = from_soccernet(frame.polylines, frame.width, frame.height)
     h = np.array(cal.homography_pitch_to_image) if cal.status == "ok" else None
+    validation = None
+    if cal.status == "ok":
+        mapping = mapping_of(cal)
+        validation = features_of(measure(mapping, detections_of(prepared)), cal, mapping)
     hybrid = _score(h, truth, cal.dimensions, cal.lens_k, frame.width, frame.height)
     network_fit = calibrate(detection, use_lines=True)
     h_net = np.array(network_fit.homography_pitch_to_image) if network_fit.status == "ok" else None
@@ -192,6 +200,15 @@ def _work(job: _Job) -> dict:
     else:
         for s in goals_ceiling:
             s.add(None, n_goals)
+    errors = {}
+    if h is not None:
+        dist = (lambda p: distort(p, cal.lens_k, frame.width, frame.height)) if cal.lens_k else None
+        errors["hybrid"] = _finite(marking_errors(h, truth, cal.dimensions, dist))
+        errors["hybrid_turned"] = _finite(marking_errors(rotated_half_turn(h, cal.dimensions), truth,
+                                                         cal.dimensions, dist))
+    if ref is not None:
+        errors["ceiling"] = _finite(marking_errors(ref.homography, truth, ref.dimensions,
+                                                   ref.distortion(frame.width, frame.height)))
     q = cal.quality
     record = {
         "name": job.name, "status": cal.status, "confidence": cal.confidence, "hypothesis": cal.hypothesis,
@@ -205,10 +222,18 @@ def _work(job: _Job) -> dict:
         "warnings": cal.warnings,
         "names_from": cal.names_from,
         "camera": camera_record,
+        "ends": cal.ends,
+        "validation": validation,
+        "marking_errors_px": errors,
     }
     return {"record": record,
             "scores": {"hybrid": hybrid, "network": network, "ceiling": ceiling, "camera_ground": camera_ground},
             "goals": {"camera": goals, "camera_ceiling": goals_ceiling}}
+
+
+def _finite(errors: dict[str, float]) -> dict[str, float]:
+    """Per-marking errors with ``inf`` (behind the camera) as 1e9, for JSON."""
+    return {k: (round(float(v), 3) if np.isfinite(v) else 1e9) for k, v in errors.items()}
 
 
 def _goal_scores(pair: tuple[GoalFrameScore, GoalFrameScore], cam, truth, dims, n_goals: int, width: int,

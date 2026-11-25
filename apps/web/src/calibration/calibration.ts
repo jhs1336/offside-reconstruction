@@ -214,3 +214,76 @@ export function samePoints(
     a.every((p, i) => p.landmark_id === b[i].landmark_id && p.u === b[i].u && p.v === b[i].v)
   );
 }
+
+/**
+ * Remove the lens distortion from an image point: the one-coefficient
+ * division model about the frame centre, normalised by half the diagonal
+ * (the backend's hybrid_calibration.lens.undistort).
+ */
+export function undistortPoint(u: number, v: number, k: number, width: number, height: number): Point2 {
+  if (k === 0) return [u, v];
+  const cx = width / 2;
+  const cy = height / 2;
+  const s = Math.hypot(width, height) / 2;
+  const dx = (u - cx) / s;
+  const dy = (v - cy) / s;
+  const f = 1 + k * (dx * dx + dy * dy);
+  return [cx + (s * dx) / f, cy + (s * dy) / f];
+}
+
+/**
+ * Pitch metres (x along, z across) under an image pixel: undistort, then
+ * the inverse homography. Null above the horizon (the point maps behind
+ * the camera).
+ */
+export function imageToPitch(
+  pitchToImage: Matrix3,
+  imageToPitchH: Matrix3,
+  lensK: number,
+  width: number,
+  height: number,
+  u: number,
+  v: number,
+): Point2 | null {
+  const [a, b] = undistortPoint(u, v, lensK, width, height);
+  const h = imageToPitchH;
+  const w = h[2][0] * a + h[2][1] * b + h[2][2];
+  if (Math.abs(w) < 1e-12) return null;
+  const x = (h[0][0] * a + h[0][1] * b + h[0][2]) / w;
+  const z = (h[1][0] * a + h[1][1] * b + h[1][2]) / w;
+  const depth = pitchToImage[2][0] * x + pitchToImage[2][1] * z + pitchToImage[2][2];
+  return depth > 0 && Number.isFinite(x) && Number.isFinite(z) ? [x, z] : null;
+}
+
+/** What the frame overlay can draw; each can be shown or hidden. */
+export type OverlayLayer = 'predicted' | 'detected' | 'landmarks' | 'grid' | 'residuals';
+
+export const OVERLAY_LAYERS: readonly { readonly id: OverlayLayer; readonly label: string; readonly hint: string }[] = [
+  { id: 'predicted', label: 'Predicted lines', hint: 'The pitch markings drawn through the calibration.' },
+  {
+    id: 'detected',
+    label: 'Detected lines',
+    hint: 'Paint the line detector found (green); magenta dots are paint far from every predicted line.',
+  },
+  {
+    id: 'landmarks',
+    label: 'Landmarks',
+    hint: 'Rings: where the calibration puts known pitch landmarks. Violet crosses: landmarks the network found.',
+  },
+  { id: 'grid', label: 'World grid', hint: 'Pitch coordinates every 5 m, labelled every 10 m (x along, z across).' },
+  {
+    id: 'residuals',
+    label: 'Residuals',
+    hint: 'From each detected point or click to where the calibration puts it, green (close) to red (far).',
+  },
+];
+
+export const DEFAULT_LAYERS: ReadonlySet<OverlayLayer> = new Set<OverlayLayer>(['predicted', 'landmarks', 'residuals']);
+
+/** A residual's colour class by its length, at 960 px wide. */
+export function residualTone(errorPx: number, width: number): 'ok' | 'warn' | 'bad' {
+  const at960 = (errorPx * 960) / width;
+  if (at960 <= 2) return 'ok';
+  if (at960 <= 5) return 'warn';
+  return 'bad';
+}

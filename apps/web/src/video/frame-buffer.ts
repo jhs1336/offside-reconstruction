@@ -9,8 +9,8 @@ export const PLAYBACK_RESIZE_ABOVE = 1280;
 /**
  * Width to request for playback frames, or undefined for full size.
  *
- * Resizing costs more than it saves for 720p and smaller video (measured
- * ~13 ms to resize vs ~2 ms saved in encoding), so those are sent full size.
+ * Resizing costs more than it saves for 720p and smaller video, so those
+ * are sent full size. A 1080p -> 1280 resize takes ~4 ms on the backend.
  */
 export function playbackMaxWidth(videoWidth: number): number | undefined {
   return videoWidth > PLAYBACK_RESIZE_ABOVE ? PLAYBACK_RESIZE_ABOVE : undefined;

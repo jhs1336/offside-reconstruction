@@ -10,6 +10,10 @@
         [--split dev|test] [--per-match N] [--limit N] [--seed S] [--device D] [--workers N]
         [--geometric] [--report FILE]
 
+    uv run python -m backend.vision.evaluation tracking VIDEO --cuts LAST:FIRST,... [--cache FILE]
+        [--spacing S] [--window S] [--reference-step N] [--length M --width M] [--checkpoint FILE]
+        [--device D] [--report FILE]
+
 ``markings`` benchmarks the classical pitch-marking detector, ``semantic``
 the learned semantic one and ``hybrid`` the automatic calibration that
 combines them, with the camera model behind it scored in 3D on the goal
@@ -17,6 +21,22 @@ frames, on SoccerNet camera calibration frames (default folder:
 ``data/samples/camera-callibration-frames/train``). Tune on ``dev``; report
 on ``test``. ``semantic`` and ``hybrid`` use every frame of the split unless
 ``--per-match`` is given.
+
+    uv run python -m backend.vision.evaluation acceptance SELECTION.json [--held-out TEST.json]
+        [--target RATE] [--strict] [--report FILE]
+
+``acceptance`` chooses the rule that accepts automatic calibrations without
+a person checking them (``validation.acceptance``) from a ``hybrid`` report
+of the ``val`` split, and with ``--held-out`` scores it once on a report of
+the ``test`` split (see ``acceptance``).
+
+``tracking`` benchmarks the camera tracker (``camera_tracking``) on a
+broadcast clip whose shot boundaries are given (``--cuts``: the last frame
+of each shot and the first of the next, e.g. ``158:159``; a gradual
+transition spans several frames, e.g. ``509:536``), against independent
+calibrations of frames the tracker did not use (see
+``camera_tracking_benchmark``). ``--cache`` keeps those calibrations
+between runs.
 """
 
 from __future__ import annotations
@@ -62,7 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     hyb = sub.add_parser("hybrid", help="Benchmark hybrid automatic calibration.")
     hyb.add_argument("--checkpoint", type=Path, default=None, help="Default: the standard model path.")
     hyb.add_argument("--data", type=Path, default=DEFAULT_DATA)
-    hyb.add_argument("--split", choices=["dev", "test"], default="test")
+    hyb.add_argument("--split", choices=["dev", "val", "test"], default="test",
+                     help="val: the dev matches the semantic network never trained on (its validation matches).")
     hyb.add_argument("--per-match", type=_positive, default=None, help="Frames sampled per match.")
     hyb.add_argument("--limit", type=_positive, default=None)
     hyb.add_argument("--seed", type=int, default=0)
@@ -71,7 +92,30 @@ def main(argv: list[str] | None = None) -> int:
     hyb.add_argument("--geometric", action="store_true",
                      help="Also use the geometric line matcher's starts, and its names alone as a fallback.")
     hyb.add_argument("--report", type=Path, default=None)
+    acc = sub.add_parser("acceptance", help="Choose and test the calibration acceptance rule.")
+    acc.add_argument("selection", type=Path, help="hybrid report the rule is chosen on (val split).")
+    acc.add_argument("--held-out", type=Path, default=None, help="hybrid report the chosen rule is tested on.")
+    acc.add_argument("--target", type=float, default=0.02,
+                     help="Highest acceptable 95%% upper bound on the share of wrong acceptances.")
+    acc.add_argument("--strict", action="store_true", help="Count a pitch turned end for end as wrong.")
+    acc.add_argument("--report", type=Path, default=None)
+    trk = sub.add_parser("tracking", help="Benchmark camera tracking through broadcast shots.")
+    trk.add_argument("video", type=Path)
+    trk.add_argument("--cuts", required=True, help="True shot boundaries: LAST:FIRST frame pairs, comma-separated.")
+    trk.add_argument("--cache", type=Path, default=None, help="JSON file remembering the frame calibrations.")
+    trk.add_argument("--spacing", type=float, default=4.0, help="Seconds between evaluated incident frames.")
+    trk.add_argument("--window", type=float, default=4.0, help="Seconds tracked either side of each.")
+    trk.add_argument("--reference-step", type=_positive, default=5, help="Frames between reference calibrations.")
+    trk.add_argument("--length", type=float, default=105.0)
+    trk.add_argument("--width", type=float, default=68.0)
+    trk.add_argument("--checkpoint", type=Path, default=None)
+    trk.add_argument("--device", default=None)
+    trk.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.command == "tracking":
+        return _tracking(args)
+    if args.command == "acceptance":
+        return _acceptance(args)
 
     try:
         dataset = SoccerNetCalibrationSet(args.data)
@@ -163,8 +207,13 @@ def _hybrid(args: argparse.Namespace, dataset: SoccerNetCalibrationSet, progress
         # where the network's give no start (off by default; see the
         # correspondence write-up).
         settings = HybridSettings(hypotheses=HYPOTHESES + ("geometric",), name_free_fallback=True)
+    names = None
+    if args.split == "val":
+        from backend.vision.calibration.semantic_markings.dataset import training_names
+
+        names = training_names(dataset, "val")
     result = run_hybrid_benchmark(dataset, detector, args.split, args.per_match, limit=args.limit, seed=args.seed,
-                                  workers=args.workers, settings=settings, progress=progress)
+                                  workers=args.workers, settings=settings, progress=progress, names=names)
     report = result.to_dict()
     ms = report["median_ms"]
     print(f"{report['split']} split, {report['frame_count']} frames; median ms per frame: network "
@@ -207,6 +256,92 @@ def _hybrid(args: argparse.Namespace, dataset: SoccerNetCalibrationSet, progress
         print(goal_line(f"{rating} ({c['share_of_cameras']:.1%})", c["symmetric"]))
     print(f"  focal length measured by the frame on {cam['focal_measured_share']:.1%} of cameras; "
           f"median field of view {cam['median_fov_deg'] or float('nan'):.1f} deg")
+    if args.report is not None:
+        args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 0
+
+
+def _acceptance(args: argparse.Namespace) -> int:
+    from .acceptance import JUDGE_PX, TOLERANCE_PX, choose, evaluate, load, univariate
+
+    split, frames = load(args.selection)
+    try:
+        rule, curve = choose(frames, args.target, args.strict)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(f"wrong = a marking the annotations fit to within {JUDGE_PX:g}px is off by more than {TOLERANCE_PX:g}px "
+          f"(at 960 wide); {'strict ends' if args.strict else 'either end'}")
+    print(f"selection ({split}): best coverage by target upper bound:")
+    for c in curve:
+        print(f"  <= {c['target']:5.1%}: accepts {c['accepted']:5d} ({c['accepted_share']:5.1%} of frames), "
+              f"{c['wrong']} wrong of {c['judged']} judged; rule {c['rule']}")
+    print("features (judged frames, wrong share below/above the median):")
+    for key, u in univariate(frames).items():
+        print(f"  {key:18s} median {u['median']:7.3f}: {u['wrong_below']:6.1%} / {u['wrong_above']:6.1%}"
+              f"  (missing {u['missing']})")
+    print(f"chosen for target {args.target:.1%}: {rule.as_dict()}")
+    report = {"target": args.target, "strict": args.strict, "rule": rule.as_dict(), "curve": curve,
+              "univariate": univariate(frames), "selection": evaluate(rule, frames, split)}
+    results = [report["selection"]]
+    if args.held_out is not None:
+        test_split, test_frames = load(args.held_out)
+        report["held_out"] = evaluate(rule, test_frames, test_split)
+        results.append(report["held_out"])
+    for r in results:
+        print(f"{r['split']}: {r['frames']} frames, {r['failed']} without a calibration")
+        for name in ("accepted", "needs_review"):
+            b = r[name]
+            lo, hi = b["wrong_rate_95"]
+            print(f"  {name:12s} {b['frames']:5d} ({b['share_of_frames']:5.1%}); judged {b['judged']}: wrong "
+                  f"{b['wrong']} = {b['wrong_rate']:.2%} [{lo:.2%}, {hi:.2%}]; strict {b['wrong_strict']} = "
+                  f"{b['wrong_strict_rate']:.2%}; unjudged {b['unjudged']}")
+    if args.report is not None:
+        args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 0
+
+
+def _tracking(args: argparse.Namespace) -> int:
+    from backend.vision.calibration.camera_tracking import HybridKeyframes, ReaderFrames, TrackingSettings
+    from backend.vision.calibration.hybrid_calibration.calibrator import HybridCalibrator
+    from backend.vision.calibration.models import PitchDimensions
+    from backend.vision.calibration.semantic_markings.detector import DEFAULT_CHECKPOINT
+    from backend.vision.video import FrameReader, probe_video
+
+    from .camera_tracking_benchmark import CachedCalibrator, IndexedFrames, run_tracking_benchmark
+
+    try:
+        cuts = [tuple(int(v) for v in pair.split(":")) for pair in args.cuts.split(",") if pair]
+        dims = PitchDimensions(length=args.length, width=args.width)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    try:
+        hybrid = HybridCalibrator(args.checkpoint or DEFAULT_CHECKPOINT, device=args.device)
+    except FileNotFoundError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    frames = IndexedFrames(ReaderFrames(FrameReader(probe_video(args.video))))
+    settings = TrackingSettings(before_s=args.window, after_s=args.window)
+    calibrator = CachedCalibrator(HybridKeyframes(hybrid), frames, dims, args.cache)
+    report = run_tracking_benchmark(frames, cuts, calibrator, settings, args.spacing, args.reference_step,
+                                    progress=lambda message: print(f"  {message}", file=sys.stderr, flush=True))
+    report["video"] = args.video.name
+    d = report["shot_detection"]
+    print(f"{args.video.name}: {report['frames']} frames at {report['width']}x{report['height']}, "
+          f"scanned at {report['scan_ms_per_frame']:.0f} ms/frame")
+    print(f"  shot boundaries: {d['matched']}/{d['true']} found, precision {d['precision']:.2f}; "
+          f"missed {d['missed']}, spurious {d['spurious']}")
+    print(f"  {report['windows']} windows ({report['windows_failed']} failed), "
+          f"{report['keyframes_per_window']} keyframes each, {report['seconds_per_window']}")
+    for method, s in report["methods"].items():
+        if s.get("frames"):
+            print(f"  {method:15s} {s['frames']:4d} frames: median {s['median_px']:5.2f}px, p90 {s['p90_px']:6.2f}px, "
+                  f"within 5px {100 * s['within_5px']:5.1f}%, within 10px {100 * s['within_10px']:5.1f}%")
+    for source, s in report["track_by_source"].items():
+        if s.get("frames"):
+            print(f"    track, {source:12s} {s['frames']:4d} frames: median {s['median_px']:.2f}px, p90 {s['p90_px']:.2f}px")
+    print(f"  uncertainty: {report['uncertainty']}")
     if args.report is not None:
         args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return 0

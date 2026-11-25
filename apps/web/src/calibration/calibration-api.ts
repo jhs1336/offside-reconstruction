@@ -14,6 +14,10 @@
  * Both kinds also carry the camera (`CameraModel`): p ~ K [R | t] P for any
  * world point P = (x, y, z), y up, with the same lens. Goal-frame landmarks
  * stand above the ground (y > 0) and are used by the camera only.
+ *
+ * Every calibration also carries its validation (`CalibrationValidation`):
+ * its errors against the frame's detected lines and landmarks and the
+ * clicks, and whether it may be accepted without a person checking it.
  */
 import { requestJson } from '../video/api';
 
@@ -134,7 +138,117 @@ export interface CalibrationFit {
 /** A manual fit and the camera behind it (null until it can be fitted). */
 export interface ManualCalibration extends CalibrationFit {
   readonly camera?: CameraModel | null;
+  /** Null before any point is placed. */
+  readonly validation?: CalibrationValidation | null;
 }
+/** Summary of a set of image distances, px. */
+export interface ResidualStats {
+  readonly count: number;
+  readonly rms_px: number | null;
+  readonly median_px: number | null;
+  readonly p90_px: number | null;
+  readonly max_px: number | null;
+}
+
+/** A landmark found in the image (by the network, or clicked) and where the calibration puts it. */
+export interface LandmarkResidual {
+  readonly landmark_id: string;
+  readonly source: 'network' | 'click';
+  readonly u: number;
+  readonly v: number;
+  readonly predicted_u: number | null;
+  readonly predicted_v: number | null;
+  readonly error_px: number | null;
+  /** World position, metres (y up). */
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly confidence: number;
+}
+
+export interface ResidualVector {
+  readonly u: number;
+  readonly v: number;
+  readonly to_u: number;
+  readonly to_v: number;
+  readonly error_px: number;
+}
+
+/** A line of constant pitch x or z drawn through the calibration. */
+export interface GridLine {
+  readonly axis: 'x' | 'z';
+  readonly value_m: number;
+  readonly polylines: readonly (readonly Point2[])[];
+}
+
+export interface GridLabel {
+  readonly x: number;
+  readonly z: number;
+  readonly u: number;
+  readonly v: number;
+}
+
+export interface ValidationCheck {
+  readonly id: string;
+  readonly label: string;
+  readonly value: number | null;
+  readonly threshold: number;
+  /** max: must not exceed the threshold; min: must reach it. */
+  readonly kind: 'max' | 'min';
+  readonly passed: boolean;
+}
+
+/** How often this decision was wrong on held-out frames (see the experiment write-up). */
+export interface Reliability {
+  readonly frames: number;
+  readonly wrong: number;
+  readonly wrong_rate: number;
+  readonly wrong_rate_low: number;
+  readonly wrong_rate_high: number;
+  readonly tolerance_px: number;
+  readonly split: string;
+}
+
+export type ValidationDecision = 'accepted' | 'needs_review' | 'failed';
+
+/**
+ * A calibration checked against what the detectors found in its frame:
+ * reprojection errors, whether it may be accepted without a person
+ * checking it, and what to draw. Pixels are source pixels.
+ */
+export interface CalibrationValidation {
+  readonly method: 'automatic' | 'manual';
+  readonly evidence: 'network_and_classical' | 'classical' | 'clicks_only';
+  readonly image_width: number;
+  readonly image_height: number;
+  readonly acceptance: {
+    readonly decision: ValidationDecision;
+    /** rule: the experiment-tuned rule decided; user: a person placed points, so it only advises. */
+    readonly basis: 'rule' | 'user';
+    readonly checks: readonly ValidationCheck[];
+    readonly reasons: readonly string[];
+    readonly reliability: Reliability | null;
+  };
+  readonly landmarks: readonly LandmarkResidual[];
+  readonly landmark_stats: ResidualStats;
+  readonly click_stats: ResidualStats;
+  readonly lines: readonly { readonly class_id: string; readonly stats: ResidualStats }[];
+  readonly line_stats: ResidualStats;
+  readonly any_line_stats: ResidualStats;
+  readonly explained_share: number | null;
+  readonly explained_px: number;
+  readonly predicted_coverage: number | null;
+  readonly uncertainty_p90_px: number | null;
+  readonly overlay: {
+    readonly detected_segments: readonly (readonly number[])[];
+    readonly line_residuals: readonly ResidualVector[];
+    readonly unexplained_points: readonly Point2[];
+    readonly world_grid: readonly GridLine[];
+    readonly grid_labels: readonly GridLabel[];
+  };
+  readonly warnings: readonly string[];
+}
+
 
 export type CalibrationMethod = 'manual_correspondences' | 'automatic';
 export type Confidence = 'high' | 'medium' | 'low';
@@ -281,6 +395,7 @@ export interface AutomaticCalibration {
   /** Written for the user. */
   readonly warnings: readonly string[];
   readonly timings_ms: Readonly<Record<string, number>>;
+  readonly validation?: CalibrationValidation | null;
 }
 
 export interface AutomaticCalibrationStatus {
@@ -291,7 +406,7 @@ export interface AutomaticCalibrationStatus {
 }
 
 export interface CalibrationRecord {
-  readonly schema_version: 3;
+  readonly schema_version: 4;
   readonly incident_id: string;
   readonly method: CalibrationMethod;
   readonly updated_at: string;
@@ -315,6 +430,8 @@ export interface CalibrationRecord {
   readonly automatic: AutomaticCalibration | null;
   /** Either method; null when none could be recovered or the record is older. */
   readonly camera?: CameraModel | null;
+  /** At save time, without the overlay (the debug image has it); null for older records. */
+  readonly validation?: CalibrationValidation | null;
 }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -339,6 +456,26 @@ export function solveCalibration(
     ...json('POST', { width, height, points }),
     signal,
   });
+}
+
+/**
+ * Fit a manual calibration of a stored incident's frame, validated against
+ * the lines detected in the frame. Nothing is saved.
+ */
+export function solveIncidentCalibration(
+  incidentId: string,
+  points: readonly CalibrationPointInput[],
+  signal?: AbortSignal,
+): Promise<ManualCalibration> {
+  return requestJson<ManualCalibration>(`${calibrationUrl(incidentId)}/solve`, {
+    ...json('POST', { points }),
+    signal,
+  });
+}
+
+/** The saved calibration's debug image (PNG); `version` defeats the browser cache. */
+export function calibrationDebugUrl(incidentId: string, version = ''): string {
+  return `${calibrationUrl(incidentId)}/debug.png${version ? `?v=${encodeURIComponent(version)}` : ''}`;
 }
 
 export function getCalibration(incidentId: string, signal?: AbortSignal): Promise<CalibrationRecord> {

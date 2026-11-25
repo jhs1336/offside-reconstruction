@@ -185,7 +185,7 @@ uv run --no-sync python -m backend.vision.evaluation semantic --split test --rep
 - If the two ends of the pitch are the wrong way round (common from behind a goal), *Swap ends* turns them. Other incidents from the same video, once saved, choose the end automatically.
 - *Calibrate manually instead*, or unticking the option, gives the manual calibration of before, unchanged.
 - Either way the result shows the [camera](#camera-model) behind the calibration, and the goal frames drawn through it.
-- Saving stores the calibration, its lens coefficient and its camera in the incident's `calibration.json` (schema version 3; versions 1 and 2 are still read, without a camera).
+- Saving stores the calibration, its lens coefficient, its camera and its [validation](#calibration-validation) in the incident's `calibration.json` (schema version 4; versions 1 to 3 are still read, without what they lack).
 
 It needs the semantic weights above (`models/semantic_markings/semantic_markings.pt`). Without them the option is disabled and says why, and manual calibration works as before.
 
@@ -234,6 +234,47 @@ Every automatic and manual calibration in the app now has a camera, stored in `c
 - **previously identified landmarks:** clicks, and the camera position from other frames.
 
 It also turns a calibration end for end, and chooses the end from other frames of the same camera. On SoccerNet the network's names were better wherever both worked. So the matcher runs while the user is correcting a calibration, and otherwise only on request (`HybridSettings`, or `--geometric` in the benchmark). Results are in [`docs/experiments/correspondence-matching.md`](./docs/experiments/correspondence-matching.md).
+
+## Calibration validation
+
+[`backend/vision/calibration/validation`](./backend/vision/calibration/validation) checks every calibration, automatic or manual, against what the detectors found in its frame:
+
+- **Landmarks:** the network's landmarks and the user's points against where the calibration puts them.
+- **Named lines:** line points the network names as a marking against that marking.
+- **All paint:** every detected line point against the nearest predicted line, which needs no network. This includes how much of the predicted paint is really there.
+- **Uncertainty:** the automatic fit's own uncertainty.
+
+Each check reports reprojection errors (n, RMS, median, p90, max).
+
+In the app:
+
+- **Overlay layers:** the frame shows detected lines, predicted lines, landmarks, the pitch grid (world coordinates) and residuals. The cursor reads out the pitch position under it.
+- **Validation panel:** gives the decision and the numbers.
+- **Saving:** writes the validation into `calibration.json` (schema version 4) and a debug image, `calibration_debug.png`, beside it.
+
+An automatic calibration without corrections is **accepted automatically** only when a rule chosen by experiment passes it. The rule was chosen on SoccerNet frames the network never trained on, then tested on held-out matches; see the write-up. Otherwise the user is asked to review it:
+
+- *Correct it* starts at the worst landmark.
+- *Calibrate manually* switches method.
+
+With the user's own points the checks are advice. Manual fits are validated against the frame's lines too, by the classical detector alone if the model is not installed, so manual calibration works and is checked even when automatic detection fails. The experiment, its thresholds and their measured reliability are in [`docs/experiments/calibration-validation.md`](./docs/experiments/calibration-validation.md).
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/incidents/{id}/calibration/solve` | Manual fit of the stored frame, with its camera and validation; nothing is saved |
+| `GET /api/incidents/{id}/calibration/debug.png` | The saved calibration's debug image |
+
+The automatic endpoint and `PUT /api/incidents/{id}/calibration` now return a `validation` as well.
+
+```powershell
+# Calibrate (automatically, or from clicks with --points/--manual), validate, and write the debug image;
+# prints the mapping, the camera, field coordinates of --at U,V points, the decision and the reprojection errors
+uv run --no-sync python -m backend.vision.calibration.validation data/incidents/<id>/frame.png --out <dir>
+
+# The acceptance experiment: benchmark both splits, choose the rule on val, test it once
+uv run --no-sync python -m backend.vision.evaluation hybrid --split val --report data/reports/validation-val.json
+uv run --no-sync python -m backend.vision.evaluation acceptance data/reports/validation-val.json --held-out data/reports/validation-test.json
+```
 
 ## Tests
 
