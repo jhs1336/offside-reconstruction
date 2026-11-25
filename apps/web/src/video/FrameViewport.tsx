@@ -44,6 +44,8 @@ interface FrameViewportProps {
   readonly markers?: readonly ViewportMarker[];
   /** When set, a click reports the original-video pixel under the cursor. */
   readonly onPick?: (point: { x: number; y: number }) => void;
+  /** When set, reports the original-video pixel under the cursor as it moves, and null when it leaves. */
+  readonly onHover?: (point: { x: number; y: number } | null) => void;
   /**
    * Drawn over the frame with the same zoom and pan, below the markers.
    * Use an SVG with `viewBox="0 0 width height"` to draw in source pixels.
@@ -62,6 +64,7 @@ export function FrameViewport({
   alt,
   markers,
   onPick,
+  onHover,
   overlay,
 }: FrameViewportProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -114,6 +117,20 @@ export function FrameViewport({
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (onHover !== undefined) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      onHover(
+        viewportToSource(
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+          view,
+          rect.width,
+          rect.height,
+          width,
+          height,
+        ),
+      );
+    }
     const p = press.current;
     if (p === null || p.id !== event.pointerId) return;
     if (Math.hypot(event.clientX - p.startX, event.clientY - p.startY) > CLICK_SLOP_PX) {
@@ -193,6 +210,7 @@ export function FrameViewport({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={cancelPress}
+        onPointerLeave={onHover === undefined ? undefined : () => onHover(null)}
         // While placing points, a double-click would add two points, so it
         // does not reset the zoom. The Reset zoom button still works.
         onDoubleClick={onPick === undefined ? () => setView(IDENTITY) : undefined}

@@ -5,6 +5,9 @@ import {
   DIAGRAM,
   applyHomography,
   groupLandmarks,
+  imageToPitch,
+  residualTone,
+  undistortPoint,
   landmarkAfterPlacing,
   nextLandmark,
   pathData,
@@ -202,5 +205,57 @@ describe('PitchDiagram', () => {
     expect(container.querySelector('[data-landmark="corner_top_left"]')).not.toHaveClass(
       'pitch-diagram__landmark--approximate',
     );
+  });
+});
+
+describe('imageToPitch', () => {
+  // Pitch (x, z) to image (10x + 100, 10z + 50).
+  const H = [
+    [10, 0, 100],
+    [0, 10, 50],
+    [0, 0, 1],
+  ];
+  const INV = [
+    [0.1, 0, -10],
+    [0, 0.1, -5],
+    [0, 0, 1],
+  ];
+
+  it('inverts the homography without a lens', () => {
+    const [x, z] = imageToPitch(H, INV, 0, 1280, 720, 210, 390)!;
+    expect(x).toBeCloseTo(11);
+    expect(z).toBeCloseTo(34);
+  });
+
+  it('removes the lens first, leaving the centre where it is', () => {
+    expect(undistortPoint(640, 360, 0.1, 1280, 720)).toEqual([640, 360]);
+    const [u] = undistortPoint(1280, 360, 0.1, 1280, 720);
+    const s = Math.hypot(640, 360);
+    const r = 640 / s;
+    expect(u).toBeCloseTo(640 + (s * r) / (1 + 0.1 * r * r));
+  });
+
+  it('returns null above the horizon', () => {
+    // Depth 1 - 0.02 z: the horizon is the pitch row z = 50.
+    const tilted = [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, -0.02, 1],
+    ];
+    const inverse = [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0.02, 1],
+    ];
+    expect(imageToPitch(tilted, inverse, 0, 1280, 720, 10, 20)).not.toBeNull();
+    expect(imageToPitch(tilted, inverse, 0, 1280, 720, 10, -60)).toBeNull();
+  });
+});
+
+describe('residualTone', () => {
+  it('grades residuals by their length at 960 px wide', () => {
+    expect(residualTone(3, 1920)).toBe('ok');
+    expect(residualTone(8, 1920)).toBe('warn');
+    expect(residualTone(6, 960)).toBe('bad');
   });
 });

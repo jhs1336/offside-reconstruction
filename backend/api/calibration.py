@@ -1,12 +1,19 @@
 """Calibration routes: the pitch template, live fitting, and per-incident storage.
 
 ``POST /api/calibration/solve`` is stateless so the UI can refit on every
-click; it returns the manual fit and the camera behind it. ``POST
+click; it returns the manual fit and the camera behind it.
+``POST /api/incidents/{id}/calibration/solve`` does the same for a stored
+frame, and validates the fit against the frame's detected lines. ``POST
 /api/incidents/{id}/calibration/automatic`` calibrates the stored frame
 automatically, refitted through any corrections the user has clicked; the
 first call for a frame runs the detectors, later ones reuse them. ``PUT
 /api/incidents/{id}/calibration`` fits again on the server, by either
-method, and saves the result, camera included, next to the frame.
+method, and saves the result, camera and validation included, next to the
+frame, with its debug image (``GET .../calibration/debug.png``).
+
+Every calibration returned carries its validation (``calibration_validation``):
+its errors against the frame's detections and the user's clicks, and
+whether the acceptance rule accepts it without a person checking it.
 
 Other incidents from the same video that have a saved camera give a prior
 on where the camera is (a broadcast camera pans and zooms but stays put):
@@ -16,8 +23,11 @@ fix the camera's distance when the view has little perspective.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import FileResponse
 
 from backend.vision.calibration import (
     CalibrationFit,
@@ -36,6 +46,7 @@ from backend.vision.calibration.hybrid_calibration.models import HybridCalibrati
 
 from .automatic_calibration import AutomaticCalibrationService, AutomaticCalibrationUnavailable
 from .calibration_models import (
+    AutomaticCalibrationResult,
     AutomaticCalibrationStatus,
     AutomaticSolveRequest,
     CalibrationFrame,
@@ -43,11 +54,13 @@ from .calibration_models import (
     CalibrationPointInput,
     CalibrationRecord,
     GoalLandmark,
+    IncidentSolveRequest,
     ManualCalibration,
     PitchTemplate,
     SaveCalibrationRequest,
     SolveRequest,
 )
+from .calibration_validation import automatic_validation, debug_png, manual_validation, record_mapping, stored
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 
@@ -137,7 +150,40 @@ def solve_calibration(body: SolveRequest) -> ManualCalibration:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
     fit = _fit(points, body.width, body.height, body.dimensions)
     camera = _manual_camera(fit, points, body.width, body.height, body.dimensions)
-    return ManualCalibration(**fit.model_dump(), camera=camera)
+    validation = None
+    if points:
+        validation = manual_validation(None, None, None, fit.homography_pitch_to_image if fit.status == "ok" else None,
+                                       body.dimensions, body.width, body.height, camera, points)
+    return ManualCalibration(**fit.model_dump(), camera=camera, validation=validation)
+
+
+def _frame_path(request: Request, incident_id: str) -> Path:
+    try:
+        return _store(request).frame_path(incident_id)
+    except IncidentNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The incident's frame image is missing.") from None
+
+
+@router.post("/api/incidents/{incident_id}/calibration/solve")
+def solve_incident_calibration(incident_id: str, body: IncidentSolveRequest, request: Request) -> ManualCalibration:
+    """Fit a manual calibration of the stored frame, with the camera behind
+    it, and validate it against the frame's detected lines (found by the
+    classical detector even when the automatic model is not installed).
+    Nothing is saved."""
+    incident = _incident(request, incident_id)
+    w, h = incident.frame_image.width, incident.frame_image.height
+    try:
+        points = resolve_points(body.points, body.dimensions, w, h)
+    except ValueError as exc:
+        raise HTTPException(_UNPROCESSABLE, str(exc)) from None
+    fit = _fit(points, w, h, body.dimensions)
+    camera = _manual_camera(fit, points, w, h, body.dimensions, camera_prior(_store(request), incident))
+    validation = None
+    if points:
+        homography = fit.homography_pitch_to_image if fit.status == "ok" else None
+        validation = manual_validation(_automatic(request), incident.id, _frame_path(request, incident.id), homography,
+                                       body.dimensions, w, h, camera, points)
+    return ManualCalibration(**fit.model_dump(), camera=camera, validation=validation)
 
 
 @router.get("/api/incidents/{incident_id}/calibration")
@@ -207,12 +253,24 @@ def _calibrate_automatically(
 @router.post("/api/incidents/{incident_id}/calibration/automatic")
 def automatic_calibration(
     incident_id: str, body: AutomaticSolveRequest, request: Request
-) -> HybridCalibration:
+) -> AutomaticCalibrationResult:
     """Calibrate the incident's frame automatically, through the user's
-    corrections if any, and recover its camera. Nothing is saved."""
-    result, _ = _calibrate_automatically(request, _incident(request, incident_id), body.dimensions, body.points,
-                                         body.swap_ends)
-    return result
+    corrections if any, recover its camera and validate it. Nothing is
+    saved."""
+    incident = _incident(request, incident_id)
+    result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
+    validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
+                                      _corrections_at(result, corrections, incident))
+    return AutomaticCalibrationResult(**dict(result), validation=validation)
+
+
+def _corrections_at(result: HybridCalibration, corrections: list[CalibrationPoint], incident: IncidentRecord
+                    ) -> list[CalibrationPoint]:
+    """The corrections' world positions at the pitch size the fit settled on."""
+    if result.dimensions is None:
+        return corrections
+    return resolve_points([CalibrationPointInput(landmark_id=p.landmark_id, u=p.u, v=p.v) for p in corrections],
+                          result.dimensions, incident.frame_image.width, incident.frame_image.height)
 
 
 def _frame(incident: IncidentRecord) -> CalibrationFrame:
@@ -234,12 +292,9 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
     result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
     if result.status != "ok" or result.dimensions is None:
         raise HTTPException(_UNPROCESSABLE, " ".join(result.warnings) or "No automatic calibration was found.")
-    w, h = incident.frame_image.width, incident.frame_image.height
-    # The corrections' world positions at the pitch size the fit settled on.
-    corrections = resolve_points(
-        [CalibrationPointInput(landmark_id=p.landmark_id, u=p.u, v=p.v) for p in corrections],
-        result.dimensions, w, h,
-    )
+    corrections = _corrections_at(result, corrections, incident)
+    validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
+                                      corrections)
     return CalibrationRecord(
         incident_id=incident.id,
         method="automatic",
@@ -252,6 +307,7 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
         lens_k=result.lens_k,
         automatic=result.model_copy(update={"projected_markings": [], "projected_landmarks": [], "camera": None}),
         camera=_stored_camera(result.camera),
+        validation=validation,
     )
 
 
@@ -265,6 +321,8 @@ def _manual_record(request: Request, incident: IncidentRecord, body: SaveCalibra
     if fit.status != "ok":
         raise HTTPException(_UNPROCESSABLE, " ".join(fit.warnings) or "The calibration could not be fitted.")
     camera = _manual_camera(fit, points, w, h, body.dimensions, camera_prior(_store(request), incident))
+    validation = manual_validation(_automatic(request), incident.id, _frame_path(request, incident.id),
+                                   fit.homography_pitch_to_image, body.dimensions, w, h, camera, points)
     return CalibrationRecord(
         incident_id=incident.id,
         updated_at=now_utc(),
@@ -275,6 +333,7 @@ def _manual_record(request: Request, incident: IncidentRecord, body: SaveCalibra
         homography_image_to_pitch=fit.homography_image_to_pitch,
         fit=fit.model_copy(update={"projected_markings": [], "projected_landmarks": []}),
         camera=_stored_camera(camera),
+        validation=validation,
     )
 
 
@@ -287,4 +346,26 @@ def save_calibration(
         record = _automatic_record(request, incident, body)
     else:
         record = _manual_record(request, incident, body)
-    return _store(request).save_calibration(record)
+    # The debug image is drawn with the overlay; the record keeps the numbers.
+    validation = record.validation
+    record = record.model_copy(update={"validation": None if validation is None else stored(validation)})
+    saved = _store(request).save_calibration(record)
+    if validation is not None:
+        try:
+            png = debug_png(_frame_path(request, incident.id), record_mapping(record), validation)
+            _store(request).save_debug_image(incident.id, png)
+        except OSError:
+            pass  # the calibration is saved; only its picture is missing
+    return saved
+
+
+@router.get("/api/incidents/{incident_id}/calibration/debug.png")
+def calibration_debug_image(incident_id: str, request: Request) -> FileResponse:
+    """The saved calibration's debug image: detected and predicted lines,
+    landmarks, world grid and residuals over the frame, with the decision
+    and the reprojection errors."""
+    try:
+        path = _store(request).debug_image_path(incident_id)
+    except IncidentNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No debug image for this incident.") from None
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})

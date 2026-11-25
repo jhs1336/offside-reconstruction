@@ -1,5 +1,5 @@
 import type { Landmark } from './calibration-api';
-import { groupLandmarks, type EditorMode } from './calibration';
+import { groupLandmarks, OVERLAY_LAYERS, type EditorMode, type OverlayLayer } from './calibration';
 
 interface CalibrationControlsProps {
   readonly mode: EditorMode;
@@ -11,8 +11,9 @@ interface CalibrationControlsProps {
   readonly active: Landmark | null;
   readonly placed: ReadonlyMap<string, number>;
   readonly onSelect: (landmarkId: string | null) => void;
-  readonly showOverlay: boolean;
-  readonly onShowOverlayChange: (show: boolean) => void;
+  /** Which overlay layers are drawn on the frame. */
+  readonly layers: ReadonlySet<OverlayLayer>;
+  readonly onLayersChange: (layers: ReadonlySet<OverlayLayer>) => void;
   readonly onRemoveActive: () => void;
   readonly onClear: () => void;
   readonly onRevert: () => void;
@@ -58,8 +59,8 @@ export function CalibrationControls({
   active,
   placed,
   onSelect,
-  showOverlay,
-  onShowOverlayChange,
+  layers,
+  onLayersChange,
   onRemoveActive,
   onClear,
   onRevert,
@@ -120,15 +121,25 @@ export function CalibrationControls({
           afterwards.
         </p>
       ) : null}
+      <fieldset className="calibration-layers">
+        <legend>Show on the frame</legend>
+        {OVERLAY_LAYERS.map((layer) => (
+          <label key={layer.id} title={layer.hint}>
+            <input
+              type="checkbox"
+              checked={layers.has(layer.id)}
+              onChange={(event) => {
+                const next = new Set(layers);
+                if (event.target.checked) next.add(layer.id);
+                else next.delete(layer.id);
+                onLayersChange(next);
+              }}
+            />
+            {layer.label}
+          </label>
+        ))}
+      </fieldset>
       <div className="frame-panel__row">
-        <label>
-          <input
-            type="checkbox"
-            checked={showOverlay}
-            onChange={(event) => onShowOverlayChange(event.target.checked)}
-          />
-          Show fitted pitch lines
-        </label>
         <button
           type="button"
           disabled={active === null || !placed.has(active.id)}

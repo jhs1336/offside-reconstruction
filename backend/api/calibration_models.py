@@ -15,6 +15,11 @@ itself, so a client cannot store a mismatched world coordinate or matrix.
 Landmarks are on the ground (``pitch_model``) or on the goal frames, above
 it (``camera_model.goal_frame``). Only the camera uses the latter: the
 ground homography is fitted to ground landmarks alone.
+
+Every calibration returned or saved carries its validation
+(``validation``): its errors against the frame's detected lines and
+landmarks and the user's clicks, and whether it may be accepted without a
+person checking it.
 """
 
 from __future__ import annotations
@@ -33,8 +38,9 @@ from backend.vision.calibration import (
 from backend.vision.calibration.camera_model.models import CameraModel
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
 from backend.vision.calibration.models import Matrix3
+from backend.vision.calibration.validation.models import CalibrationValidation
 
-CALIBRATION_SCHEMA_VERSION = 3
+CALIBRATION_SCHEMA_VERSION = 4
 MAX_CALIBRATION_POINTS = 64
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 CalibrationMethod = Literal["manual_correspondences", "automatic"]
@@ -86,6 +92,14 @@ class SolveRequest(_Model):
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)]
 
 
+class IncidentSolveRequest(_Model):
+    """A manual fit of a stored incident's frame (its size comes from the
+    incident), validated against the frame's detected lines."""
+
+    dimensions: PitchDimensions = PitchDimensions()
+    points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)]
+
+
 class AutomaticSolveRequest(_Model):
     #: The pitch size to start from; measured from the frame where it can be.
     dimensions: PitchDimensions = PitchDimensions()
@@ -111,6 +125,15 @@ class ManualCalibration(CalibrationFit):
     included); ``None`` until the homography can be fitted."""
 
     camera: CameraModel | None = None
+    #: The fit checked against the frame (only the clicks for the stateless
+    #: solve, which has no frame); ``None`` before anything is placed.
+    validation: CalibrationValidation | None = None
+
+
+class AutomaticCalibrationResult(HybridCalibration):
+    """An automatic calibration with its validation."""
+
+    validation: CalibrationValidation | None = None
 
 
 class AutomaticCalibrationStatus(_Model):
@@ -143,10 +166,11 @@ class CalibrationRecord(_Model):
     ``distort(K [R | t] P)`` (``camera_model.models.camera_of`` rebuilds it).
 
     Version 1 records (manual only, matrices inside ``fit``) and version 2
-    records (no camera) are upgraded when read, without a camera: saving the
-    calibration again adds one."""
+    records (no camera) are upgraded when read, without a camera, and
+    version 3 records without a validation: saving the calibration again
+    adds them."""
 
-    schema_version: Literal[3] = CALIBRATION_SCHEMA_VERSION
+    schema_version: Literal[4] = CALIBRATION_SCHEMA_VERSION
     incident_id: str
     method: CalibrationMethod = "manual_correspondences"
     updated_at: datetime
@@ -174,6 +198,10 @@ class CalibrationRecord(_Model):
     #: The camera, for either method, without its projected overlay; ``None``
     #: when none could be recovered or the record predates the camera model.
     camera: CameraModel | None = None
+    #: The calibration's validation at save time, without its overlay (the
+    #: debug image, ``calibration_debug.png``, has it drawn); ``None`` for
+    #: records saved before validation existed.
+    validation: CalibrationValidation | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -194,4 +222,6 @@ class CalibrationRecord(_Model):
                 # and position) from the homography, not a camera model.
                 automatic = {**automatic, "camera": None}
             data = {**data, "schema_version": 3, "automatic": automatic, "camera": None}
+        if isinstance(data, dict) and data.get("schema_version") == 3:
+            data = {**data, "schema_version": 4, "validation": None}
         return data

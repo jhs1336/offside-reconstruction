@@ -23,6 +23,10 @@ from backend.vision.calibration.hybrid_calibration.models import (
     HybridCalibration,
     map_pitch_to_image,
 )
+from backend.vision.calibration.hybrid_calibration.template import primitives
+from backend.vision.calibration.semantic_markings.classes import LINE_IDS
+from backend.vision.calibration.semantic_markings.models import SemanticKeypoint
+from backend.vision.calibration.validation import Detections
 
 FFMPEG = shutil.which("ffmpeg")
 
@@ -67,6 +71,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("OFFSIDE_INCIDENTS_DIR", str(tmp_path / "incidents"))
     with TestClient(app) as test_client:
         test_client.media_root = root  # type: ignore[attr-defined]
+        # No model: validation uses the classical detector alone, as on a
+        # machine without the trained model (tests never load the network).
+        test_client.app.state.automatic_calibration = AutomaticCalibrationService(  # type: ignore[attr-defined]
+            tmp_path / "missing.pt")
         yield test_client
 
 
@@ -163,8 +171,59 @@ def test_save_and_reload_calibration(client: TestClient, tmp_path: Path) -> None
     assert client.get(url).json() == record
 
     on_disk = json.loads((tmp_path / "incidents" / incident["id"] / "calibration.json").read_text("utf-8"))
-    assert on_disk["schema_version"] == 3
+    assert on_disk["schema_version"] == 4
     assert on_disk["pitch_frame"] == "pitch_metres_xz"
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_saved_calibration_has_its_validation_and_debug_image(client: TestClient, tmp_path: Path) -> None:
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration"
+    assert client.get(f"{url}/debug.png").status_code == 404
+    record = client.put(url, json={"points": _points()}).json()
+    validation = record["validation"]
+    # A person placed the points: the rule only advises, and the user decides.
+    assert validation["method"] == "manual" and validation["acceptance"]["basis"] == "user"
+    assert validation["acceptance"]["decision"] == "needs_review"
+    # Checked against the classical detector's lines (no model installed).
+    assert validation["evidence"] == "classical"
+    assert validation["click_stats"]["count"] == len(IDS) and validation["click_stats"]["max_px"] < 0.5
+    clicks = [r for r in validation["landmarks"] if r["source"] == "click"]
+    assert {r["landmark_id"] for r in clicks} == set(IDS)
+    # The overlay is drawn into the debug image, not stored.
+    assert validation["overlay"]["world_grid"] == []
+    image = client.get(f"{url}/debug.png")
+    assert image.status_code == 200 and image.headers["content-type"] == "image/png"
+    assert image.content.startswith(b"\x89PNG")
+    assert (tmp_path / "incidents" / incident["id"] / "calibration_debug.png").is_file()
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_an_incident_solve_validates_the_manual_fit_against_the_frame(client: TestClient) -> None:
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration/solve"
+    body = client.post(url, json={"points": _points()})
+    assert body.status_code == 200, body.text
+    fit = body.json()
+    assert fit["status"] == "ok" and fit["camera"] is not None
+    v = fit["validation"]
+    assert v["evidence"] == "classical" and v["acceptance"]["basis"] == "user"
+    # The world grid is drawn through the fit: the goal line (x = 0) is in view.
+    assert any(g["axis"] == "x" and g["value_m"] == 0 for g in v["overlay"]["world_grid"])
+    assert v["overlay"]["grid_labels"]
+    # Too few points: no fit, and the validation says what to do.
+    few = client.post(url, json={"points": _points()[:3]}).json()
+    assert few["validation"]["acceptance"]["decision"] == "failed"
+    assert client.post(url, json={"points": []}).json()["validation"] is None
+    assert client.post(url, json={"points": [{"landmark_id": "nope", "u": 1, "v": 1}]}).status_code == 422
+    assert client.post("/api/incidents/inc_" + "0" * 32 + "/calibration/solve",
+                       json={"points": _points()}).status_code == 404
+
+
+def test_the_stateless_solve_validates_against_the_clicks(client: TestClient) -> None:
+    body = client.post("/api/calibration/solve", json={"width": 160, "height": 120, "points": _points()}).json()
+    v = body["validation"]
+    assert v["evidence"] == "clicks_only" and v["click_stats"]["count"] == len(IDS)
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
@@ -182,21 +241,22 @@ def test_a_saved_manual_calibration_keeps_its_camera(client: TestClient) -> None
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
-def test_older_records_are_read_as_version_3(client: TestClient, tmp_path: Path) -> None:
+def test_older_records_are_read_as_version_4(client: TestClient, tmp_path: Path) -> None:
     incident = _incident(client)
     url = f"/api/incidents/{incident['id']}/calibration"
     record = client.put(url, json={"points": _points()}).json()
     path = tmp_path / "incidents" / incident["id"] / "calibration.json"
-    expected = {**record, "camera": None}
+    expected = {**record, "camera": None, "validation": None}
     # What the first release wrote: the matrices only inside "fit", no camera.
     old = {k: v for k, v in record.items()
-           if k not in ("homography_pitch_to_image", "homography_image_to_pitch", "lens_k", "automatic", "camera")}
+           if k not in ("homography_pitch_to_image", "homography_image_to_pitch", "lens_k", "automatic", "camera",
+                        "validation")}
     old["schema_version"] = 1
     path.write_text(json.dumps(old), encoding="utf-8")
     assert client.get(url).json() == expected
     # Version 2: top-level matrices, and for automatic calibrations a camera
     # estimate inside "automatic" that is not a camera model.
-    v2 = {k: v for k, v in record.items() if k != "camera"}
+    v2 = {k: v for k, v in record.items() if k not in ("camera", "validation")}
     v2["schema_version"] = 2
     path.write_text(json.dumps(v2), encoding="utf-8")
     assert client.get(url).json() == expected
@@ -205,7 +265,12 @@ def test_older_records_are_read_as_version_3(client: TestClient, tmp_path: Path)
         "camera": {"focal_px": 4000.0, "position_m": [53.0, 94.0, 12.0]}}}
     path.write_text(json.dumps(auto), encoding="utf-8")
     body = client.get(url).json()
-    assert body["schema_version"] == 3 and body["automatic"]["camera"] is None and body["camera"] is None
+    assert body["schema_version"] == 4 and body["automatic"]["camera"] is None and body["camera"] is None
+    # Version 3: a camera, but no validation.
+    v3 = {k: v for k, v in record.items() if k != "validation"}
+    v3["schema_version"] = 3
+    path.write_text(json.dumps(v3), encoding="utf-8")
+    assert client.get(url).json() == {**record, "validation": None}
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
@@ -232,6 +297,7 @@ class FakeAutomatic:
         self.warmed = False
         self.calls: list[tuple[str, str, float, list[tuple[str, float, float, float, float]]]] = []
         self.options: list[dict] = []
+        self.detected: list[tuple[str, bool]] = []
 
     def status(self) -> AutomaticCalibrationStatus:
         return AutomaticCalibrationStatus(available=self.available, model="fake.pt",
@@ -240,6 +306,28 @@ class FakeAutomatic:
     def warm_up(self) -> AutomaticCalibrationStatus:
         self.warmed = True
         return self.status()
+
+    def detections(self, key, frame_path, turned=False) -> Detections:
+        """Paint exactly where ``H_TRUE`` (with the lens, at 66 m wide) puts
+        the markings, named, and two landmarks."""
+        self.detected.append((key, turned))
+        dims = PitchDimensions(width=66.0)
+        points, probs = [], []
+        for class_id, prim in primitives(dims).items():
+            image = map_pitch_to_image(H_TRUE, self.LENS_K, 160, 120, prim.samples(0.5))
+            keep = np.all(np.isfinite(image), axis=1) & (image[:, 0] >= 0) & (image[:, 0] <= 160) \
+                & (image[:, 1] >= 0) & (image[:, 1] <= 120)
+            for p in image[keep]:
+                points.append(p)
+                row = np.zeros(len(LINE_IDS), np.float32)
+                row[LINE_IDS.index(class_id)] = 0.9
+                probs.append(row)
+        template = landmark_map(dims)
+        kps = []
+        for i in ("left_penalty_area_corner_top", "left_penalty_area_corner_bottom"):
+            (u, v), = map_pitch_to_image(H_TRUE, self.LENS_K, 160, 120, np.array([[template[i].x, template[i].z]]))
+            kps.append(SemanticKeypoint(landmark_id=i, u=float(u), v=float(v), confidence=0.9))
+        return Detections(line_points=np.array(points), line_probs=np.array(probs), keypoints=tuple(kps))
 
     def calibrate(self, key, frame_path, dimensions, corrections=(), swap_ends=False,
                   camera_prior=None) -> HybridCalibration:
@@ -302,9 +390,20 @@ def test_automatic_calibration_runs_on_the_stored_frame_with_corrections(client:
     assert plain.status_code == 200, plain.text
     assert plain.json()["confidence"] == "high" and plain.json()["corrections"] == []
     assert fake.calls[-1][:3] == (incident["id"], "frame.png", 68.0)
+    # Validated against the frame's detections; the rule decides.
+    v = plain.json()["validation"]
+    assert v["method"] == "automatic" and v["evidence"] == "network_and_classical"
+    assert v["acceptance"]["basis"] == "rule" and v["acceptance"]["decision"] in ("accepted", "needs_review")
+    assert fake.detected[-1] == (incident["id"], False)
+    assert v["landmark_stats"]["count"] == 2 and v["landmark_stats"]["max_px"] < 1e-6
+    assert v["line_stats"]["count"] > 0 and v["line_stats"]["max_px"] < 0.5
+    assert v["explained_share"] == 1.0
 
     click = _points(["left_penalty_area_corner_top"])
     corrected = client.post(url, json={"points": click}).json()
+    # With a correction a person is involved: the rule only advises.
+    assert corrected["validation"]["acceptance"]["basis"] == "user"
+    assert corrected["validation"]["click_stats"]["count"] == 1
     (residual,) = corrected["corrections"]
     assert residual["landmark_id"] == "left_penalty_area_corner_top" and residual["image_error_px"] < 5
     # The backend supplies the pitch position of each corrected landmark.
@@ -329,7 +428,8 @@ def test_save_an_automatic_calibration(client: TestClient) -> None:
     saved = client.put(url, json={"method": "automatic", "points": click})
     assert saved.status_code == 200, saved.text
     record = saved.json()
-    assert record["method"] == "automatic" and record["schema_version"] == 3
+    assert record["method"] == "automatic" and record["schema_version"] == 4
+    assert record["validation"]["method"] == "automatic" and record["validation"]["click_stats"]["count"] == 1
     assert record["lens_k"] == FakeAutomatic.LENS_K
     assert record["homography_pitch_to_image"] == H_TRUE.tolist()
     # The measured width, and the correction's pitch position at that width.
@@ -354,6 +454,8 @@ def test_swap_ends_and_the_camera_of_other_frames_reach_the_calibrator(client: T
     saved = client.put(f"/api/incidents/{first['id']}/calibration", json={"points": _camera_points()}).json()
     assert saved["camera"]["quality"]["rating"] in ("good", "usable")
     client.post(url, json={"swap_ends": True})
+    # The swapped calibration is checked against the names turned to match.
+    assert fake.detected[-1] == (second["id"], False)  # the fake reports the ends as detected
     options = fake.options[-1]
     assert options["swap_ends"] is True
     prior = options["camera_prior"]
@@ -369,3 +471,7 @@ def test_save_refuses_a_failed_automatic_calibration(client: TestClient) -> None
     refused = client.put(url, json={"method": "automatic", "points": []})
     assert refused.status_code == 422 and "Too few" in refused.json()["detail"]
     assert client.get(url).status_code == 404
+    # Solving says it failed, and that a manual calibration is needed.
+    failed = client.post(f"{url}/automatic", json={}).json()
+    assert failed["validation"]["acceptance"]["decision"] == "failed"
+    assert "Calibrate this frame by clicking" in failed["validation"]["acceptance"]["reasons"][0]

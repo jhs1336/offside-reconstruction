@@ -4,6 +4,11 @@ The semantic network loads on the first request (a few seconds) and stays
 loaded. Both detectors' output for the last few frames is kept, so a user's
 correction refits in a fraction of a second instead of running the
 detectors again. PyTorch is imported only when the network is first needed.
+
+The same detections validate every calibration of the frame, manual ones
+included (:meth:`AutomaticCalibrationService.detections`). Without the
+model, the classical detector alone finds the lines, so a manual
+calibration is still checked against the painted lines.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from .media import REPO_ROOT
 
 if TYPE_CHECKING:
     from backend.vision.calibration.camera_model.refine import CameraPrior
+    from backend.vision.calibration.validation import Detections
     from backend.vision.calibration.camera_tracking.keyframes import HybridKeyframes
     from backend.vision.calibration.hybrid_calibration import HybridCalibrator, PreparedFrame
 
@@ -57,6 +63,8 @@ class AutomaticCalibrationService:
         self.cache_size = cache_size
         self._calibrator: HybridCalibrator | None = None
         self._frames: OrderedDict[str, PreparedFrame] = OrderedDict()
+        #: Classical-only detections, for when the model is not installed.
+        self._classical: OrderedDict[str, Detections] = OrderedDict()
         # Loading and detecting are serialised: they are heavy, and two
         # requests for a new frame should not both run the detectors.
         self._lock = threading.Lock()
@@ -127,6 +135,30 @@ class AutomaticCalibrationService:
             while len(self._frames) > self.cache_size:
                 self._frames.popitem(last=False)
             return frame
+
+    def detections(self, key: str, frame_path: Path, turned: bool = False) -> Detections:
+        """What the detectors found in the frame, for validating any
+        calibration of it: both detectors when the model is installed (names
+        turned end for end with ``turned``, to match a calibration whose ends
+        were swapped), else the classical detector alone. Cached."""
+        from backend.vision.calibration.validation import classical_detections, detections_of
+
+        if self.status().available:
+            try:
+                frame = self.prepare(key, frame_path)
+                return detections_of(frame.turned() if turned else frame)
+            except AutomaticCalibrationUnavailable:
+                pass  # a broken checkpoint: fall back on the classical detector
+        with self._lock:
+            found = self._classical.get(key)
+            if found is None:
+                found = classical_detections(read_frame(frame_path))
+                self._classical[key] = found
+                while len(self._classical) > self.cache_size:
+                    self._classical.popitem(last=False)
+            else:
+                self._classical.move_to_end(key)
+            return found
 
     def calibrate(self, key: str, frame_path: Path, dimensions: PitchDimensions,
                   corrections: Sequence[CalibrationPoint] = (), swap_ends: bool = False,

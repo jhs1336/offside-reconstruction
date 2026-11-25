@@ -4,8 +4,10 @@ import type {
   AutomaticCalibration,
   AutomaticCalibrationStatus,
   CalibrationRecord,
+  CalibrationValidation,
   CameraModel,
   Landmark,
+  ManualCalibration,
   PitchTemplate,
 } from './calibration-api';
 import {
@@ -179,8 +181,75 @@ const automatic = (over: Partial<AutomaticCalibration> = {}): AutomaticCalibrati
   ...over,
 });
 
+const STATS = { count: 4, rms_px: 1.2, median_px: 1.0, p90_px: 1.8, max_px: 2.1 };
+const NONE = { count: 0, rms_px: null, median_px: null, p90_px: null, max_px: null };
+
+const validation = (over: Partial<CalibrationValidation> = {}): CalibrationValidation => ({
+  method: 'automatic',
+  evidence: 'network_and_classical',
+  image_width: 1280,
+  image_height: 720,
+  acceptance: {
+    decision: 'accepted',
+    basis: 'rule',
+    checks: [
+      {
+        id: 'max_uncertainty_px',
+        label: 'Fit uncertainty (px, 90% of the pitch)',
+        value: 1.1,
+        threshold: 1.67,
+        kind: 'max',
+        passed: true,
+      },
+    ],
+    reasons: [],
+    reliability: {
+      frames: 1200,
+      wrong: 12,
+      wrong_rate: 0.01,
+      wrong_rate_low: 0.005,
+      wrong_rate_high: 0.017,
+      tolerance_px: 10,
+      split: 'test',
+    },
+  },
+  landmarks: [
+    {
+      landmark_id: 'left_penalty_spot',
+      source: 'network',
+      u: 230,
+      v: 400,
+      predicted_u: 210,
+      predicted_v: 390,
+      error_px: 22.4,
+      x: 11,
+      y: 0,
+      z: 34,
+      confidence: 0.8,
+    },
+  ],
+  landmark_stats: STATS,
+  click_stats: NONE,
+  lines: [{ class_id: 'penalty_area_left_top', stats: STATS }],
+  line_stats: { ...STATS, count: 812 },
+  any_line_stats: { ...STATS, count: 1500 },
+  explained_share: 0.74,
+  explained_px: 4,
+  predicted_coverage: 0.86,
+  uncertainty_p90_px: 1.1,
+  overlay: {
+    detected_segments: [[100, 188, 265, 189]],
+    line_residuals: [{ u: 120, v: 190, to_u: 120, to_v: 188, error_px: 2 }],
+    unexplained_points: [[600, 50]],
+    world_grid: [{ axis: 'x', value_m: 0, polylines: [[[100, 50], [100, 700]]] }],
+    grid_labels: [{ x: 0, z: 30, u: 100, v: 350 }],
+  },
+  warnings: [],
+  ...over,
+});
+
 const record = (over: Partial<CalibrationRecord> = {}): CalibrationRecord => ({
-  schema_version: 3,
+  schema_version: 4,
   incident_id: ID,
   method: 'automatic',
   updated_at: '2026-11-22T11:00:00Z',
@@ -206,12 +275,13 @@ interface Api {
   status?: AutomaticCalibrationStatus;
   stored?: CalibrationRecord | null;
   solve?: (points: unknown) => AutomaticCalibration;
+  manual?: (points: unknown) => ManualCalibration;
 }
 
 let calls: Call[] = [];
 
 /** Answers the app's requests from canned data and records them. */
-function mockApi({ status, stored = null, solve = () => automatic() }: Api = {}) {
+function mockApi({ status, stored = null, solve = () => automatic(), manual }: Api = {}) {
   calls = [];
   const reply = (body: unknown, code = 200) => ({
     ok: code < 400,
@@ -244,8 +314,10 @@ function mockApi({ status, stored = null, solve = () => automatic() }: Api = {})
           const result = solve(request.points);
           return reply(request.swap_ends ? { ...result, ends: 'swapped_by_user' } : result);
         }
+        case `POST ${calibration}/solve`:
+          return manual ? reply(manual((body as { points: unknown }).points)) : reply({ detail: 'no' }, 500);
         case `PUT ${calibration}`:
-          return reply(record({ method: (body as { method: 'automatic' }).method }));
+          return reply(record({ method: (body as { method: 'automatic' }).method, validation: validation() }));
         default:
           return reply({ detail: `unexpected ${method} ${path}` }, 500);
       }
@@ -551,5 +623,142 @@ describe('editor state helpers', () => {
       { landmark_id: 'b', u: 1, v: 2, fitted_u: null, fitted_v: null, image_error_px: null, followed: false },
     ]);
     expect([...auto]).toEqual([['a', [3, 4]]]);
+  });
+});
+
+describe('validating a calibration', () => {
+  it('accepts it automatically, says how reliable that is, and shows the reprojection errors', async () => {
+    mockApi({ solve: () => automatic({ validation: validation() }) });
+    render(<CalibrationView />);
+    await openIncident();
+    const panel = await screen.findByRole('region', { name: 'Validation' });
+    await within(panel).findByText('Accepted automatically');
+    expect(within(panel).getByText(/On 1,200 held-out frames, 1\.0% of calibrations/)).toBeInTheDocument();
+    expect(within(panel).getByText(/0\.5–1\.7%/)).toBeInTheDocument();
+    const errors = within(panel).getByRole('table', { name: 'Reprojection error' });
+    const named = within(errors).getByRole('row', { name: /Named line points/ });
+    expect(within(named).getByText('812')).toBeInTheDocument();
+    expect(within(panel).getByText(/74% within 4\.0 px of a predicted line/)).toBeInTheDocument();
+    expect(
+      within(panel).getByText(/Fit uncertainty \(px, 90% of the pitch\): 1\.1 px \(at most 1\.7 px\)/),
+    ).toBeInTheDocument();
+  });
+
+  it('asks for a review when the rule does not accept it, and starts correcting at the worst landmark', async () => {
+    const review = validation({
+      acceptance: {
+        decision: 'needs_review',
+        basis: 'rule',
+        checks: [],
+        reasons: ['A landmark the network found is too far from where the calibration puts it.'],
+        reliability: null,
+      },
+    });
+    mockApi({ solve: () => automatic({ confidence: 'medium', validation: review }) });
+    render(<CalibrationView />);
+    await openIncident();
+    const panel = await screen.findByRole('region', { name: 'Validation' });
+    await within(panel).findByText('Needs your review');
+    expect(within(panel).getByText(/too far from where the calibration puts it/)).toBeInTheDocument();
+    const picker = screen.getByRole('combobox', { name: /landmark to correct/i });
+    expect(picker).toHaveValue('');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Correct it' }));
+    expect(picker).toHaveValue('left_penalty_spot');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Calibrate manually' }));
+    await screen.findByText('Manual calibration');
+  });
+
+  it('says to calibrate manually when nothing was found', async () => {
+    const failed = validation({
+      acceptance: {
+        decision: 'failed',
+        basis: 'rule',
+        checks: [],
+        reasons: ['Calibrate this frame by clicking landmarks.'],
+        reliability: null,
+      },
+    });
+    mockApi({
+      solve: () =>
+        automatic({
+          status: 'failed',
+          confidence: null,
+          homography_pitch_to_image: null,
+          dimensions: null,
+          validation: failed,
+        }),
+    });
+    render(<CalibrationView />);
+    await openIncident();
+    const panel = await screen.findByRole('region', { name: 'Validation' });
+    await within(panel).findByText('No calibration');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Calibrate manually' }));
+    await screen.findByText('Manual calibration');
+  });
+
+  it('draws the layers the user chooses', async () => {
+    mockApi({ solve: () => automatic({ validation: validation() }) });
+    render(<CalibrationView />);
+    await openIncident();
+    await screen.findByText('Accepted automatically');
+    // Predicted lines, landmarks and residuals by default.
+    expect(document.querySelectorAll('.calibration-overlay__line')).toHaveLength(1);
+    expect(screen.getByTestId('overlay-residuals')).toBeInTheDocument();
+    expect(document.querySelectorAll('.calibration-overlay__found')).toHaveLength(1);
+    expect(screen.queryByTestId('overlay-grid')).toBeNull();
+    expect(screen.queryByTestId('overlay-detected')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'World grid' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Detected lines' }));
+    expect(within(screen.getByTestId('overlay-grid')).getByText('0,30')).toBeInTheDocument();
+    expect(document.querySelectorAll('.calibration-overlay__detected')).toHaveLength(1);
+    expect(document.querySelectorAll('.calibration-overlay__unexplained')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Predicted lines' }));
+    expect(document.querySelectorAll('.calibration-overlay__line')).toHaveLength(0);
+  });
+
+  it('validates a manual calibration against the frame, as advice', async () => {
+    const point = { landmark_id: 'left_penalty_spot', u: 210, v: 390, x: 11, z: 34 };
+    const fit: ManualCalibration = {
+      status: 'ok',
+      method: 'exact',
+      homography_image_to_pitch: H,
+      homography_pitch_to_image: H,
+      residuals: [],
+      quality: null,
+      warnings: [],
+      projected_markings: [],
+      projected_landmarks: [],
+      camera: null,
+      validation: validation({
+        method: 'manual',
+        evidence: 'classical',
+        acceptance: { decision: 'needs_review', basis: 'user', checks: [], reasons: [], reliability: null },
+        click_stats: STATS,
+      }),
+    };
+    mockApi({ stored: record({ method: 'manual_correspondences', points: [point], lens_k: 0 }), manual: () => fit });
+    render(<CalibrationView />);
+    await openIncident();
+    const panel = await screen.findByRole('region', { name: 'Validation' });
+    await within(panel).findByText('Checked against the frame');
+    expect(within(panel).getByText(/the pitch-marking model is not installed/)).toBeInTheDocument();
+    expect(within(panel).getByRole('row', { name: /Your points/ })).toBeInTheDocument();
+    // The manual fit is made for the incident, so it can be checked against its frame.
+    expect(calls.some((c) => c.method === 'POST' && c.path === `/api/incidents/${ID}/calibration/solve`)).toBe(
+      true,
+    );
+  });
+
+  it('links the saved debug image once a validated calibration is saved', async () => {
+    mockApi({ solve: () => automatic({ validation: validation() }) });
+    render(<CalibrationView />);
+    await openIncident();
+    const save = await screen.findByRole('button', { name: 'Save calibration' });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.queryByRole('link', { name: /debug image/ })).toBeNull();
+    fireEvent.click(save);
+    await screen.findByText(/Saved the automatic calibration at/);
+    const link = await screen.findByRole('link', { name: /debug image/ });
+    expect(link).toHaveAttribute('href', expect.stringMatching(new RegExp(`/api/incidents/${ID}/calibration/debug\\.png\\?v=`)));
   });
 });

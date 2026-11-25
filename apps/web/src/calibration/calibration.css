@@ -408,3 +408,160 @@
 .calibration-camera__rating--poor strong {
   color: #fca5a5;
 }
+
+/* Validation layers on the frame. */
+.calibration-overlay__grid {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.35);
+  stroke-dasharray: 4 4;
+}
+
+.calibration-overlay__grid-label {
+  fill: rgba(255, 255, 255, 0.85);
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.7);
+  stroke-width: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calibration-overlay__detected {
+  stroke: rgba(163, 230, 53, 0.8);
+  stroke-linecap: round;
+}
+
+.calibration-overlay__unexplained {
+  fill: rgba(240, 171, 252, 0.85);
+}
+
+.calibration-overlay__found {
+  stroke: #c4b5fd;
+  stroke-linecap: round;
+}
+
+.calibration-overlay__vector {
+  stroke-linecap: round;
+}
+
+.calibration-overlay__vector--ok {
+  stroke: #86efac;
+}
+
+.calibration-overlay__vector--warn {
+  stroke: #fcd34d;
+}
+
+.calibration-overlay__vector--bad {
+  stroke: #f87171;
+}
+
+.calibration-layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 8px 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.calibration-layers legend {
+  color: #9ca3af;
+  padding: 0 4px;
+}
+
+.calibration__cursor {
+  margin: 4px 0 0;
+  color: #9ca3af;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The validation's decision. */
+.calibration-decision {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.calibration-decision--accepted {
+  border-color: #86efac;
+  background: rgba(134, 239, 172, 0.08);
+}
+
+.calibration-decision--accepted strong {
+  color: #86efac;
+}
+
+.calibration-decision--review {
+  border-color: #fcd34d;
+  background: rgba(252, 211, 77, 0.08);
+}
+
+.calibration-decision--review strong {
+  color: #fcd34d;
+}
+
+.calibration-decision--failed {
+  border-color: #fca5a5;
+  background: rgba(252, 165, 165, 0.08);
+}
+
+.calibration-decision--failed strong {
+  color: #fca5a5;
+}
+
+.calibration-decision--user {
+  border-color: #93c5fd;
+  background: rgba(147, 197, 253, 0.08);
+}
+
+.calibration-decision--user strong {
+  color: #93c5fd;
+}
+
+.calibration-errors {
+  width: 100%;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calibration-errors caption {
+  text-align: left;
+  color: #9ca3af;
+  padding-bottom: 4px;
+}
+
+.calibration-errors th,
+.calibration-errors td {
+  padding: 2px 6px;
+  text-align: right;
+}
+
+.calibration-errors th[scope='row'] {
+  text-align: left;
+  font-weight: normal;
+}
+
+.calibration-checks {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.calibration-checks__pass span {
+  color: #86efac;
+}
+
+.calibration-checks__fail span {
+  color: #f87171;
+}

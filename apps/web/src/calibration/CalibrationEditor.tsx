@@ -7,7 +7,9 @@ import { CalibrationControls } from './CalibrationControls';
 import { CalibrationOverlay } from './CalibrationOverlay';
 import { CalibrationResults } from './CalibrationResults';
 import { PitchDiagram } from './PitchDiagram';
+import { ValidationPanel } from './ValidationPanel';
 import {
+  calibrationDebugUrl,
   saveCalibration,
   type CalibrationPointInput,
   type CalibrationRecord,
@@ -16,6 +18,8 @@ import {
 import {
   automaticPredictions,
   cameraPredictions,
+  DEFAULT_LAYERS,
+  imageToPitch,
   editorModeOf,
   hasUnsavedChanges,
   landmarkAfterPlacing,
@@ -24,6 +28,7 @@ import {
   removePoint,
   upsertPoint,
   type EditorMode,
+  type OverlayLayer,
   type SavedCalibration,
 } from './calibration';
 import { useAutomaticCalibration } from './use-automatic-calibration';
@@ -53,8 +58,11 @@ const toInput = ({ landmark_id, u, v }: CalibrationPointInput): CalibrationPoint
  * landmark and clicking where it really is. Manually: choose a landmark on
  * the diagram or in the list, then click it on the frame. Either way the
  * camera behind the calibration is shown, and goal-frame landmarks (above
- * the ground) can be clicked to help fix it. Remount (change `key`) for
- * another incident.
+ * the ground) can be clicked to help fix it. Every calibration is validated
+ * against the frame: the overlay's layers show detected and predicted lines,
+ * landmarks, the world grid and residuals, the cursor shows the pitch
+ * position under it, and the validation panel gives the decision and the
+ * reprojection errors. Remount (change `key`) for another incident.
  */
 export function CalibrationEditor({
   incident,
@@ -86,12 +94,17 @@ export function CalibrationEditor({
   const [activeId, setActiveId] = useState<string | null>(() =>
     mode === 'automatic' ? null : (template.landmarks[0]?.id ?? null),
   );
-  const [showOverlay, setShowOverlay] = useState(true);
+  const [layers, setLayers] = useState<ReadonlySet<OverlayLayer>>(DEFAULT_LAYERS);
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  // The saved debug image exists for records saved with a validation.
+  const [debugVersion, setDebugVersion] = useState<string | null>(
+    stored?.validation ? stored.updated_at : null,
+  );
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const src = useLoadedImage(incidentFrameUrl(incident.id));
-  const manual = useCalibrationFit(width, height, points, mode === 'manual');
+  const manual = useCalibrationFit(incident.id, width, height, points, mode === 'manual');
   const auto = useAutomaticCalibration(incident.id, points, mode === 'automatic', swapEnds);
 
   const active = landmarks.find((l) => l.id === activeId) ?? null;
@@ -110,6 +123,12 @@ export function CalibrationEditor({
         predicted: new Map([...cameraPredictions(r?.camera), ...automaticPredictions(r?.corrections ?? [])]),
         rejected: new Set((r?.corrections ?? []).filter((c) => !c.followed).map((c) => c.landmark_id)),
         canSave: r !== null && !auto.pending,
+        validation: auto.result?.validation ?? null,
+        pending: auto.pending,
+        mapping:
+          r && r.homography_pitch_to_image && r.homography_image_to_pitch
+            ? { h: r.homography_pitch_to_image, inverse: r.homography_image_to_pitch, k: r.lens_k }
+            : null,
       };
     }
     const fit = manual.fit?.status === 'ok' ? manual.fit : null;
@@ -123,6 +142,12 @@ export function CalibrationEditor({
       ]),
       rejected: new Set((manual.fit?.residuals ?? []).filter((r) => !r.inlier).map((r) => r.landmark_id)),
       canSave: fit !== null && !manual.pending,
+      validation: manual.fit?.validation ?? null,
+      pending: manual.pending,
+      mapping:
+        fit && fit.homography_pitch_to_image && fit.homography_image_to_pitch
+          ? { h: fit.homography_pitch_to_image, inverse: fit.homography_image_to_pitch, k: 0 }
+          : null,
     };
   })();
 
@@ -167,6 +192,21 @@ export function CalibrationEditor({
     edit(saved.points);
   };
 
+  // Correcting: start with the landmark the network found farthest from the
+  // calibration, else the first landmark not yet placed.
+  const startCorrecting = () => {
+    const known = new Set(landmarks.map((l) => l.id));
+    const worst = (view.validation?.landmarks ?? [])
+      .filter((r) => r.source === 'network' && known.has(r.landmark_id) && !placed.has(r.landmark_id))
+      .sort((a, b) => (b.error_px ?? 0) - (a.error_px ?? 0))[0];
+    setActiveId(worst?.landmark_id ?? landmarks.find((l) => !placed.has(l.id))?.id ?? null);
+  };
+
+  const cursor =
+    hover !== null && view.mapping !== null
+      ? imageToPitch(view.mapping.h, view.mapping.inverse, view.mapping.k, width, height, hover.x, hover.y)
+      : null;
+
   const changeEnds = (swap: boolean) => {
     setSwapEnds(swap);
     setSaveMessage(null);
@@ -183,6 +223,7 @@ export function CalibrationEditor({
         mode === 'automatic' && swapEnds,
       );
       setSaved({ mode, points, swapEnds: mode === 'automatic' && swapEnds });
+      setDebugVersion(record.validation ? record.updated_at : null);
       const time = new Date(record.updated_at).toLocaleTimeString();
       const n = record.points.length;
       setSaveMessage(
@@ -217,8 +258,9 @@ export function CalibrationEditor({
             alt={`Stored frame of ${incident.video.file_name}`}
             markers={markers}
             onPick={activeId === null ? undefined : place}
+            onHover={setHover}
             overlay={
-              showOverlay && view.markings !== null ? (
+              view.markings !== null && layers.size > 0 ? (
                 <CalibrationOverlay
                   width={width}
                   height={height}
@@ -229,10 +271,20 @@ export function CalibrationEditor({
                   predicted={view.predicted}
                   highlighted={new Set(active?.lines ?? [])}
                   goalFrames={view.goalFrames}
+                  validation={view.validation}
+                  layers={layers}
                 />
               ) : undefined
             }
           />
+          <p className="calibration__cursor" data-testid="field-coordinates">
+            {hover === null
+              ? 'Point at the frame to read the pitch position under the cursor.'
+              : cursor === null
+                ? `(${Math.round(hover.x)}, ${Math.round(hover.y)}) px: ${view.mapping === null ? 'no calibration yet' : 'above the horizon'}`
+                : `(${Math.round(hover.x)}, ${Math.round(hover.y)}) px → pitch x ${cursor[0].toFixed(2)} m, z ${cursor[1].toFixed(2)} m` +
+                  ' (x from the left goal line, z from the far touchline)'}
+          </p>
         </div>
         <div className="calibration__diagram">
           <PitchDiagram
@@ -254,8 +306,8 @@ export function CalibrationEditor({
         active={active}
         placed={placed}
         onSelect={setActiveId}
-        showOverlay={showOverlay}
-        onShowOverlayChange={setShowOverlay}
+        layers={layers}
+        onLayersChange={setLayers}
         onRemoveActive={() => active && edit(removePoint(points, active.id))}
         onClear={() => edit([])}
         onRevert={revert}
@@ -294,6 +346,14 @@ export function CalibrationEditor({
           onRemove={(id) => edit(removePoint(points, id))}
         />
       )}
+      <ValidationPanel
+        validation={view.validation}
+        pending={view.pending}
+        landmarks={landmarks}
+        onCorrect={mode === 'automatic' ? startCorrecting : undefined}
+        onManual={mode === 'automatic' ? () => changeMode('manual') : undefined}
+        debugUrl={debugVersion !== null && !dirty ? calibrationDebugUrl(incident.id, debugVersion) : null}
+      />
     </div>
   );
 }

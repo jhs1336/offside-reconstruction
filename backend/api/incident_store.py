@@ -1,7 +1,8 @@
 """File-based incident storage under ``data/incidents/<incident_id>/``.
 
 Each incident folder holds ``incident.json`` and a lossless ``frame.png``,
-and once made, ``calibration.json`` and ``camera_track.json``.
+and once made, ``calibration.json`` (with its debug image,
+``calibration_debug.png``) and ``camera_track.json``.
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
@@ -34,6 +35,7 @@ RECORD_NAME = "incident.json"
 FRAME_NAME = "frame.png"
 CALIBRATION_NAME = "calibration.json"
 CAMERA_TRACK_NAME = "camera_track.json"
+DEBUG_IMAGE_NAME = "calibration_debug.png"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -138,6 +140,23 @@ class IncidentStore:
         """Replace the incident's calibration atomically."""
         self._replace(record.incident_id, CALIBRATION_NAME, record.model_dump_json(indent=2))
         return record
+
+    def save_debug_image(self, incident_id: str, png: bytes) -> None:
+        """Replace the calibration's debug image atomically."""
+        with self._lock:
+            folder = self._folder(incident_id)
+            if not (folder / RECORD_NAME).is_file():
+                raise IncidentNotFoundError(incident_id)
+            path = folder / DEBUG_IMAGE_NAME
+            temp = path.with_suffix(".png.tmp")
+            temp.write_bytes(png)
+            os.replace(temp, path)
+
+    def debug_image_path(self, incident_id: str) -> Path:
+        path = self._folder(incident_id) / DEBUG_IMAGE_NAME
+        if not path.is_file():
+            raise IncidentNotFoundError(incident_id)
+        return path
 
     def get_camera_track(self, incident_id: str) -> CameraTrackRecord:
         path = self._folder(incident_id) / CAMERA_TRACK_NAME
