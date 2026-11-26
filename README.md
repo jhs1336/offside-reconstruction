@@ -89,7 +89,7 @@ Weights live in `models/` at the repo root. The directory is gitignored (see `.g
 
 | Item | Status |
 |------|--------|
-|`models/` | In use: `models/semantic_markings/semantic_markings.pt` (trained locally, see [Learned semantic pitch-marking detection](#learned-semantic-pitch-marking-detection-experimental)) |
+|`models/` | In use: `models/semantic_markings/semantic_markings.pt` (trained locally, see [Learned semantic pitch-marking detection](#learned-semantic-pitch-marking-detection-experimental)); `models/rf_detr/` (RF-DETR's COCO weights, downloaded on first use, and the role detector `rf-detr-roles.pth` trained locally, see [Player detection](#player-detection)) |
 | `scripts/download_models.py` | Planned |
 | Downloading checkpoints | Not implemented |
 | Model Configuration | To be determined |
@@ -275,6 +275,64 @@ uv run --no-sync python -m backend.vision.calibration.validation data/incidents/
 uv run --no-sync python -m backend.vision.evaluation hybrid --split val --report data/reports/validation-val.json
 uv run --no-sync python -m backend.vision.evaluation acceptance data/reports/validation-val.json --held-out data/reports/validation-test.json
 ```
+
+## Player detection
+
+[`backend/vision/detection`](./backend/vision/detection) finds the people and the ball in an incident's frame with [RF-DETR](https://github.com/roboflow/rf-detr) (Apache-2.0, `rfdetr` package). Each detection has:
+
+- **Box:** in the frame's original pixels, origin at the top-left corner, as for annotations and calibration clicks.
+- **Score:** the model's score for the class (not a calibrated probability).
+- **Class:** `player`, `goalkeeper`, `referee`, `other_person`, `person` (a person whose role the model cannot tell) or `ball`. The model's score for every other class is kept too.
+- **Mask (optional):** COCO run-length encoding over the whole frame.
+
+Whatever resizing a model does internally is undone first.
+
+**Two models:**
+
+- **Role detector (the default when installed):** RF-DETR Medium fine-tuned on SoccerNet Game State Reconstruction. It tells players, goalkeepers, referees and others apart. Its masks come from RF-DETR's COCO segmentation model, matched to each box.
+- **COCO-pretrained RF-DETR Medium (the fallback):** finds people and the ball but not roles, and says so with every result.
+
+RF-DETR's own COCO weights download into `models/rf_detr/` on first use. Each detection is shown in the app at a per-class threshold that was measured on the validation split.
+
+**In the app.** The **Player detection** view:
+
+- Choose a stored incident and press *Detect players and ball*. Detection runs on the stored frame and is saved beside it as `detections.json`, with a debug image, `detections_debug.png`.
+- The frame shows boxes, masks and labels.
+- The panel shows counts per class and the thresholds; you can lower the threshold or show what falls below it.
+- A table lists each detection with its next most likely class.
+
+The model loads in the background when the view opens (about 15 s). After that, a 1280×720 frame takes about 1 s on an Intel Arc 130V, including both networks, the masks and the debug image.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/detection` | Whether detection can run, and whether it identifies roles |
+| `POST /api/detection/warm-up` | Start loading the model in the background |
+| `POST /api/incidents/{id}/detection` | Detect in the stored frame and save the result |
+| `GET /api/incidents/{id}/detection` | The saved detections |
+| `GET /api/incidents/{id}/detection/debug.png` | The saved detections drawn over the frame |
+
+```powershell
+# Detect in images: writes <name>.detections.png (and .detections.json) — role detector if installed, else COCO
+uv run --no-sync python -m backend.vision.detection data/incidents/<id>/frame.png --json --out <dir>
+uv run --no-sync python -m backend.vision.detection <images>... --pretrained   # force the COCO model
+```
+
+### Training and benchmarking the role detector
+
+**Dataset.** Download and unzip [SoccerNet GSR 2025](https://huggingface.co/datasets/SoccerNet/SN-GSR-2025) (GPL-3.0; about 30 GB for `train`, `valid` and `test`) into `data/samples/soccernet-gsr/<split>/`.
+
+**Training.** RF-DETR's own trainer needs PyTorch Lightning, which has no Intel XPU support, so `train` is a plain PyTorch loop around RF-DETR's network and loss. It writes `models/rf_detr/rf-detr-roles.pth` and a record of its settings, `rf-detr-roles.json`. Five epochs on every 10th training frame took about 3 hours on an Arc 130V.
+
+**Benchmark.** Choose thresholds on `valid`, then score `test` once with them.
+
+```powershell
+uv run --no-sync python -m backend.vision.detection.train --epochs 5 --step 10 --batch 2 --accumulate 4
+uv run --no-sync python -m backend.vision.evaluation detection --split valid --report data/reports/detection-roles-valid.json
+uv run --no-sync python -m backend.vision.detection.train --thresholds data/reports/detection-roles-valid.json
+uv run --no-sync python -m backend.vision.evaluation detection --split test --thresholds-from data/reports/detection-roles-valid.json --report data/reports/detection-roles-test.json
+```
+
+Design, results and known failures are in [`docs/experiments/player-detection.md`](./docs/experiments/player-detection.md).
 
 ## Tests
 

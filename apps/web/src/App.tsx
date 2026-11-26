@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { CalibrationView } from './calibration/CalibrationView';
+import { DetectionView } from './detection/DetectionView';
 import { Viewer } from './scene/Viewer';
 import { FrameSelector } from './video/FrameSelector';
 import { SequenceViewer } from './video/SequenceViewer';
 import './App.css';
 
-type AppView = 'frames' | 'sequence' | 'calibration' | 'scene';
+type AppView = 'frames' | 'sequence' | 'calibration' | 'detection' | 'scene';
 
 /**
  * Both views stay mounted so switching keeps their state (the loaded video,
@@ -39,6 +40,13 @@ function App() {
         </button>
         <button
           type="button"
+          aria-pressed={view === 'detection'}
+          onClick={() => setView('detection')}
+        >
+          Player detection
+        </button>
+        <button
+          type="button"
           aria-pressed={view === 'scene'}
           onClick={() => setView('scene')}
         >
@@ -53,6 +61,9 @@ function App() {
       </div>
       <div hidden={view !== 'calibration'}>
         <CalibrationView active={view === 'calibration'} />
+      </div>
+      <div hidden={view !== 'detection'}>
+        <DetectionView active={view === 'detection'} />
       </div>
       <div hidden={view !== 'scene'}>
         <Viewer active={view === 'scene'} />

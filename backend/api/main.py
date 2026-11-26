@@ -10,6 +10,8 @@ from .automatic_calibration import AutomaticCalibrationService
 from .calibration import router as calibration_router
 from .camera_tracking import CameraTrackingService
 from .camera_tracking import router as camera_tracking_router
+from .detection import router as detection_router
+from .detection_service import DetectionService
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
 from .media import REPO_ROOT, default_media_roots
@@ -32,6 +34,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Loads its model on the first automatic calibration, not here.
     app.state.automatic_calibration = AutomaticCalibrationService()
     app.state.camera_tracking = CameraTrackingService()
+    # Loads the detector on the first detection or warm-up, not here.
+    app.state.detection = DetectionService()
     try:
         yield
     finally:
@@ -49,6 +53,7 @@ app.include_router(videos_router)
 app.include_router(incidents_router)
 app.include_router(calibration_router)
 app.include_router(camera_tracking_router)
+app.include_router(detection_router)
 
 
 @app.get("/health", tags=["meta"])

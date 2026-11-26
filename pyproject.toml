@@ -10,6 +10,7 @@ dependencies = [
     "opencv-python>=5.0.0.93",
     "pillow>=13.0.0",
     "pydantic>=2.14.3",
+    "rfdetr>=1.12.1",
     "scipy>=1.17.1",
     "torch>=2.7.0",
     "torchvision>=0.22.0",
@@ -49,6 +50,12 @@ environments = [
 # treats the requirement as effectively absent.
 override-dependencies = [
   "triton-xpu ; sys_platform == 'never'",
+]
+# Windows Smart App Control blocks native extensions it has no reputation
+# for yet, which is common for releases only days old. regex (pulled in by
+# transformers, for RF-DETR's backbone) 2026.11.24 was blocked; this one loads.
+constraint-dependencies = [
+  "regex<=2026.11.9",
 ]
 conflicts = [
   [

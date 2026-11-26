@@ -30,6 +30,17 @@ a person checking them (``validation.acceptance``) from a ``hybrid`` report
 of the ``val`` split, and with ``--held-out`` scores it once on a report of
 the ``test`` split (see ``acceptance``).
 
+    uv run python -m backend.vision.evaluation detection [--split valid|test|train] [--step N]
+        [--variant RFDETRMedium] [--weights FILE] [--shape H W] [--device D]
+        [--rescore REPORT] [--thresholds-from VALID_REPORT] [--report FILE]
+
+``detection`` benchmarks the player/ball detector on SoccerNet Game State
+Reconstruction frames (default folder: ``data/samples/soccernet-gsr``):
+average precision per class, people regardless of role, the confusion
+between roles, and precision and recall by box size at per-class
+thresholds. Thresholds are chosen on ``valid`` (best F1) and applied to
+``test`` with ``--thresholds-from`` (see ``detection_benchmark``).
+
 ``tracking`` benchmarks the camera tracker (``camera_tracking``) on a
 broadcast clip whose shot boundaries are given (``--cuts``: the last frame
 of each shot and the first of the next, e.g. ``158:159``; a gradual
@@ -111,7 +122,15 @@ def main(argv: list[str] | None = None) -> int:
     trk.add_argument("--checkpoint", type=Path, default=None)
     trk.add_argument("--device", default=None)
     trk.add_argument("--report", type=Path, default=None)
+    det = sub.add_parser("detection", help="Benchmark player/ball detection on SoccerNet GSR.")
+    from .detection_benchmark import add_arguments as _detection_arguments
+
+    _detection_arguments(det)
     args = parser.parse_args(argv)
+    if args.command == "detection":
+        from .detection_benchmark import main as _detection
+
+        return _detection(args)
     if args.command == "tracking":
         return _tracking(args)
     if args.command == "acceptance":
