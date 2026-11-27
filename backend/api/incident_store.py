@@ -2,8 +2,8 @@
 
 Each incident folder holds ``incident.json`` and a lossless ``frame.png``,
 and once made, ``calibration.json`` (with its debug image,
-``calibration_debug.png``), ``camera_track.json`` and ``detections.json``
-(with its debug image, ``detections_debug.png``).
+``calibration_debug.png``), ``camera_track.json``, ``detections.json``
+(with its debug image, ``detections_debug.png``) and ``player_tracks.json``.
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
@@ -25,6 +25,7 @@ from pathlib import Path
 from .calibration_models import CalibrationRecord
 from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
+from .player_tracking_models import PlayerTrackRecord
 from .incident_models import (
     AnnotationPoint,
     Annotations,
@@ -40,6 +41,7 @@ CAMERA_TRACK_NAME = "camera_track.json"
 DEBUG_IMAGE_NAME = "calibration_debug.png"
 DETECTIONS_NAME = "detections.json"
 DETECTIONS_DEBUG_NAME = "detections_debug.png"
+PLAYER_TRACKS_NAME = "player_tracks.json"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -188,6 +190,19 @@ class IncidentStore:
     def save_camera_track(self, record: CameraTrackRecord) -> CameraTrackRecord:
         """Replace the incident's camera track atomically."""
         self._replace(record.incident_id, CAMERA_TRACK_NAME, record.model_dump_json())
+        return record
+
+    def get_player_tracks(self, incident_id: str) -> PlayerTrackRecord:
+        path = self._folder(incident_id) / PLAYER_TRACKS_NAME
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise IncidentNotFoundError(incident_id) from None
+        return PlayerTrackRecord.model_validate(json.loads(text))
+
+    def save_player_tracks(self, record: PlayerTrackRecord) -> PlayerTrackRecord:
+        """Replace the incident's player tracks atomically."""
+        self._replace(record.incident_id, PLAYER_TRACKS_NAME, record.model_dump_json())
         return record
 
     def _replace(self, incident_id: str, name: str, text: str) -> None:

@@ -15,6 +15,8 @@ from .detection_service import DetectionService
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
 from .media import REPO_ROOT, default_media_roots
+from .player_tracking import PlayerTrackingService
+from .player_tracking import router as player_tracking_router
 from .video_registry import VideoRegistry
 from .videos import router as videos_router
 
@@ -36,10 +38,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.camera_tracking = CameraTrackingService()
     # Loads the detector on the first detection or warm-up, not here.
     app.state.detection = DetectionService()
+    # Loads its own detector (boxes only) on the first tracking job.
+    app.state.player_tracking = PlayerTrackingService()
     try:
         yield
     finally:
         app.state.camera_tracking.close()
+        app.state.player_tracking.close()
         app.state.video_registry.close()
 
 
@@ -54,6 +59,7 @@ app.include_router(incidents_router)
 app.include_router(calibration_router)
 app.include_router(camera_tracking_router)
 app.include_router(detection_router)
+app.include_router(player_tracking_router)
 
 
 @app.get("/health", tags=["meta"])

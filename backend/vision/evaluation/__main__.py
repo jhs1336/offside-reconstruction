@@ -49,6 +49,17 @@ kit check of roles) to a ``detection`` report and scores it match by
 match, with the errors that break an offside decision (see
 ``role_benchmark``).
 
+    uv run python -m backend.vision.evaluation player-tracking [--split valid|test] [--clips held-out|all|NAMES]
+        [--trackers bytetrack,botsort,...] [--set KEY=VALUE ...] [--reset-on-cut] [--build [--frames N]]
+        [--report FILE]
+
+``player-tracking`` compares the multi-object trackers (``tracking``:
+ByteTrack, BoT-SORT and variants) on every frame of SoccerNet GSR clips,
+with HOTA, MOTA and IDF1, from detections cached once per frame
+(``--build``; see ``tracking_cache`` and ``player_tracking_benchmark``).
+Settings are chosen on the held-out ``valid`` clips and scored once on
+``test``.
+
 ``tracking`` benchmarks the camera tracker (``camera_tracking``) on a
 broadcast clip whose shot boundaries are given (``--cuts``: the last frame
 of each shot and the first of the next, e.g. ``158:159``; a gradual
@@ -138,7 +149,15 @@ def main(argv: list[str] | None = None) -> int:
     from .role_benchmark import add_arguments as _role_arguments
 
     _role_arguments(rol)
+    ptr = sub.add_parser("player-tracking", help="Compare player trackers on SoccerNet GSR clips.")
+    from .player_tracking_benchmark import add_arguments as _player_tracking_arguments
+
+    _player_tracking_arguments(ptr)
     args = parser.parse_args(argv)
+    if args.command == "player-tracking":
+        from .player_tracking_benchmark import main as _player_tracking
+
+        return _player_tracking(args)
     if args.command == "detection":
         from .detection_benchmark import main as _detection
 

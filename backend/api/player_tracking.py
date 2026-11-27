@@ -1,0 +1,232 @@
+"""Player tracking routes: follow every person through the frames around an incident.
+
+``POST /api/incidents/{id}/player-tracks`` starts detecting and tracking in
+the background over ``before_s`` seconds before the incident frame to
+``after_s`` after it, and returns at once; ``GET`` on the same path reports
+progress, then the saved tracks (``player_tracks.json``). ``GET
+.../player-tracks/record`` returns the saved tracks whatever the job's
+state, and ``GET .../player-tracks/frames/{frame_index}`` one frame's
+tracked people. The incident's source video must be open (``POST
+/api/incidents/{id}/open``, then probed), since every frame is read from it.
+
+When the incident has a camera track, its shot boundaries inside the window
+are cuts: tracking starts afresh there, with new IDs, since a person cannot
+be followed across a cut by motion alone.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+
+from fastapi import APIRouter, HTTPException, Request, status
+
+from backend.vision.calibration.camera_tracking import ReaderFrames
+from backend.vision.detection import PlayerDetector
+from backend.vision.tracking import settings_for, source_frames, track_frames
+from backend.vision.video import FrameNotFoundError
+
+from .detection_service import DetectionUnavailable
+from .incident_models import IncidentRecord
+from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .player_tracking_models import (
+    PlayerTrackProgress,
+    PlayerTrackRecord,
+    PlayerTrackRequest,
+    PlayerTrackStatus,
+    TrackedFrameObservations,
+)
+from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
+
+router = APIRouter(tags=["player tracking"])
+
+
+def _default_detector() -> PlayerDetector:
+    """The app's detector without masks (tracking needs boxes only, and
+    masks would double the time per frame)."""
+    from backend.vision.detection import RFDetrDetector, default_settings
+
+    return RFDetrDetector(replace(default_settings(), masks=False))
+
+
+@dataclass
+class _Job:
+    progress: PlayerTrackProgress
+    error: str | None = None
+    running: bool = True
+
+
+class PlayerTrackingService:
+    """Runs one tracking job at a time in the background and remembers each
+    incident's latest job. ``detector`` makes the detector, loaded on the
+    first job and kept."""
+
+    def __init__(self, detector: Callable[[], PlayerDetector] | None = None) -> None:
+        self._factory = detector or _default_detector
+        self._detector: PlayerDetector | None = None
+        self._jobs: dict[str, _Job] = {}
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="player-track")
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+    def job(self, incident_id: str) -> _Job | None:
+        with self._lock:
+            return self._jobs.get(incident_id)
+
+    def start(self, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry,
+              body: PlayerTrackRequest) -> _Job:
+        with self._lock:
+            job = self._jobs.get(incident.id)
+            if job is not None and job.running:
+                return job
+            job = _Job(PlayerTrackProgress(done=0, total=1))
+            self._jobs[incident.id] = job
+        self._executor.submit(self._run, job, store, incident, entry, body)
+        return job
+
+    def _load(self) -> PlayerDetector:
+        if self._detector is None:
+            try:
+                detector = self._factory()
+                load = getattr(detector, "load", None)
+                if load is not None:
+                    load()
+            except Exception as exc:  # missing package, download or checkpoint
+                raise DetectionUnavailable(f"The detector could not be loaded: {exc}") from exc
+            self._detector = detector
+        return self._detector
+
+    def _run(self, job: _Job, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry,
+             body: PlayerTrackRequest) -> None:
+        try:
+            source = ReaderFrames(entry.reader)
+            centre = source.index.position_of(incident.timing.pts)
+            fps = source.frame_rate or 25.0
+            first = max(0, centre - int(round(body.before_s * fps)))
+            last = min(len(source) - 1, centre + int(round(body.after_s * fps)))
+            cuts = _cuts(store, incident.id, first, last)
+            job.progress = PlayerTrackProgress(done=0, total=last - first + 1)
+
+            def progress(done: int, total: int) -> None:
+                job.progress = PlayerTrackProgress(done=done, total=total)
+
+            result = track_frames(source_frames(source, first, last), self._load(), settings_for(body.tracker),
+                                  fps, cuts=cuts or (), total=last - first + 1, progress=progress)
+            store.save_player_tracks(PlayerTrackRecord(
+                incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
+                incident_frame_index=centre, cuts=cuts, result=result))
+        except DetectionUnavailable as exc:
+            job.error = str(exc)
+        except FrameNotFoundError:
+            job.error = "The incident's frame is not in the opened video."
+        except Exception as exc:  # report, never leave a job running forever
+            job.error = f"Tracking failed: {exc}"
+        finally:
+            job.running = False
+
+
+def _cuts(store: IncidentStore, incident_id: str, first: int, last: int) -> list[int] | None:
+    """First frames of new shots within ``first..last``, from the incident's
+    camera track; ``None`` without one. A transition's frames belong to
+    neither shot, so both its first frame and the next shot's start one."""
+    try:
+        track = store.get_camera_track(incident_id).track
+    except (IncidentNotFoundError, ValueError):
+        return None
+    out = set()
+    for b in track.boundaries:
+        for frame in (b.last_frame + 1, b.first_frame):
+            if first < frame <= last:
+                out.add(frame)
+    return sorted(out)
+
+
+def _service(request: Request) -> PlayerTrackingService:
+    return request.app.state.player_tracking
+
+
+def _store(request: Request) -> IncidentStore:
+    return request.app.state.incident_store
+
+
+def _registry(request: Request) -> VideoRegistry:
+    return request.app.state.video_registry
+
+
+def _incident(request: Request, incident_id: str) -> IncidentRecord:
+    try:
+        return _store(request).get(incident_id)
+    except IncidentNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
+
+
+def _stored(store: IncidentStore, incident_id: str) -> PlayerTrackRecord | None:
+    try:
+        return store.get_player_tracks(incident_id)
+    except (IncidentNotFoundError, ValueError):
+        return None
+
+
+@router.post("/api/incidents/{incident_id}/player-tracks", status_code=status.HTTP_202_ACCEPTED)
+def start_player_tracks(incident_id: str, body: PlayerTrackRequest, request: Request) -> PlayerTrackStatus:
+    """Start detecting and tracking the people around the incident frame.
+    Poll ``GET`` on the same path until it is done."""
+    incident = _incident(request, incident_id)
+    try:
+        entry = _registry(request).get(body.video_id)
+    except VideoNotFoundError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Open the incident's video first.") from None
+    if entry.status != "ready" or entry.reader is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"The video is {entry.status}; wait until it is ready.")
+    if entry.id != incident.video.video_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "That video is not the one the incident was taken from.")
+    detection = request.app.state.detection.status()
+    service = _service(request)
+    if service._factory is _default_detector and not detection.available:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detection.message or "Detection is unavailable.")
+    job = service.start(_store(request), incident, entry, body)
+    return PlayerTrackStatus(state="running" if job.running else "failed", progress=job.progress, error=job.error)
+
+
+@router.get("/api/incidents/{incident_id}/player-tracks")
+def player_tracks_status(incident_id: str, request: Request) -> PlayerTrackStatus:
+    _incident(request, incident_id)
+    job = _service(request).job(incident_id)
+    if job is not None and job.running:
+        return PlayerTrackStatus(state="running", progress=job.progress)
+    record = _stored(_store(request), incident_id)
+    if job is not None and job.error is not None:
+        return PlayerTrackStatus(state="failed", error=job.error, record=record)
+    if record is None:
+        return PlayerTrackStatus(state="none")
+    return PlayerTrackStatus(state="done", record=record)
+
+
+@router.get("/api/incidents/{incident_id}/player-tracks/record")
+def player_tracks_record(incident_id: str, request: Request) -> PlayerTrackRecord:
+    _incident(request, incident_id)
+    record = _stored(_store(request), incident_id)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The people have not been tracked for this incident.")
+    return record
+
+
+@router.get("/api/incidents/{incident_id}/player-tracks/frames/{frame_index}")
+def player_tracks_frame(incident_id: str, frame_index: int, request: Request) -> TrackedFrameObservations:
+    """The tracked people in one frame, with their tracks."""
+    _incident(request, incident_id)
+    record = _stored(_store(request), incident_id)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "The people have not been tracked for this incident.")
+    frame = next((f for f in record.result.frames if f.frame_index == frame_index), None)
+    if frame is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This frame is outside the tracked window.")
+    observations = record.result.at(frame_index)
+    ids = {o.track_id for o in observations}
+    return TrackedFrameObservations(frame_index=frame.frame_index, pts=frame.pts, time_s=frame.time_s,
+                                    observations=observations,
+                                    tracks=[t for t in record.result.tracks if t.track_id in ids])

@@ -374,6 +374,51 @@ The first role detector's commands (training on `train` only, the kit check, `--
 
 Design, results and known failures are in [`docs/experiments/player-detection.md`](./docs/experiments/player-detection.md).
 
+## Player tracking
+
+[`backend/vision/tracking`](./backend/vision/tracking) follows every person through the frames around an incident. Detection finds the people in one frame; tracking decides which detections in successive frames are the same person, and gives each person one ID for as long as they can be followed. The ball is not tracked.
+
+Each frame, the tracker:
+
+- predicts every track's next position (a Kalman filter), corrected for the camera's pan and zoom since the last frame;
+- compares the new detections with those predictions, and associates them;
+- gives a new ID to an unmatched confident detection;
+- updates each matched track;
+- retires a track that has been lost for too long.
+
+Every **observation** is stored with:
+
+- the track ID;
+- the frame's timestamp (video frame index, PTS and seconds);
+- the detection itself (box in source pixels, role, scores).
+
+Each track also has a role, by score-weighted vote over its observations.
+
+Two trackers are implemented and compared on SoccerNet GSR, frame by frame against its annotated identities:
+
+- **BoT-SORT**, the default: on three unseen matches, HOTA 69.2, IDF1 83.9 and 902 identity switches;
+- **ByteTrack:** HOTA 67.3, IDF1 80.8 and 1314 identity switches.
+
+BoT-SORT's advantage is its compensation for camera motion.
+
+**In the app.** In the **Frame sequence** view, open an incident's video and press *Track the people (±4 s)* (BoT-SORT or ByteTrack). Tracking runs in the background, about a minute on an Arc 130V, and is saved beside the incident as `player_tracks.json`. Each frame then shows every tracked person's box in a colour and number that stay with them, and the panel lists the tracks in the frame on screen. When the incident has a camera track, its shot cuts restart the IDs.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/incidents/{id}/player-tracks` | Start tracking: `{"video_id": ..., "before_s": 4, "after_s": 4, "tracker": "botsort"}` |
+| `GET /api/incidents/{id}/player-tracks` | Progress, then the saved tracks |
+| `GET /api/incidents/{id}/player-tracks/record` | The saved tracks: every observation and track summary |
+| `GET /api/incidents/{id}/player-tracks/frames/{frame_index}` | One frame's tracked people, with their tracks |
+
+```powershell
+# Track part of a video: writes every observation as JSON; --draw also writes each frame with its tracks
+uv run --no-sync python -m backend.vision.tracking data/samples/smoke/leicester_60s.mkv --start 28 --seconds 3 --draw <dir>
+# Compare the trackers on GSR (the detector's output is cached first with --build; see the experiment doc)
+uv run --no-sync python -m backend.vision.evaluation player-tracking --split valid --clips held-out --trackers bytetrack,botsort
+```
+
+Method, the comparison, tuning and the remaining problems are in [`docs/experiments/player-tracking.md`](./docs/experiments/player-tracking.md).
+
 ## Tests
 
 ### Backend (pytest)

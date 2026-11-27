@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { trackedFrameAt } from './camera-track-api';
 import { CameraTrackOverlay } from './CameraTrackOverlay';
 import { CameraTrackPanel } from './CameraTrackPanel';
@@ -6,6 +6,9 @@ import { ContactStrip } from './ContactStrip';
 import { FrameViewport, type ViewportMarker } from './FrameViewport';
 import { IncidentDetails } from './IncidentDetails';
 import { IncidentList } from './IncidentList';
+import { PlayerTrackOverlay } from './PlayerTrackOverlay';
+import { PlayerTrackPanel } from './PlayerTrackPanel';
+import { observationsByPts } from './player-tracks-api';
 import { ShotStrip } from './ShotStrip';
 import { SequenceStatusMessage } from './SequenceStatusMessage';
 import { incidentFrameUrl, type IncidentRecord } from './incidents-api';
@@ -14,6 +17,7 @@ import { clampPosition, formatClock } from './timeline';
 import { useCameraTrack } from './use-camera-track';
 import { useFrameBuffer } from './use-frame-buffer';
 import { useIncidentSequence } from './use-incident-sequence';
+import { usePlayerTracks } from './use-player-tracks';
 import './video.css';
 
 const RADII = [3, 5, 10, 15, 25];
@@ -32,7 +36,8 @@ function offsetText(offset: number): string {
  * original video by PTS, and the reopened video is checked against the
  * stored frame before the sequence is shown. Once the camera is tracked
  * through the incident's shot, each frame can show the pitch drawn through
- * its own camera.
+ * its own camera; once the people are tracked, each frame shows every
+ * tracked person with their track ID.
  */
 export function SequenceViewer({ active = true }: { readonly active?: boolean }) {
   const { incident, video, timeline, verification, status, error, open } = useIncidentSequence();
@@ -40,6 +45,8 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
   const [radius, setRadius] = useState(10);
   const cameraTrack = useCameraTrack(incident?.id ?? null);
   const [showPitch, setShowPitch] = useState(true);
+  const playerTracks = usePlayerTracks(incident?.id ?? null);
+  const [showTracks, setShowTracks] = useState(true);
 
   const loaded =
     status === 'ready' && incident !== null && video !== null && timeline !== null
@@ -96,6 +103,27 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
       />
     ) : undefined;
 
+  const tracking = playerTracks.status?.record?.result ?? null;
+  const byPts = useMemo(() => (tracking ? observationsByPts(tracking) : null), [tracking]);
+  const inWindow =
+    tracking !== null && currentPts !== null ? tracking.frames.some((f) => f.pts === currentPts) : false;
+  const frameObservations = byPts !== null && inWindow && currentPts !== null ? (byPts.get(currentPts) ?? []) : null;
+  const tracksOverlay =
+    showTracks && frameObservations !== null && shown?.position === position && loaded ? (
+      <PlayerTrackOverlay
+        observations={frameObservations}
+        width={loaded.video.details?.width ?? loaded.incident.frame_image.width}
+        height={loaded.video.details?.height ?? loaded.incident.frame_image.height}
+      />
+    ) : undefined;
+  const overlay =
+    pitchOverlay || tracksOverlay ? (
+      <>
+        {pitchOverlay}
+        {tracksOverlay}
+      </>
+    ) : undefined;
+
   const atIncident =
     loaded !== null &&
     shown !== null &&
@@ -137,7 +165,7 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
                 height={loaded.video.details?.height ?? loaded.incident.frame_image.height}
                 alt={`Frame ${position + 1} of ${loaded.video.file_name}`}
                 markers={atIncident ? markersOf(loaded.incident) : undefined}
-                overlay={pitchOverlay}
+                overlay={overlay}
               />
               <p className="frame-tool__status" aria-live="polite">
                 {centre !== null ? `${offsetText(position - centre)} · ` : ''}
@@ -227,6 +255,19 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
               showPitch={showPitch}
               onShowPitch={setShowPitch}
               frame={trackedFrame}
+            />
+          ) : null}
+          {incident !== null ? (
+            <PlayerTrackPanel
+              status={playerTracks.status}
+              error={playerTracks.error}
+              canTrack={loaded !== null}
+              onTrack={(tracker) => {
+                if (loaded !== null) void playerTracks.start({ video_id: loaded.video.id, tracker });
+              }}
+              showTracks={showTracks}
+              onShowTracks={setShowTracks}
+              observations={frameObservations}
             />
           ) : null}
           {incident !== null ? (
