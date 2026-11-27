@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .classes import DetectionClass
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 
@@ -90,6 +90,21 @@ class Detection(_Model):
     #: Set when a per-frame role limit (e.g. at most three referees) moved
     #: this detection from that class to ``class_name``.
     role_limited_from: DetectionClass | None = None
+    #: How many other network queries found this same object and were
+    #: merged into it (``duplicates``); their scores are in ``class_scores``.
+    merged_duplicates: int = 0
+    #: The class the network gave, when the kit check (``roles``) changed
+    #: it; ``None`` when it agreed.
+    network_class: DetectionClass | None = None
+    #: The kit-check rule that changed the class: ``team_kit`` (one of a
+    #: group of people in one kit, so not an official), ``odd_kit`` (a kit
+    #: neither team wears, so not an outfield player) or ``keeper_position``
+    #: (a "goalkeeper" in an odd kit standing far from both penalty areas).
+    role_rule: Literal["team_kit", "odd_kit", "keeper_position"] | None = None
+    #: The frame's main kit group (0 or 1, in the order the kit check found
+    #: them) this person belongs to; ``None`` for a kit in neither, such as
+    #: a referee's or a goalkeeper's. Not a team identity across frames.
+    kit_group: int | None = None
     box: BoundingBox
     mask: SegmentationMask | None = None
     #: How the mask was obtained: from the same detection, or from a
@@ -98,7 +113,10 @@ class Detection(_Model):
     #: Intersection over union of this box with the matched segmentation
     #: detection's box, when ``mask_source`` is ``matched_segmentation``.
     mask_match_iou: float | None = None
-    source: Literal["automatic"] = "automatic"
+    #: ``corrected`` when the user set ``class_name`` by hand.
+    source: Literal["automatic", "corrected"] = "automatic"
+    #: For a corrected detection, the class the system had given it.
+    automatic_class: DetectionClass | None = None
 
 
 class ModelInfo(_Model):
@@ -125,6 +143,9 @@ class DetectorInfo(_Model):
     models: list[ModelInfo]
     #: Detections scoring below this were not kept.
     keep_threshold: float
+    #: Boxes of the same kind overlapping by at least this IoU were merged
+    #: into one detection (``duplicates``); ``None``: not merged.
+    duplicate_iou: float | None = None
     #: Per-class thresholds measured by experiment, at which a detection is
     #: shown by default; ``None`` when none have been measured for this model.
     thresholds: dict[str, float] | None = None
@@ -141,12 +162,35 @@ class ImageInfo(_Model):
     coordinate_frame: Literal["source_pixels_top_left"] = "source_pixels_top_left"
 
 
+class KitCheckInfo(_Model):
+    """What the kit check (``roles``) did in this frame."""
+
+    #: People it checked, and how many of them were confident enough to be
+    #: compared with each other (the context).
+    people: int
+    context: int
+    #: Main kit groups (teams) found among the context: 0, 1 or 2.
+    kit_groups: int
+    #: People whose class it changed from the network's.
+    changed: int
+    #: The rules applied: ``team_kit``, ``odd_kit`` unless turned off, and
+    #: ``keeper_position`` when the frame is calibrated.
+    rules: list[str]
+    #: Whether pitch positions (from the frame's calibration) were used.
+    positions: bool = False
+
+
 class FrameDetections(_Model):
-    schema_version: Literal[1] = SCHEMA_VERSION
+    #: Version 2 added duplicate merging and the kit check; version 1
+    #: results (without them) are still read.
+    schema_version: Literal[1, 2] = SCHEMA_VERSION
     created_at: datetime
     image: ImageInfo
     detector: DetectorInfo
     detections: list[Detection]
+    #: What the kit check did; ``None`` when the network's own roles are
+    #: used as they are.
+    kit_check: KitCheckInfo | None = None
     #: Things the user should know, e.g. that roles are not identified.
     warnings: list[str] = []
     elapsed_s: float

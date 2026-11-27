@@ -5,11 +5,16 @@ Any detector takes one RGB frame at its original resolution and returns a
 depends only on that contract, so RF-DETR can be swapped for another model.
 
 ``RFDetrDetector`` runs a detection network and, optionally, a separate
-segmentation network for masks. When the detection network is itself a
-segmentation variant its own masks are used. Otherwise each person or ball
-box is given the mask of the segmentation network's detection of the same
-kind that overlaps it best (IoU at least ``mask_match_iou``); a box with no
-such match has no mask. PyTorch and ``rfdetr`` are imported only when a
+segmentation network for masks. Each of the network's queries is one
+candidate; candidates of the same kind whose boxes overlap by IoU 0.6 or
+more are merged into one detection (``duplicates``). With the role
+detector, the network's roles are then checked against the kits in the
+frame (``roles``): a group of people in one kit is not officials, and a
+kit neither team wears is not an outfield player. When the detection
+network is itself a segmentation variant its own masks are used.
+Otherwise each person or ball box is given the mask of the segmentation
+network's detection of the same kind that overlaps it best (IoU at least
+``mask_match_iou``); a box with no such match has no mask. PyTorch and ``rfdetr`` are imported only when a
 model is first loaded.
 """
 
@@ -28,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 
 from .classes import DETECTION_CLASSES, PERSON_CLASSES, ROLE_CLASSES, DetectionClass, class_map
+from .duplicates import DUPLICATE_IOU, merge_duplicates
 from .masks import encode, iou, match_greedy
 from .models import (
     BoundingBox,
@@ -35,8 +41,10 @@ from .models import (
     DetectorInfo,
     FrameDetections,
     ImageInfo,
+    KitCheckInfo,
     ModelInfo,
 )
+from .roles import DEFAULT_KIT_CHECK, ROLES, KitCheckSettings, PitchFrame, check_roles
 
 if TYPE_CHECKING:
     import supervision as sv
@@ -45,6 +53,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 MODELS_DIR = REPO_ROOT / "models" / "rf_detr"
 #: The fine-tuned role detector, when it has been trained (see ``training``).
 ROLE_CHECKPOINT = MODELS_DIR / "rf-detr-roles.pth"
+#: The role detector retrained with kit recolouring on six matches
+#: (``train --recolour 0.6 --extra-split valid``); preferred when installed.
+ROLE_CHECKPOINT_V2 = MODELS_DIR / "rf-detr-roles-v2.pth"
+#: Role checkpoints in order of preference.
+ROLE_CHECKPOINTS = (ROLE_CHECKPOINT_V2, ROLE_CHECKPOINT)
 #: Detections scoring below this are not kept at all. Lower than any
 #: measured display threshold, so the user can still lower the threshold.
 KEEP_THRESHOLD = 0.15
@@ -60,9 +73,11 @@ NO_ROLES_WARNING = ("This model does not tell players, goalkeepers and referees 
 
 
 class PlayerDetector(Protocol):
-    """Finds the people and the ball in one frame."""
+    """Finds the people and the ball in one frame. ``pitch``, for a
+    calibrated frame, places image points on the pitch (used to tell
+    goalkeepers from referees)."""
 
-    def detect(self, image_rgb: np.ndarray) -> FrameDetections: ...
+    def detect(self, image_rgb: np.ndarray, pitch: PitchFrame | None = None) -> FrameDetections: ...
 
 
 def pick_device(name: str | None = None) -> str:
@@ -110,12 +125,19 @@ class RFDetrSettings:
     #: ``detection`` is a segmentation variant, whose own masks are used).
     segmentation: ModelSpec | None = None
     keep_threshold: float = KEEP_THRESHOLD
+    #: Same-kind boxes overlapping by at least this IoU are one detection
+    #: (``duplicates``); ``None`` keeps every query (benchmark reports).
+    duplicate_iou: float | None = DUPLICATE_IOU
+    #: Check the network's roles against the kits in the frame (``roles``);
+    #: ``None`` leaves them as they are. Applies only to a model with roles.
+    kit_check: KitCheckSettings | None = DEFAULT_KIT_CHECK
     mask_match_iou: float = 0.5
     #: False skips masks entirely (no segmentation network, no encoding),
     #: e.g. for benchmarking boxes.
     masks: bool = True
     #: At most this many detections of a class per frame (e.g. referees);
     #: the rest take their next most likely class. ``None``: no limits.
+    #: Not applied together with the kit check, which replaces them.
     role_limits: dict[str, int] | None = None
     #: Display thresholds measured by experiment, per class.
     thresholds: dict[str, float] | None = None
@@ -125,26 +147,45 @@ class RFDetrSettings:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def role_settings(checkpoint: Path = ROLE_CHECKPOINT, device: str | None = None) -> RFDetrSettings:
-    """Settings for the fine-tuned role detector, with masks from the
-    COCO-pretrained segmentation network. Its training record (beside the
-    checkpoint) supplies the variant, input shape, measured thresholds and
-    any role limits the experiment adopted."""
+def role_checkpoint() -> Path | None:
+    """The preferred installed role checkpoint (with its record), if any."""
+    for path in ROLE_CHECKPOINTS:
+        if path.is_file() and path.with_suffix(".json").is_file():
+            return path
+    return None
+
+
+def role_settings(checkpoint: Path | None = None, device: str | None = None,
+                  use_kit_check: bool | None = None) -> RFDetrSettings:
+    """Settings for a fine-tuned role detector (by default the preferred
+    installed one), with masks from the COCO-pretrained segmentation
+    network. Its training record (beside the checkpoint) supplies the
+    variant, input shape, measured thresholds and whether the kit check
+    (``roles``) helps it (``kit_check``, measured with the thresholds; on
+    when not recorded). The kit check replaces the per-frame role limits,
+    which are used only without it."""
+    checkpoint = checkpoint or role_checkpoint() or ROLE_CHECKPOINT
     record = json.loads(checkpoint.with_suffix(".json").read_text(encoding="utf-8"))
+    if use_kit_check is None:
+        use_kit_check = bool(record.get("kit_check", True))
+    kit_check = DEFAULT_KIT_CHECK if use_kit_check else None
     return RFDetrSettings(
         detection=ModelSpec(record["variant"], checkpoint, tuple(record["shape"]) if record.get("shape") else None),
         segmentation=ModelSpec("RFDETRSegMedium"),
         thresholds=record.get("thresholds"),
-        role_limits=record.get("role_limits"),
+        role_limits=None if kit_check is not None else record.get("role_limits"),
+        kit_check=kit_check,
         trained_on=record.get("trained_on", "fine-tuned"),
         device=device,
     )
 
 
 def default_settings(device: str | None = None) -> RFDetrSettings:
-    """The role detector when it is installed, else the COCO-pretrained one."""
-    if ROLE_CHECKPOINT.is_file() and ROLE_CHECKPOINT.with_suffix(".json").is_file():
-        return role_settings(device=device)
+    """The preferred role detector when one is installed, else the
+    COCO-pretrained one."""
+    checkpoint = role_checkpoint()
+    if checkpoint is not None:
+        return role_settings(checkpoint, device=device)
     return pretrained_settings(device)
 
 
@@ -276,10 +317,11 @@ class RFDetrDetector:
             version = None
         return DetectorInfo(
             name="rf-detr", package="rfdetr", package_version=version, device=self._device, models=models,
-            keep_threshold=self.settings.keep_threshold, thresholds=self.settings.thresholds, classes=produced,
+            keep_threshold=self.settings.keep_threshold, duplicate_iou=self.settings.duplicate_iou,
+            thresholds=self.settings.thresholds, classes=produced,
         )
 
-    def detect(self, image_rgb: np.ndarray) -> FrameDetections:
+    def detect(self, image_rgb: np.ndarray, pitch: PitchFrame | None = None) -> FrameDetections:
         from backend.vision.video import pixel_sha256
 
         image_rgb = np.ascontiguousarray(image_rgb)
@@ -297,7 +339,13 @@ class RFDetrDetector:
             else:
                 boxes, scores, labels = self._detection.predict_queries(image_rgb)
                 detections = query_detections(boxes, scores, labels, width, height, self.settings.keep_threshold)
-            if self.settings.role_limits:
+            if self.settings.duplicate_iou is not None:
+                detections = merge_duplicates(detections, self.settings.duplicate_iou)
+            kit_info: KitCheckInfo | None = None
+            has_roles = set(ROLES) <= set(class_map(self._detection.labels).values())
+            if self.settings.kit_check is not None and has_roles:
+                detections, kit_info = check_roles(detections, image_rgb, self.settings.kit_check, pitch)
+            elif self.settings.role_limits:
                 detections = apply_role_limits(detections, self.settings.role_limits)
             if self._segmentation is not None:
                 masks = self._segmentation.predict(image_rgb, self.settings.keep_threshold)
@@ -312,7 +360,8 @@ class RFDetrDetector:
         return FrameDetections(
             created_at=datetime.now(timezone.utc),
             image=ImageInfo(width=width, height=height, pixel_sha256=pixel_sha256(image_rgb)),
-            detector=info, detections=_numbered(detections), warnings=warnings, elapsed_s=round(elapsed, 4),
+            detector=info, detections=_numbered(detections), kit_check=kit_info, warnings=warnings,
+            elapsed_s=round(elapsed, 4),
         )
 
 

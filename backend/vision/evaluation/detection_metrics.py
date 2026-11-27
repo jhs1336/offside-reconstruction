@@ -13,6 +13,15 @@ predicted class and the annotated role.
 
 A display threshold per class is chosen on one split by maximising F1, and
 precision and recall at that threshold are then measured on another.
+
+``offside`` counts, per frame and at the display thresholds, the errors
+that break an offside decision: an official (or another non-player)
+shown as a player or goalkeeper, which could become the second-last
+defender; a player or goalkeeper shown as an official or other person,
+which removes a defender; and a person shown twice, which can make one
+defender count as two. Shown people are matched to annotated people
+class-blind (IoU 0.5, by score); a shown person that is unmatched but
+overlaps an already matched annotation by IoU 0.5 is a duplicate.
 """
 
 from __future__ import annotations
@@ -26,6 +35,10 @@ from ..detection.classes import PERSON_CLASSES
 from ..detection.masks import iou as box_iou
 
 PEOPLE = "people"
+#: Annotated roles that must never be counted as players, and the classes
+#: that count as players, for the offside errors.
+NOT_PLAYERS = frozenset({"referee", "other_person"})
+PLAYERS = frozenset({"player", "goalkeeper"})
 #: Box-height bands, as a fraction of the frame height, for recall by size.
 SIZE_BANDS: tuple[tuple[str, float, float], ...] = (
     ("small (< 5% of frame height)", 0.0, 0.05),
@@ -169,6 +182,8 @@ class DetectionTally:
     #: matched in ``people``.
     role_pairs: list[tuple[str, str, float]] = field(default_factory=list)
     frames: int = 0
+    #: Per frame, the person predictions and annotations, for ``offside``.
+    people_frames: list[tuple[list[Box], list[Box]]] = field(default_factory=list)
 
     def add(self, predictions: Sequence[Box], truths: Sequence[Box], frame_height: int) -> None:
         self.frames += 1
@@ -184,6 +199,46 @@ class DetectionTally:
         for p, m in zip(people_p, matched):
             if m is not None:
                 self.role_pairs.append((p.class_name, people_t[m].class_name, p.score))
+        self.people_frames.append((list(people_p), list(people_t)))
+
+    def offside(self, thresholds: dict[str, float]) -> dict:
+        """Frame-level errors that break an offside decision, with each
+        prediction shown at its class's threshold (see the module notes)."""
+        frames = official = lost = duplicated = either = 0
+        counts = {"officials_as_players": 0, "players_lost": 0, "duplicates": 0}
+        for predictions, truths in self.people_frames:
+            frames += 1
+            shown = [p for p in predictions if p.score >= thresholds.get(p.class_name, 0.0)]
+            matched = match_frame(shown, truths, self.iou)
+            a = b = c = 0
+            for p, m in zip(shown, matched):
+                if m is None:
+                    continue
+                truth = truths[m].class_name
+                if truth in NOT_PLAYERS and p.class_name in PLAYERS:
+                    a += 1
+                if truth in PLAYERS and p.class_name in NOT_PLAYERS:
+                    b += 1
+            taken = {m for m in matched if m is not None}
+            if taken:
+                spare = [p for p, m in zip(shown, matched) if m is None]
+                if spare:
+                    overlap = box_iou(np.array([p.as_list() for p in spare]),
+                                      np.array([truths[j].as_list() for j in sorted(taken)]))
+                    c = int((overlap.max(1) >= self.iou).sum())
+            counts["officials_as_players"] += a
+            counts["players_lost"] += b
+            counts["duplicates"] += c
+            official += a > 0
+            lost += b > 0
+            duplicated += c > 0
+            either += (a + b + c) > 0
+        rate = (lambda k: k / frames) if frames else (lambda k: None)
+        return {"frames": frames, **counts,
+                "frames_official_as_player": official, "frames_player_lost": lost,
+                "frames_duplicate": duplicated, "frames_any": either,
+                "rate_official_as_player": rate(official), "rate_player_lost": rate(lost),
+                "rate_duplicate": rate(duplicated), "rate_any": rate(either)}
 
     def summary(self, thresholds: dict[str, float] | None = None) -> dict:
         """AP per class, the best-F1 threshold, and the scores at
@@ -209,4 +264,5 @@ class DetectionTally:
             if score >= chosen_by_class.get(predicted, 0.0):
                 row = roles.setdefault(predicted, {})
                 row[truth] = row.get(truth, 0) + 1
-        return {"frames": self.frames, "iou": self.iou, "classes": out, "roles": roles}
+        return {"frames": self.frames, "iou": self.iou, "classes": out, "roles": roles,
+                "offside": self.offside(chosen_by_class)}

@@ -8,10 +8,13 @@ import {
   detectionDebugUrl,
   getDetections,
   getDetectionStatus,
+  resetRole,
   runDetection,
+  setRole,
   warmUpDetection,
   type DetectionRecord,
   type DetectionStatus,
+  type PersonRole,
 } from './detection-api';
 import {
   CLASS_COLOUR,
@@ -19,10 +22,14 @@ import {
   CLASS_ORDER,
   countByClass,
   isShown,
+  kitGroupLabel,
+  personAt,
+  RULE_LABEL,
   runnerUp,
   thresholdFor,
 } from './detection';
 import { DetectionOverlay, type DetectionLayers } from './DetectionOverlay';
+import { RoleMenu } from './RoleMenu';
 import '../video/video.css';
 import './detection.css';
 
@@ -49,6 +56,11 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
   const [measured, setMeasured] = useState(true);
   const [minimum, setMinimum] = useState(0.5);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** The role menu: which person, and where the click was in the frame area. */
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; w: number; h: number } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const area = useRef<HTMLDivElement>(null);
+  const lastClick = useRef({ x: 0, y: 0, w: 0, h: 0 });
   const src = useLoadedImage(incidentFrameUrl(incident.id));
   const { width, height } = incident.frame_image;
 
@@ -58,12 +70,32 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
     try {
       setRecord(await runDetection(incident.id));
       setSelectedId(null);
+      setMenu(null);
     } catch (err) {
       setError(message(err));
     } finally {
       setRunning(false);
     }
   }, [incident.id]);
+
+  const changeRole = useCallback(
+    async (detectionId: string, role: PersonRole | null) => {
+      setSaving(true);
+      setError(null);
+      try {
+        setRecord(
+          role === null ? await resetRole(incident.id, detectionId) : await setRole(incident.id, detectionId, role),
+        );
+        setMenu(null);
+      } catch (err) {
+        setError(message(err));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [incident.id],
+  );
+  const closeMenu = useCallback(() => setMenu(null), []);
 
   const result = record?.result ?? null;
   const detector = result?.detector ?? null;
@@ -76,29 +108,71 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
     return [on, off];
   }, [result, useMeasured, minimum]);
   const counts = countByClass(shown);
+  const shownIds = useMemo(() => new Set(shown.map((d) => d.id)), [shown]);
+  const menuDetection = menu === null ? null : (result?.detections.find((d) => d.id === menu.id) ?? null);
+  // A faint person picked from the frame is drawn while its menu is open.
+  const drawnShown = menuDetection && !shownIds.has(menuDetection.id) ? [...shown, menuDetection] : shown;
+
+  const pick = (point: { x: number; y: number }) => {
+    if (result === null) return;
+    const hit = personAt(result.detections, point, shownIds);
+    setSelectedId(hit?.id ?? null);
+    setMenu(hit === null ? null : { id: hit.id, ...lastClick.current });
+  };
   const classes = CLASS_ORDER.filter((c) => detector?.classes.includes(c) || counts.has(c));
 
   return (
     <div className="detection">
       <div className="detection__frame">
-        <FrameViewport
-          src={src}
-          width={width}
-          height={height}
-          alt={`Stored frame of ${incident.video.file_name}`}
-          overlay={
-            result !== null ? (
-              <DetectionOverlay
-                width={width}
-                height={height}
-                shown={shown}
-                faint={showBelow ? faint : []}
-                layers={layers}
-                selectedId={selectedId}
-              />
-            ) : undefined
-          }
-        />
+        <div
+          ref={area}
+          className="detection__frame-area"
+          onPointerUpCapture={(event) => {
+            const rect = area.current?.getBoundingClientRect();
+            if (rect) {
+              lastClick.current = {
+                x: event.clientX - rect.left,
+                y: event.clientY - rect.top,
+                w: rect.width,
+                h: rect.height,
+              };
+            }
+          }}
+        >
+          <FrameViewport
+            src={src}
+            width={width}
+            height={height}
+            alt={`Stored frame of ${incident.video.file_name}`}
+            onPick={result !== null ? pick : undefined}
+            overlay={
+              result !== null ? (
+                <DetectionOverlay
+                  width={width}
+                  height={height}
+                  shown={drawnShown}
+                  faint={showBelow ? faint.filter((d) => d.id !== menuDetection?.id) : []}
+                  layers={layers}
+                  selectedId={selectedId}
+                />
+              ) : undefined
+            }
+          />
+          {menu !== null && menuDetection !== null ? (
+            <RoleMenu
+              detection={menuDetection}
+              x={menu.x}
+              y={menu.y}
+              areaWidth={menu.w}
+              areaHeight={menu.h}
+              shown={shownIds.has(menuDetection.id)}
+              busy={saving}
+              onChoose={(role) => void changeRole(menuDetection.id, role)}
+              onReset={() => void changeRole(menuDetection.id, null)}
+              onClose={closeMenu}
+            />
+          ) : null}
+        </div>
         <p className="frame-panel__note">
           Frame {incident.timing.frame_index} (PTS {incident.timing.pts}), {width}×{height} px. Boxes and
           masks are in these original pixels.
@@ -147,6 +221,19 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                 </li>
               ))}
             </ul>
+            <p className="frame-panel__note" role="note" aria-label="Correcting roles">
+              Click a person on the frame to change their role.
+            </p>
+            {result.kit_check ? (
+              <p className="frame-panel__note" role="note" aria-label="Kit check">
+                Roles were checked against the kits in the frame: {result.kit_check.changed} of{' '}
+                {result.kit_check.people} changed from the network’s label;{' '}
+                {result.kit_check.kit_groups} team kit{result.kit_check.kit_groups === 1 ? '' : 's'} found.
+                {result.kit_check.positions
+                  ? ' Pitch positions from this frame’s calibration told goalkeepers from referees.'
+                  : ' Calibrate this frame and detect again to tell goalkeepers from referees by where they stand.'}
+              </p>
+            ) : null}
             <fieldset className="detection__options">
               <legend>Show</legend>
               {(['boxes', 'masks', 'labels'] as const).map((key) => (
@@ -197,6 +284,9 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   <th scope="col">Class</th>
                   <th scope="col">Score</th>
                   <th scope="col">Next class</th>
+                  <th scope="col" title="The frame's main kit groups (the teams); – for a kit in neither">
+                    Kit
+                  </th>
                   <th scope="col">Box (px)</th>
                   <th scope="col">Mask</th>
                 </tr>
@@ -225,7 +315,26 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                           (was {d.role_limited_from})
                         </span>
                       ) : null}
+                      {d.source === 'corrected' && d.automatic_class ? (
+                        <span className="frame-panel__note" title="Set by you">
+                          {' '}
+                          (set by you; was {d.automatic_class})
+                        </span>
+                      ) : d.network_class ? (
+                        <span className="frame-panel__note" title="Changed by the kit check">
+                          {' '}
+                          (network: {d.network_class}
+                          {d.role_rule ? `; ${RULE_LABEL[d.role_rule]}` : ''})
+                        </span>
+                      ) : null}
+                      {d.merged_duplicates ? (
+                        <span className="frame-panel__note" title="Duplicate detections of this person merged into it">
+                          {' '}
+                          (+{d.merged_duplicates} merged)
+                        </span>
+                      ) : null}
                     </td>
+                    <td>{kitGroupLabel(d.kit_group)}</td>
                     <td>
                       {Math.round(d.box.x_min)}, {Math.round(d.box.y_min)} – {Math.round(d.box.x_max)},{' '}
                       {Math.round(d.box.y_max)}

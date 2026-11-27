@@ -3,8 +3,18 @@
 ``POST /api/incidents/{id}/detection`` runs the detector on the incident's
 stored frame (the original video frame at full resolution) and saves the
 result beside it as ``detections.json``, with a debug image (``GET
-.../detection/debug.png``). Running it again replaces both. Every box and
-mask is in the frame's original pixels.
+.../detection/debug.png``). Running it again replaces both, keeping the
+user's role corrections on the people they still match. Every box and mask
+is in the frame's original pixels.
+
+When the incident has a calibration of this same frame, the detector gets
+each person's pitch position, which tells goalkeepers (in a penalty area)
+from referees. Calibrating after detecting does not change saved
+detections: detect again.
+
+``PUT .../detection/detections/{detection_id}/role`` sets a person's role
+by hand (player, goalkeeper, referee or other person); ``DELETE`` on the
+same path goes back to the automatic role (``detection_corrections``).
 """
 
 from __future__ import annotations
@@ -15,8 +25,11 @@ from fastapi.responses import FileResponse
 from backend.vision.detection.overlay import png
 
 from .automatic_calibration import read_frame
-from .detection_models import DetectionFrame, DetectionRecord, DetectionStatus
-from .detection_service import DetectionService, DetectionUnavailable
+from .calibration_models import CalibrationRecord
+from .detection_corrections import CorrectionError, carry_over, set_role
+from .detection_models import DetectionFrame, DetectionRecord, DetectionStatus, RoleChange
+from .detection_service import DetectionService, DetectionUnavailable, pitch_frame
+from .incident_models import IncidentRecord
 from .incident_store import DETECTIONS_DEBUG_NAME, IncidentNotFoundError, IncidentStore, now_utc
 
 router = APIRouter(tags=["detection"])
@@ -51,24 +64,89 @@ def detect_incident(incident_id: str, request: Request) -> DetectionRecord:
         frame_path = store.frame_path(incident_id)
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
+    calibration = _calibration_of_frame(store, incident)
     try:
-        result = _service(request).detect(frame_path)
+        result = _service(request).detect(frame_path, pitch_frame(calibration) if calibration else None)
     except DetectionUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
     if result.image.pixel_sha256 != incident.frame_image.pixel_sha256:
         # The stored PNG is lossless, so this means the file was changed.
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "The stored frame image does not match the incident's pixel hash.")
+    corrected_at = None
+    previous = _previous(store, incident_id, incident)
+    if previous is not None:
+        result, lost = carry_over(previous.result, result)
+        if any(d.source == "corrected" for d in result.detections):
+            corrected_at = previous.corrected_at
+        if lost:
+            note = (f"{lost} earlier role correction{'s' if lost > 1 else ''} could not be matched to the new "
+                    f"detections and {'were' if lost > 1 else 'was'} dropped.")
+            result = result.model_copy(update={"warnings": [*result.warnings, note]})
     record = DetectionRecord(
         incident_id=incident_id,
         created_at=now_utc(),
         frame=DetectionFrame(pts=incident.timing.pts, time_exact=incident.timing.time_exact,
                              frame_index=incident.timing.frame_index,
                              pixel_sha256=incident.frame_image.pixel_sha256),
+        calibration_updated_at=calibration.updated_at if calibration is not None else None,
+        corrected_at=corrected_at,
         result=result,
     )
     debug = png(read_frame(frame_path), result)
     return store.save_detections(record, debug)
+
+
+def _calibration_of_frame(store: IncidentStore, incident: IncidentRecord) -> CalibrationRecord | None:
+    """The incident's calibration, if it has one of this same frame."""
+    try:
+        calibration = store.get_calibration(incident.id)
+    except IncidentNotFoundError:
+        return None
+    frame = calibration.frame
+    if (frame.pts != incident.timing.pts or frame.width != incident.frame_image.width
+            or frame.height != incident.frame_image.height):
+        return None
+    return calibration
+
+
+def _previous(store: IncidentStore, incident_id: str, incident: IncidentRecord) -> DetectionRecord | None:
+    """The saved detections of this same frame, if any."""
+    try:
+        record = store.get_detections(incident_id)
+    except (IncidentNotFoundError, ValueError):
+        return None
+    return record if record.frame.pixel_sha256 == incident.frame_image.pixel_sha256 else None
+
+
+def _change_role(incident_id: str, detection_id: str, role, request: Request) -> DetectionRecord:
+    store = _store(request)
+    try:
+        record = store.get_detections(incident_id)
+        frame_path = store.frame_path(incident_id)
+    except IncidentNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No detections for this incident.") from None
+    try:
+        result = set_role(record.result, detection_id, role)
+    except KeyError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such detection.") from None
+    except CorrectionError as exc:
+        raise HTTPException(422, str(exc)) from None
+    corrected = any(d.source == "corrected" for d in result.detections)
+    record = record.model_copy(update={"result": result, "corrected_at": now_utc() if corrected else None})
+    return store.save_detections(record, png(read_frame(frame_path), result))
+
+
+@router.put("/api/incidents/{incident_id}/detection/detections/{detection_id}/role")
+def correct_role(incident_id: str, detection_id: str, body: RoleChange, request: Request) -> DetectionRecord:
+    """Set a detected person's role by hand."""
+    return _change_role(incident_id, detection_id, body.class_name, request)
+
+
+@router.delete("/api/incidents/{incident_id}/detection/detections/{detection_id}/role")
+def reset_role(incident_id: str, detection_id: str, request: Request) -> DetectionRecord:
+    """Undo a hand correction: back to the automatic role."""
+    return _change_role(incident_id, detection_id, None, request)
 
 
 @router.get("/api/incidents/{incident_id}/detection")

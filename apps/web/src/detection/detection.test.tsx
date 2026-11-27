@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Detection, DetectionRecord, DetectionStatus, DetectorInfo } from './detection-api';
-import { isShown, maskPath, runnerUp, thresholdFor } from './detection';
+import { isShown, kitGroupLabel, maskPath, personAt, runnerUp, thresholdFor } from './detection';
 import { DetectionView } from './DetectionView';
 
 const ID = 'inc_' + 'b'.repeat(32);
@@ -89,6 +89,29 @@ describe('detection helpers', () => {
     expect(runnerUp(det('e', 'player', 0.4, 0))).toBeNull();
   });
 
+  it('finds the person under a click: shown before faint, then the smallest box, never the ball', () => {
+    const big = { ...det('big', 'player', 0.9, 100), box: { x_min: 90, y_min: 90, x_max: 140, y_max: 200 } };
+    const small = det('small', 'referee', 0.3, 100);
+    const ball = { ...det('ball', 'ball', 0.9, 100), box: { x_min: 105, y_min: 120, x_max: 110, y_max: 125 } };
+    const all = [big, small, ball];
+    expect(personAt(all, { x: 107, y: 122 }, new Set(['big', 'small', 'ball']))?.id).toBe('small');
+    expect(personAt(all, { x: 107, y: 122 }, new Set(['big']))?.id).toBe('big');
+    expect(personAt(all, { x: 135, y: 190 }, new Set())?.id).toBe('big');
+    expect(personAt(all, { x: 500, y: 500 }, new Set())).toBeNull();
+  });
+
+  it('always shows a role the user set', () => {
+    const faint = { ...det('d', 'referee', 0.2, 0), source: 'corrected' as const, automatic_class: 'player' as const };
+    expect(isShown(faint, DETECTOR, true, 0.9)).toBe(true);
+  });
+
+  it('names kit groups by letter', () => {
+    expect(kitGroupLabel(0)).toBe('A');
+    expect(kitGroupLabel(1)).toBe('B');
+    expect(kitGroupLabel(null)).toBe('–');
+    expect(kitGroupLabel(undefined)).toBe('–');
+  });
+
   it('draws a run of mask pixels as a strip in its column', () => {
     // 4 rows: column 0 has rows 1-2; the next run wraps from the end of column 1 into column 2.
     const path = maskPath({ encoding: 'coco_rle', size: [4, 3], counts: [1, 2, 4, 2, 3], area: 4 });
@@ -106,15 +129,39 @@ describe('detection helpers', () => {
 });
 
 let calls: string[] = [];
+let bodies: unknown[] = [];
+
+function withRole(rec: DetectionRecord, id: string, role: Detection['class_name'] | null): DetectionRecord {
+  return {
+    ...rec,
+    result: {
+      ...rec.result,
+      detections: rec.result.detections.map((d) => {
+        if (d.id !== id) return d;
+        if (role === null) return { ...d, class_name: d.automatic_class ?? d.class_name, source: 'automatic', automatic_class: null };
+        return { ...d, class_name: role, source: 'corrected', automatic_class: d.automatic_class ?? d.class_name };
+      }),
+    },
+  };
+}
 
 function mockApi(stored: DetectionRecord | null, status?: Partial<DetectionStatus>) {
   calls = [];
+  bodies = [];
+  let current = stored;
   const reply = (body: unknown, code = 200) => ({ ok: code < 400, status: code, statusText: '', json: async () => body });
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string, init?: RequestInit) => {
       const key = `${init?.method ?? 'GET'} ${String(input).split('?')[0]}`;
       calls.push(key);
+      const role = /^(PUT|DELETE) \/api\/incidents\/[^/]+\/detection\/detections\/([^/]+)\/role$/.exec(key);
+      if (role && current) {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { class_name: Detection['class_name'] }) : null;
+        bodies.push(body);
+        current = withRole(current, decodeURIComponent(role[2]), body?.class_name ?? null);
+        return reply(current);
+      }
       switch (key) {
         case 'GET /api/detection':
         case 'POST /api/detection/warm-up':
@@ -186,6 +233,100 @@ describe('the detection view', () => {
     expect(screen.getAllByTestId('detection-box')).toHaveLength(1);
     fireEvent.click(screen.getByRole('checkbox', { name: /below threshold/i }));
     expect(screen.getAllByTestId('detection-faint')).toHaveLength(3);
+  });
+
+  it('explains the kit check and marks the roles it changed', async () => {
+    const stored = record();
+    const [first, ...rest] = stored.result.detections;
+    const resolved: DetectionRecord = {
+      ...stored,
+      result: {
+        ...stored.result,
+        schema_version: 2,
+        detections: [
+          {
+            ...first,
+            class_name: 'referee',
+            network_class: 'player',
+            role_rule: 'odd_kit',
+            kit_group: null,
+            merged_duplicates: 1,
+          },
+          ...rest.map((d) => ({ ...d, kit_group: 0 })),
+        ],
+        kit_check: { people: 3, context: 3, kit_groups: 1, changed: 1, rules: ['team_kit', 'odd_kit'] },
+      },
+    };
+    mockApi(resolved);
+    render(<DetectionView />);
+    await openIncident();
+    const note = await screen.findByRole('note', { name: 'Kit check' });
+    expect(note).toHaveTextContent('1 of 3 changed');
+    expect(note).toHaveTextContent('1 team kit found');
+    const table = screen.getByRole('table');
+    expect(within(table).getByText(/network: player; kit matches neither team/)).toBeInTheDocument();
+    expect(within(table).getByText(/\+1 merged/)).toBeInTheDocument();
+  });
+
+  it('changes a role with a click on the person and a click on the role, and can undo it', async () => {
+    mockApi(record());
+    render(<DetectionView />);
+    await openIncident();
+    await screen.findByRole('button', { name: 'Detect again' });
+    const frame = document.querySelector('.frame-viewport') as HTMLElement;
+    // The 1280x720 frame drawn at 640x360: source pixel = 2 x screen pixel.
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}),
+    });
+    const click = (x: number, y: number) => {
+      fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: x, clientY: y });
+      fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: x, clientY: y });
+    };
+    // det_000 is the player whose box spans x 100-120, y 100-160.
+    click(55, 65);
+    const menu = await screen.findByRole('dialog', { name: 'Role of det_000' });
+    expect(within(menu).getByRole('button', { name: /Player/ })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(menu).getByRole('button', { name: /Referee/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls).toContain(`PUT /api/incidents/${ID}/detection/detections/det_000/role`);
+    expect(bodies.at(-1)).toEqual({ class_name: 'referee' });
+    const table = screen.getByRole('table');
+    expect(within(table).getByText(/set by you; was player/)).toBeInTheDocument();
+
+    // Open it again and go back to the automatic role.
+    click(55, 65);
+    const again = await screen.findByRole('dialog', { name: 'Role of det_000' });
+    expect(within(again).getByText(/Set by you \(was Player\)/)).toBeInTheDocument();
+    fireEvent.click(within(again).getByRole('button', { name: 'Back to automatic' }));
+    await waitFor(() => expect(within(table).queryByText(/set by you/)).toBeNull());
+    expect(calls).toContain(`DELETE /api/incidents/${ID}/detection/detections/det_000/role`);
+
+    // Clicking where nobody was detected opens nothing; Escape closes the menu.
+    click(600, 300);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('lets a faintly detected person be given a role, which then shows them', async () => {
+    mockApi(record());
+    render(<DetectionView />);
+    await openIncident();
+    await screen.findByRole('button', { name: 'Detect again' });
+    expect(await screen.findAllByTestId('detection-box')).toHaveLength(3);
+    const frame = document.querySelector('.frame-viewport') as HTMLElement;
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}),
+    });
+    // det_003 (player 0.30) is under its 0.50 threshold, at x 700-720.
+    fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 355, clientY: 65 });
+    fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 355, clientY: 65 });
+    const menu = await screen.findByRole('dialog', { name: 'Role of det_003' });
+    expect(within(menu).getByText(/low score/)).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 355, clientY: 65 });
+    fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 355, clientY: 65 });
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Referee/ }));
+    await waitFor(() => expect(screen.getAllByTestId('detection-box')).toHaveLength(4));
   });
 
   it('shows why roles are missing with the pretrained model', async () => {

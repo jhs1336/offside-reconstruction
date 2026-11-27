@@ -8,7 +8,11 @@ Expected layout (the unzipped ``SN-GSR-2025`` splits)::
 Each clip is 30 s of broadcast video at 25 fps, 1920x1080. Every frame is
 labelled with a box (``bbox_image``, pixels, top-left ``x, y`` and ``w, h``)
 for each player, goalkeeper, referee (including assistants), other person
-on or by the pitch, and the ball. Spectators, staff off the field of play
+on or by the pitch, and the ball. Players and goalkeepers also have a team
+(``left`` or ``right``), and most boxes the pitch position of their bottom
+centre (``bbox_pitch``: metres from the centre spot, ``x`` along the length,
+``y`` across). The clips of a split come from only three matches
+(``info.game_id``). Spectators, staff off the field of play
 and people in replays' picture-in-picture are not labelled, so a detection
 of them counts as a false positive: those people are not relevant here.
 
@@ -49,6 +53,10 @@ class GsrBox:
     x_max: float
     y_max: float
     track_id: int | None = None
+    #: ``left`` or ``right`` for players and goalkeepers.
+    team: str | None = None
+    #: The box's bottom centre on the pitch (metres from the centre spot).
+    pitch: tuple[float, float] | None = None
 
     def as_list(self) -> list[float]:
         return [self.x_min, self.y_min, self.x_max, self.y_max]
@@ -89,9 +97,12 @@ def read_sequence(folder: Path) -> list[GsrFrame]:
         b = a["bbox_image"]
         if b["w"] <= 0 or b["h"] <= 0:
             continue
+        on_pitch = a.get("bbox_pitch") or {}
+        x, y = on_pitch.get("x_bottom_middle"), on_pitch.get("y_bottom_middle")
         boxes.setdefault(str(a["image_id"]), []).append(
             GsrBox(cls, float(b["x"]), float(b["y"]), float(b["x"] + b["w"]), float(b["y"] + b["h"]),
-                   a.get("track_id")))
+                   a.get("track_id"), (a.get("attributes") or {}).get("team"),
+                   (float(x), float(y)) if x is not None and y is not None else None))
     frames = []
     for i, image in enumerate(labels["images"]):
         if not image.get("is_labeled", True) or not image.get("has_labeled_person", True):

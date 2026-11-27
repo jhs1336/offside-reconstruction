@@ -13,8 +13,10 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.api.calibration_models import CalibrationFrame, CalibrationRecord
 from backend.api.detection_service import DetectionService
 from backend.api.main import app
+from backend.vision.calibration.models import PitchDimensions
 from backend.vision.detection import (
     BoundingBox,
     Detection,
@@ -35,12 +37,14 @@ class FakeDetector:
     def __init__(self) -> None:
         self.calls = 0
         self.loaded = False
+        self.pitch = None
 
     def load(self) -> None:
         self.loaded = True
 
-    def detect(self, image_rgb: np.ndarray) -> FrameDetections:
+    def detect(self, image_rgb: np.ndarray, pitch=None) -> FrameDetections:
         self.calls += 1
+        self.pitch = pitch
         height, width = image_rgb.shape[:2]
         mask = np.zeros((height, width), bool)
         mask[20:60, 30:50] = True
@@ -141,3 +145,57 @@ def test_unavailable_detector_is_a_503(client: TestClient) -> None:
     client.app.state.detection = DetectionService(broken, roles=lambda: False)  # type: ignore[attr-defined]
     response = client.post(f"/api/incidents/{incident['id']}/detection")
     assert response.status_code == 503 and "no weights" in response.json()["detail"]
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_role_set_by_hand_is_saved_undone_and_kept_when_detecting_again(client: TestClient) -> None:
+    incident = _incident(client)
+    base = f"/api/incidents/{incident['id']}/detection"
+    assert client.put(f"{base}/detections/det_000/role", json={"class_name": "referee"}).status_code == 404
+    client.post(base)
+    response = client.put(f"{base}/detections/det_000/role", json={"class_name": "referee"})
+    assert response.status_code == 200, response.text
+    record = response.json()
+    keeper = record["result"]["detections"][0]
+    assert (keeper["class_name"], keeper["source"], keeper["automatic_class"]) == ("referee", "corrected", "goalkeeper")
+    assert record["corrected_at"] is not None and client.get(base).json() == record
+    assert client.put(f"{base}/detections/det_001/role", json={"class_name": "player"}).status_code == 422  # the ball
+    assert client.put(f"{base}/detections/det_000/role", json={"class_name": "coach"}).status_code == 422
+    assert client.put(f"{base}/detections/det_999/role", json={"class_name": "player"}).status_code == 404
+
+    # Detecting again keeps the correction on the same person.
+    again = client.post(base).json()
+    assert again["result"]["detections"][0]["class_name"] == "referee"
+    assert again["result"]["detections"][0]["source"] == "corrected" and again["corrected_at"] is not None
+
+    undone = client.delete(f"{base}/detections/det_000/role").json()
+    assert undone["result"]["detections"][0]["class_name"] == "goalkeeper"
+    assert undone["result"]["detections"][0]["source"] == "automatic" and undone["corrected_at"] is None
+
+
+def _calibration(incident: dict, pts: int) -> CalibrationRecord:
+    """1 px per metre, pitch origin (left goal line, top touchline) at pixel (10, 20), no lens."""
+    width, height = incident["frame_image"]["width"], incident["frame_image"]["height"]
+    return CalibrationRecord(
+        incident_id=incident["id"], updated_at=datetime(2026, 11, 26, tzinfo=timezone.utc),
+        frame=CalibrationFrame(video_id=incident["video"]["video_id"], pts=pts, time_exact="0", frame_index=0,
+                               width=width, height=height),
+        dimensions=PitchDimensions(), points=[],
+        homography_pitch_to_image=[[1.0, 0.0, 10.0], [0.0, 1.0, 20.0], [0.0, 0.0, 1.0]],
+        homography_image_to_pitch=[[1.0, 0.0, -10.0], [0.0, 1.0, -20.0], [0.0, 0.0, 1.0]])
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_the_frame_calibration_places_people_on_the_pitch(client: TestClient) -> None:
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/detection"
+    store = client.app.state.incident_store  # type: ignore[attr-defined]
+    fake = client.fake  # type: ignore[attr-defined]
+    client.post(url)
+    assert fake.pitch is None
+    store.save_calibration(_calibration(incident, incident["timing"]["pts"] + 1))  # another frame: not used
+    assert client.post(url).json()["calibration_updated_at"] is None and fake.pitch is None
+    store.save_calibration(_calibration(incident, incident["timing"]["pts"]))
+    assert client.post(url).json()["calibration_updated_at"] is not None
+    centred = fake.pitch.to_pitch(np.array([[62.5, 54.0], [10.0, 20.0]]))
+    assert np.allclose(centred, [[0.0, 0.0], [-52.5, -34.0]]) and fake.pitch.geometry.length == 105.0

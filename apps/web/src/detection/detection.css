@@ -111,3 +111,52 @@
 .detection a {
   color: #93c5fd;
 }
+
+.detection__frame-area {
+  position: relative;
+}
+
+.role-menu {
+  position: absolute;
+  z-index: 5;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(15, 18, 24, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+}
+
+.role-menu__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.role-menu__close {
+  padding: 0 6px;
+  line-height: 1.2;
+}
+
+.role-menu__note {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.8;
+}
+
+.role-menu__options {
+  display: grid;
+  gap: 4px;
+}
+
+.role-menu__options button {
+  text-align: left;
+}
+
+.role-menu__options button[aria-pressed='true'] {
+  outline: 2px solid rgba(255, 255, 255, 0.7);
+}

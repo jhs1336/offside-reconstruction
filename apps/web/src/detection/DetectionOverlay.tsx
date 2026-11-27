@@ -89,7 +89,7 @@ export function DetectionOverlay({ width, height, shown, faint, layers, selected
                 strokeWidth={2.5 * unit}
                 paintOrder="stroke"
               >
-                {`${d.class_name} ${d.confidence.toFixed(2)}`}
+                {`${d.class_name} ${d.confidence.toFixed(2)}${d.source === 'corrected' ? ' ✎' : ''}`}
               </text>
             ) : null}
           </g>

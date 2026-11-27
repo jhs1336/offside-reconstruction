@@ -41,6 +41,14 @@ between roles, and precision and recall by box size at per-class
 thresholds. Thresholds are chosen on ``valid`` (best F1) and applied to
 ``test`` with ``--thresholds-from`` (see ``detection_benchmark``).
 
+    uv run python -m backend.vision.evaluation roles --report REPORT [--thresholds-from PROCESSED]
+        [--no-merge] [--no-kit-check] [--no-odd-kit] [--role-limits referee=2] [--out FILE]
+
+``roles`` applies the detector's post-processing (duplicate merging, the
+kit check of roles) to a ``detection`` report and scores it match by
+match, with the errors that break an offside decision (see
+``role_benchmark``).
+
 ``tracking`` benchmarks the camera tracker (``camera_tracking``) on a
 broadcast clip whose shot boundaries are given (``--cuts``: the last frame
 of each shot and the first of the next, e.g. ``158:159``; a gradual
@@ -126,11 +134,19 @@ def main(argv: list[str] | None = None) -> int:
     from .detection_benchmark import add_arguments as _detection_arguments
 
     _detection_arguments(det)
+    rol = sub.add_parser("roles", help="Score duplicate merging and the kit check per GSR match.")
+    from .role_benchmark import add_arguments as _role_arguments
+
+    _role_arguments(rol)
     args = parser.parse_args(argv)
     if args.command == "detection":
         from .detection_benchmark import main as _detection
 
         return _detection(args)
+    if args.command == "roles":
+        from .role_benchmark import main as _roles
+
+        return _roles(args)
     if args.command == "tracking":
         return _tracking(args)
     if args.command == "acceptance":

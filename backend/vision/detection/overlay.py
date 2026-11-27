@@ -1,8 +1,10 @@
 """The debug image of a frame's detections.
 
 Each detection is drawn in its class colour over the frame: its mask, if
-any, as a translucent fill; its box; and a label with its class, score and
-ID. A panel lists the counts per class, the detector and any warnings.
+any, as a translucent fill; its box; and a label with its class and score,
+and the network's own class when the kit check changed it ("referee 0.77
+<player"). A panel lists the counts per class, the detector, what the kit
+check changed and any warnings.
 Detections below their class's display threshold are drawn dashed and
 faint when ``show_below`` is set, else left out.
 """
@@ -29,7 +31,10 @@ COLOURS: dict[str, tuple[int, int, int]] = {
 
 def shown(result: FrameDetections, detection: Detection) -> bool:
     """Whether a detection clears its class's measured display threshold
-    (every kept detection does when none was measured)."""
+    (every kept detection does when none was measured). A role the user
+    corrected is always shown."""
+    if detection.source == "corrected":
+        return True
     thresholds = result.detector.thresholds or {}
     return detection.confidence >= thresholds.get(detection.class_name, 0.0)
 
@@ -76,6 +81,10 @@ def draw(image_bgr: np.ndarray, result: FrameDetections, show_below: bool = True
             _dashed_rect(out, p0, p1, colour, max(1, thickness - 1))
             continue
         label = f"{d.class_name} {d.confidence:.2f}"
+        if d.source == "corrected":
+            label += " (corrected)"
+        elif d.network_class is not None:
+            label += f" <{d.network_class}"
         (tw, th), base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font, 1)
         ty = p0[1] - 3 if p0[1] - th - 4 > 0 else p1[1] + th + 3
         cv2.rectangle(out, (p0[0], ty - th - 2), (p0[0] + tw + 2, ty + base - 1), (0, 0, 0), -1)
@@ -100,6 +109,10 @@ def _panel(out: np.ndarray, result: FrameDetections, unit: float) -> None:
     for cls in DETECTION_CLASSES:
         if cls in result.detector.classes or counts[cls]:
             lines.append((f"{cls}: {counts[cls]}", COLOURS[cls]))
+    if result.kit_check is not None:
+        k = result.kit_check
+        lines.append((f"kit check ({', '.join(k.rules)}): {k.changed} of {k.people} roles changed, "
+                      f"{k.kit_groups} team kit(s) found", (230, 230, 230)))
     threshold_note = "measured thresholds" if result.detector.thresholds else "no measured thresholds"
     lines.append((f"below threshold (dashed): {below}; kept >= {result.detector.keep_threshold:.2f}, "
                   f"{threshold_note}", (170, 170, 170)))

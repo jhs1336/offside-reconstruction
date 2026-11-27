@@ -17,15 +17,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from backend.vision.calibration.hybrid_calibration.models import map_image_to_pitch
 from backend.vision.detection import (
     FrameDetections,
+    PitchFrame,
+    PitchGeometry,
     PlayerDetector,
     RFDetrDetector,
     default_settings,
 )
-from backend.vision.detection.detector import ROLE_CHECKPOINT
+from backend.vision.detection.detector import role_checkpoint
 
 from .automatic_calibration import read_frame
+from .calibration_models import CalibrationRecord
 from .detection_models import DetectionStatus
 
 
@@ -33,8 +37,22 @@ class DetectionUnavailable(RuntimeError):
     """Detection cannot run here; the message is for the user."""
 
 
+def pitch_frame(calibration: CalibrationRecord) -> PitchFrame:
+    """Image points to pitch metres centred on the centre spot, through a
+    stored calibration (its homography and lens)."""
+    h = calibration.homography_pitch_to_image
+    width, height = calibration.frame.width, calibration.frame.height
+    d = calibration.dimensions
+
+    def to_pitch(points: np.ndarray) -> np.ndarray:
+        pitch = map_image_to_pitch(h, calibration.lens_k, width, height, np.asarray(points, np.float64))
+        return pitch - np.array([d.length / 2, d.width / 2])
+
+    return PitchFrame(to_pitch, PitchGeometry.of(d))
+
+
 def _role_model_installed() -> bool:
-    return ROLE_CHECKPOINT.is_file() and ROLE_CHECKPOINT.with_suffix(".json").is_file()
+    return role_checkpoint() is not None
 
 
 def _default_factory() -> PlayerDetector:
@@ -95,8 +113,11 @@ class DetectionService:
         finally:
             self._warming = False
 
-    def detect(self, frame_path: Path) -> FrameDetections:
+    def detect(self, frame_path: Path, pitch: PitchFrame | None = None) -> FrameDetections:
+        """Detect in a stored frame; ``pitch`` (from the frame's calibration)
+        lets the detector use pitch positions to tell goalkeepers from
+        referees."""
         image = cv2.cvtColor(read_frame(frame_path), cv2.COLOR_BGR2RGB)
         with self._lock:
             detector = self._load()
-            return detector.detect(image)
+            return detector.detect(image, pitch=pitch)

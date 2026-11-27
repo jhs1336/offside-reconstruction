@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from backend.vision.detection import FrameDetections
+from backend.vision.detection.classes import DetectionClass
 
 SCHEMA_VERSION = 1
 
@@ -33,7 +34,18 @@ class DetectionRecord(_Model):
     incident_id: str
     created_at: datetime
     frame: DetectionFrame
+    #: When the calibration whose pitch positions were used was saved;
+    #: ``None`` when the frame had no calibration.
+    calibration_updated_at: datetime | None = None
+    #: When the user last corrected a role (``None``: never).
+    corrected_at: datetime | None = None
     result: FrameDetections
+
+
+class RoleChange(_Model):
+    """A person's role as the user says it is."""
+
+    class_name: DetectionClass
 
 
 class DetectionStatus(_Model):

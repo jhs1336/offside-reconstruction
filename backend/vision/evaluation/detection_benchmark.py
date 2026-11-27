@@ -50,32 +50,57 @@ def run(detector: PlayerDetector, frames: Sequence[GsrFrame],
     return {"detector": info, "frames": rows, "seconds": round(time.perf_counter() - start, 1)}
 
 
-def limited(predictions: list[list], limits: dict[str, int]) -> list[list]:
-    """A report row's predictions with per-frame role limits applied."""
-    from ..detection.detector import apply_role_limits
+def as_detections(predictions: list[list]):
+    """A report row's predictions as ``Detection`` objects."""
     from ..detection.models import BoundingBox, Detection
 
-    detections = [Detection(id=str(k), class_name=p[0], confidence=p[1], model_label=p[0],
-                            box=BoundingBox(x_min=p[2], y_min=p[3], x_max=p[4], y_max=p[5]),
-                            class_scores=p[6] if len(p) > 6 and p[6] else None)
-                  for k, p in enumerate(predictions)]
-    return [[d.class_name, d.confidence, *d.box.as_list(), d.class_scores or {}]
-            for d in apply_role_limits(detections, limits)]
+    return [Detection(id=str(k), class_name=p[0], confidence=p[1], model_label=p[0],
+                      box=BoundingBox(x_min=p[2], y_min=p[3], x_max=p[4], y_max=p[5]),
+                      class_scores=p[6] if len(p) > 6 and p[6] else None)
+            for k, p in enumerate(predictions)]
 
 
-def tally(report: dict, iou: float = 0.5, limits: dict[str, int] | None = None) -> DetectionTally:
+def as_rows(detections) -> list[list]:
+    return [[d.class_name, d.confidence, *d.box.as_list(), d.class_scores or {}] for d in detections]
+
+
+def processed(predictions: list[list], limits: dict[str, int] | None = None,
+              duplicate_iou: float | None = None) -> list[list]:
+    """A report row's predictions with duplicates merged (``duplicates``)
+    and then per-frame role limits applied, as the detector would."""
+    from ..detection.detector import apply_role_limits
+    from ..detection.duplicates import merge_duplicates
+
+    detections = as_detections(predictions)
+    if duplicate_iou is not None:
+        detections = merge_duplicates(detections, duplicate_iou)
+    if limits:
+        detections = apply_role_limits(detections, limits)
+    return as_rows(detections)
+
+
+def limited(predictions: list[list], limits: dict[str, int]) -> list[list]:
+    """A report row's predictions with per-frame role limits applied."""
+    return processed(predictions, limits)
+
+
+def tally(report: dict, iou: float = 0.5, limits: dict[str, int] | None = None,
+          duplicate_iou: float | None = None) -> DetectionTally:
     out = DetectionTally(iou=iou)
     for row in report["frames"]:
-        rows = limited(row["predictions"], limits) if limits else row["predictions"]
+        rows = row["predictions"]
+        if limits or duplicate_iou is not None:
+            rows = processed(rows, limits, duplicate_iou)
         predictions = [Box(p[0], p[2], p[3], p[4], p[5], p[1]) for p in rows]
         truths = [Box(c, x0, y0, x1, y1) for c, x0, y0, x1, y1 in row["truths"]]
         out.add(predictions, truths, row["height"])
     return out
 
 
-def chosen_thresholds(report: dict, floor: float = 0.0, limits: dict[str, int] | None = None) -> dict[str, float]:
+def chosen_thresholds(report: dict, floor: float = 0.0, limits: dict[str, int] | None = None,
+                      duplicate_iou: float | None = None) -> dict[str, float]:
     """Per-class best-F1 thresholds of a report (the selection split)."""
-    t = tally(report, limits=limits)
+    t = tally(report, limits=limits, duplicate_iou=duplicate_iou)
     out = {}
     for name, cls in t.classes.items():
         best = cls.best_f1_threshold(floor)
@@ -85,8 +110,8 @@ def chosen_thresholds(report: dict, floor: float = 0.0, limits: dict[str, int] |
 
 
 def score_report(report: dict, thresholds: dict[str, float] | None = None,
-                 limits: dict[str, int] | None = None) -> dict:
-    return tally(report, limits=limits).summary(thresholds)
+                 limits: dict[str, int] | None = None, duplicate_iou: float | None = None) -> dict:
+    return tally(report, limits=limits, duplicate_iou=duplicate_iou).summary(thresholds)
 
 
 def parse_limits(text: str | None) -> dict[str, int] | None:
@@ -117,6 +142,15 @@ def format_summary(summary: dict) -> str:
         lines.append("roles of matched people (rows: predicted, columns: annotated): " + ", ".join(truths))
         for predicted, row in sorted(summary["roles"].items()):
             lines.append(f"  {predicted:<14}" + "".join(f"{row.get(t, 0):>9}" for t in truths))
+    o = summary.get("offside")
+    if o and o["frames"]:
+        lines.append(
+            f"offside errors, frames of {o['frames']}: official shown as player {o['frames_official_as_player']}"
+            f" ({pct(o['rate_official_as_player']).strip()}%), player shown as official {o['frames_player_lost']}"
+            f" ({pct(o['rate_player_lost']).strip()}%), duplicate {o['frames_duplicate']}"
+            f" ({pct(o['rate_duplicate']).strip()}%), any of these {o['frames_any']} ({pct(o['rate_any']).strip()}%);"
+            f" people: {o['officials_as_players']} officials as players, {o['players_lost']} players lost,"
+            f" {o['duplicates']} duplicates")
     return "\n".join(lines)
 
 
@@ -143,6 +177,8 @@ def add_arguments(parser) -> None:
                         help="Report (of another split) whose best-F1 thresholds to apply.")
     parser.add_argument("--role-limits", default=None,
                         help='Per-frame class limits applied before scoring, e.g. "referee=3,goalkeeper=2".')
+    parser.add_argument("--duplicate-iou", type=float, default=None,
+                        help="Merge same-kind boxes overlapping by this IoU before scoring (as the app does at 0.6).")
     parser.add_argument("--report", type=Path, default=None)
 
 
@@ -165,14 +201,16 @@ def main(args) -> int:
                 detection=ModelSpec(args.variant or "RFDETRMedium", args.weights,
                                     tuple(args.shape) if args.shape else None),
                 trained_on="fine-tuned" if args.weights else "COCO-pretrained (Roboflow)",
-                device=args.device, masks=False)
+                device=args.device, masks=False, duplicate_iou=None, kit_check=None)
         else:
             base = default_settings(args.device)
             spec = base.detection
             if args.shape:
                 spec = ModelSpec(spec.variant, spec.weights, tuple(args.shape))
+            # Raw network output (no merging, limits or kit check), so
+            # a report can be post-processed and scored again later.
             settings = RFDetrSettings(detection=spec, thresholds=base.thresholds, trained_on=base.trained_on,
-                                      device=args.device, masks=False)
+                                      device=args.device, masks=False, duplicate_iou=None, kit_check=None)
 
         def progress(done: int, total: int, seconds: float) -> None:
             if done % 100 == 0 or done == total:
@@ -182,12 +220,15 @@ def main(args) -> int:
         report.update({"split": args.split, "step": args.step, "offset": args.offset, "sequences": args.sequences})
 
     limits = parse_limits(args.role_limits)
+    merge = args.duplicate_iou
     thresholds = None
     if args.thresholds_from is not None:
-        thresholds = chosen_thresholds(json.loads(args.thresholds_from.read_text(encoding="utf-8")), limits=limits)
+        thresholds = chosen_thresholds(json.loads(args.thresholds_from.read_text(encoding="utf-8")), limits=limits,
+                                       duplicate_iou=merge)
         report["thresholds_from"] = str(args.thresholds_from)
     report["role_limits"] = limits
-    report["summary"] = score_report(report, thresholds, limits)
+    report["duplicate_iou"] = merge
+    report["summary"] = score_report(report, thresholds, limits, merge)
     print(f"{report.get('split', '?')} split; thresholds "
           f"{'chosen on ' + str(args.thresholds_from) if thresholds else 'best F1 on this split (selection only)'}")
     print(format_summary(report["summary"]))

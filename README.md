@@ -89,7 +89,7 @@ Weights live in `models/` at the repo root. The directory is gitignored (see `.g
 
 | Item | Status |
 |------|--------|
-|`models/` | In use: `models/semantic_markings/semantic_markings.pt` (trained locally, see [Learned semantic pitch-marking detection](#learned-semantic-pitch-marking-detection-experimental)); `models/rf_detr/` (RF-DETR's COCO weights, downloaded on first use, and the role detector `rf-detr-roles.pth` trained locally, see [Player detection](#player-detection)) |
+|`models/` | In use: `models/semantic_markings/semantic_markings.pt` (trained locally, see [Learned semantic pitch-marking detection](#learned-semantic-pitch-marking-detection-experimental)); `models/rf_detr/` (RF-DETR's COCO weights, downloaded on first use, and the role detectors `rf-detr-roles-v2.pth` and `rf-detr-roles.pth` trained locally, see [Player detection](#player-detection)) |
 | `scripts/download_models.py` | Planned |
 | Downloading checkpoints | Not implemented |
 | Model Configuration | To be determined |
@@ -287,19 +287,45 @@ uv run --no-sync python -m backend.vision.evaluation acceptance data/reports/val
 
 Whatever resizing a model does internally is undone first.
 
-**Two models:**
+**Models**, the first one installed being used:
 
-- **Role detector (the default when installed):** RF-DETR Medium fine-tuned on SoccerNet Game State Reconstruction. It tells players, goalkeepers, referees and others apart. Its masks come from RF-DETR's COCO segmentation model, matched to each box.
-- **COCO-pretrained RF-DETR Medium (the fallback):** finds people and the ball but not roles, and says so with every result.
+- **Retrained role detector** (`rf-detr-roles-v2.pth`). RF-DETR Medium fine-tuned on six matches of SoccerNet Game State Reconstruction, with every kit randomly recoloured in most training frames. Absolute kit colour stops being a cue, so the network has to tell a referee from a player by who else wears the same kit.
+- **First role detector** (`rf-detr-roles.pth`). The same network fine-tuned on three matches. It tells roles apart too, but labels by kit colour, so a referee in white can come out as a player.
+- **COCO-pretrained RF-DETR Medium** (the fallback). It finds people and the ball but not roles, and says so with every result.
+
+Masks come from RF-DETR's COCO segmentation model, matched to each box.
 
 RF-DETR's own COCO weights download into `models/rf_detr/` on first use. Each detection is shown in the app at a per-class threshold that was measured on the validation split.
+
+**After the network:**
+
+- **One detection per person.** Two network queries for the same person (often a goalkeeper as both "player" and "goalkeeper") are merged. The merged detection keeps both roles' scores.
+- **Kit check of roles** (on for the first role detector; its record's `kit_check` says so). Roles are checked against the kit colours of everyone in the frame:
+  - **Team kit:** four or more people in one kit cannot be officials.
+  - **Odd kit:** when both teams are in view and the network sees no referee, a "player" whose kit matches neither team becomes a referee or a goalkeeper. If the incident has a calibration of the frame, someone standing in a penalty area is a goalkeeper and anyone else a referee.
+  - **Keeper position** (with a calibration): a "goalkeeper" in an odd kit far from both penalty areas is a referee.
+
+  Each changed detection keeps the network's class and the rule that changed it. The check gives the retrained detector no gain, so it is off for it.
+
+**Measured** on SoccerNet GSR's three test matches, which the retrained detector never saw. Errors that break an offside decision are an official shown as a player, a player shown as an official, or someone shown twice.
+
+| Frames with such an error | |
+| --- | --- |
+| First detector as it was | 29.9% |
+| First detector with the kit check and a calibration | 13.1% |
+| **Retrained detector** | **4.6%** |
+
+With the retrained detector, referees came out as players 9 times and as goalkeepers 0 times, against 229 and 76 before. Most of what is left is duplicates.
+
+**Correcting a role.** Click a person on the frame and pick Player, Goalkeeper, Referee or Other person; no box drawing. A person found only with a low score can be clicked too, and is then shown. The correction is saved in `detections.json` (`source: "corrected"`, with the automatic role in `automatic_class`). It is kept when you detect again, on the new detection whose box overlaps the old one. *Back to automatic* undoes it.
 
 **In the app.** The **Player detection** view:
 
 - Choose a stored incident and press *Detect players and ball*. Detection runs on the stored frame and is saved beside it as `detections.json`, with a debug image, `detections_debug.png`.
 - The frame shows boxes, masks and labels.
 - The panel shows counts per class and the thresholds; you can lower the threshold or show what falls below it.
-- A table lists each detection with its next most likely class.
+- A table lists each detection with its next most likely class, its kit group (A or B, the frame's two team kits), and why its role differs from the network's (kit check or your correction).
+- Click a person to change their role (see above).
 
 The model loads in the background when the view opens (about 15 s). After that, a 1280×720 frame takes about 1 s on an Intel Arc 130V, including both networks, the masks and the debug image.
 
@@ -310,6 +336,8 @@ The model loads in the background when the view opens (about 15 s). After that, 
 | `POST /api/incidents/{id}/detection` | Detect in the stored frame and save the result |
 | `GET /api/incidents/{id}/detection` | The saved detections |
 | `GET /api/incidents/{id}/detection/debug.png` | The saved detections drawn over the frame |
+| `PUT /api/incidents/{id}/detection/detections/{detection_id}/role` | Set a person's role by hand: `{"class_name": "referee"}` |
+| `DELETE /api/incidents/{id}/detection/detections/{detection_id}/role` | Back to the automatic role |
 
 ```powershell
 # Detect in images: writes <name>.detections.png (and .detections.json) — role detector if installed, else COCO
@@ -321,16 +349,28 @@ uv run --no-sync python -m backend.vision.detection <images>... --pretrained   #
 
 **Dataset.** Download and unzip [SoccerNet GSR 2025](https://huggingface.co/datasets/SoccerNet/SN-GSR-2025) (GPL-3.0; about 30 GB for `train`, `valid` and `test`) into `data/samples/soccernet-gsr/<split>/`.
 
-**Training.** RF-DETR's own trainer needs PyTorch Lightning, which has no Intel XPU support, so `train` is a plain PyTorch loop around RF-DETR's network and loss. It writes `models/rf_detr/rf-detr-roles.pth` and a record of its settings, `rf-detr-roles.json`. Five epochs on every 10th training frame took about 3 hours on an Arc 130V.
+**Training.** RF-DETR's own trainer needs PyTorch Lightning, which has no Intel XPU support, so `train` is a plain PyTorch loop around RF-DETR's network and loss. It writes the weights (`--out`) and a record of the settings beside them.
 
-**Benchmark.** Choose thresholds on `valid`, then score `test` once with them.
+The retrained detector used:
+- `--recolour 0.6`: kit recolouring in 60% of frames;
+- `--extra-split valid`: training on `train` and `valid`, holding out every 4th `valid` clip for choosing the epoch and thresholds.
+
+Five epochs took about 4 hours on an Arc 130V.
+
+**Benchmark.** Choose thresholds on `valid`, then score `test` once with them. `evaluation detection` saves the raw network output; `evaluation roles` applies duplicate merging and the kit check to such a report and scores it match by match (GSR has only three matches per split, and role errors depend on the match).
 
 ```powershell
-uv run --no-sync python -m backend.vision.detection.train --epochs 5 --step 10 --batch 2 --accumulate 4
-uv run --no-sync python -m backend.vision.evaluation detection --split valid --report data/reports/detection-roles-valid.json
-uv run --no-sync python -m backend.vision.detection.train --thresholds data/reports/detection-roles-valid.json
-uv run --no-sync python -m backend.vision.evaluation detection --split test --thresholds-from data/reports/detection-roles-valid.json --report data/reports/detection-roles-test.json
+# Retrained role detector
+uv run --no-sync python -m backend.vision.detection.train --epochs 5 --step 15 --batch 2 --accumulate 4 --recolour 0.6 --extra-split valid --holdout-every 4 --out models/rf_detr/rf-detr-roles-v2.pth
+uv run --no-sync python -m backend.vision.evaluation detection --split valid --variant RFDETRMedium --weights models/rf_detr/rf-detr-roles-v2.pth --shape 544 960 --report data/reports/detection-roles-v2-valid.json
+uv run --no-sync python -m backend.vision.evaluation detection --split test --variant RFDETRMedium --weights models/rf_detr/rf-detr-roles-v2.pth --shape 544 960 --report data/reports/detection-roles-v2-test.json
+# Thresholds on the held-out valid clips (stored in the record, with kit_check off), then test per match
+uv run --no-sync python -m backend.vision.evaluation roles --report data/reports/detection-roles-v2-valid.json --held-out-clips models/rf_detr/rf-detr-roles-v2.json --no-kit-check --out data/reports/detection-v2-merge-heldout.json
+uv run --no-sync python -m backend.vision.detection.train --thresholds data/reports/detection-v2-merge-heldout.json --out models/rf_detr/rf-detr-roles-v2.pth
+uv run --no-sync python -m backend.vision.evaluation roles --report data/reports/detection-roles-v2-test.json --no-kit-check --thresholds-from data/reports/detection-v2-merge-heldout.json
 ```
+
+The first role detector's commands (training on `train` only, the kit check, `--positions` for GSR's pitch positions in place of a calibration) are in the experiment doc.
 
 Design, results and known failures are in [`docs/experiments/player-detection.md`](./docs/experiments/player-detection.md).
 

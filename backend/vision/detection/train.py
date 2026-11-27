@@ -6,6 +6,22 @@ replaces the class head with the project's five role classes
 (``classes.ROLE_LABELS``) and trains on GSR ``train`` clips, choosing the
 checkpoint on ``valid`` clips; ``test`` is left for the final benchmark.
 
+**Kit recolouring.** A detector trained on three matches learns their kits:
+"black or yellow means referee", "white means player". With
+``--recolour P``, each training frame is, with probability P, recoloured
+kit by kit: every team's players, each goalkeeper and the referees get
+their own random hue shift and saturation change (and sometimes a tint of
+white, grey or black kits, or a light/dark swap), applied to the
+non-grass, non-skin pixels of their boxes. Absolute kit colours stop being
+a cue, while "who wears the same kit as whom" stays true, which is the
+cue that tells a referee from a player.
+
+**More matches.** ``--extra-split valid`` adds the ``valid`` clips to the
+training data, except every ``--holdout-every``-th clip, which is kept for
+choosing the epoch. GSR's splits hold three matches each, so this doubles
+the kits the network sees; the held-out clips come from the same matches,
+so the final measurement must be on ``test``.
+
 RF-DETR's own trainer runs on PyTorch Lightning, which has no Intel XPU
 support, so this is a plain PyTorch loop around RF-DETR's network and loss
 (``LWDETR``, ``SetCriterion``) with its learning-rate groups (lower and
@@ -40,9 +56,10 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from ..evaluation.soccernet_gsr import DEFAULT_GSR, GsrFrame, GsrSplit
+from ..evaluation.soccernet_gsr import DEFAULT_GSR, GsrBox, GsrFrame, GsrSplit, read_sequence
 from .classes import ROLE_LABELS
 from .detector import MODELS_DIR, ROLE_CHECKPOINT, file_sha256, pick_device
+from .kit import grass_hue
 
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
@@ -67,18 +84,93 @@ class TrainSettings:
     val_step: int = 50
     seed: int = 0
     workers: int = 4
+    #: Probability of recolouring a training frame's kits.
+    recolour: float = 0.0
+    #: Another split to train on too (``valid``), and every n-th of its
+    #: clips held out for choosing the epoch.
+    extra_split: str | None = None
+    holdout_every: int = 4
+
+
+def kit_identity(box: GsrBox, index: int) -> str | None:
+    """Who wears the same kit: each team's players, each team's goalkeeper,
+    the referees; anyone else alone; the ball is not recoloured."""
+    if box.class_name == "ball":
+        return None
+    if box.class_name in ("player", "goalkeeper"):
+        return f"{box.class_name}:{box.team or '?'}"
+    if box.class_name == "referee":
+        return "referee"
+    return f"other:{index}"
+
+
+def recolour_kits(image: np.ndarray, boxes: np.ndarray, identities: list[str | None],
+                  rng: random.Random) -> np.ndarray:
+    """``image`` (RGB) with each kit identity's pixels recoloured at random,
+    the same way for every box of one identity (see the module notes).
+    Grass (near the frame's grass hue) and skin are left alone; boxes are
+    painted from back to front (by their bottom edge)."""
+    if len(boxes) == 0:
+        return image
+    hsv = cv2.cvtColor(np.ascontiguousarray(image), cv2.COLOR_RGB2HSV)
+    hue = hsv[..., 0].astype(np.int16)
+    sat = hsv[..., 1]
+    val = hsv[..., 2]
+    grass = grass_hue(hsv)
+    dh = np.abs(hue - grass)
+    dh = np.minimum(dh, 180 - dh)
+    # Tighter than the kit descriptor's grass test, so yellow kits are still recoloured.
+    paintable = ~((dh < 6) & (sat > 50) & (val > 30))
+    paintable &= ~((hue <= 25) & (sat >= 40) & (sat <= 170) & (val >= 60))  # skin
+    out = hsv.copy()
+    height, width = image.shape[:2]
+    params: dict[str, tuple] = {}
+    for i in sorted(range(len(boxes)), key=lambda k: boxes[k][3]):
+        identity = identities[i]
+        if identity is None:
+            continue
+        if identity not in params:
+            params[identity] = (rng.randrange(180), rng.uniform(0.7, 1.3), rng.random() < 0.3,
+                                rng.randrange(180), rng.uniform(60, 160), rng.random() < 0.15)
+        shift, gain, tint, tint_hue, tint_sat, invert = params[identity]
+        x0, y0, x1, y1 = boxes[i]
+        x0, x1 = max(int(x0), 0), min(int(np.ceil(x1)), width)
+        y0, y1 = max(int(y0), 0), min(int(np.ceil(y1)), height)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        region = (slice(y0, y1), slice(x0, x1))
+        mask = paintable[region]
+        h = hsv[region][..., 0].astype(np.int16)
+        s = hsv[region][..., 1].astype(np.float32)
+        v = hsv[region][..., 2].astype(np.float32)
+        coloured = s >= 50
+        new_h = (h + shift) % 180
+        new_s = np.clip(s * gain, 0, 255)
+        new_v = v
+        if tint:
+            new_h = np.where(coloured, new_h, tint_hue)
+            new_s = np.where(coloured, new_s, np.maximum(new_s, tint_sat))
+        if invert:
+            new_v = np.where(coloured, v, 255 - v)
+        target = out[region]
+        target[..., 0] = np.where(mask, new_h, target[..., 0])
+        target[..., 1] = np.where(mask, new_s, target[..., 1])
+        target[..., 2] = np.where(mask, new_v, target[..., 2])
+    return cv2.cvtColor(out, cv2.COLOR_HSV2RGB)
 
 
 class GsrTrainingSet(Dataset):
     """GSR frames as (normalised image tensor, target), with augmentation:
-    horizontal flip, a random zoom-in crop (as a broadcast camera zooms) and
-    colour jitter. Boxes are normalised ``cx, cy, w, h`` as RF-DETR's loss
-    expects."""
+    horizontal flip, a random zoom-in crop (as a broadcast camera zooms),
+    colour jitter and, with probability ``recolour``, kit recolouring.
+    Boxes are normalised ``cx, cy, w, h`` as RF-DETR's loss expects."""
 
-    def __init__(self, frames: list[GsrFrame], shape: tuple[int, int], augment: bool) -> None:
+    def __init__(self, frames: list[GsrFrame], shape: tuple[int, int], augment: bool,
+                 recolour: float = 0.0) -> None:
         self.frames = frames
         self.shape = shape
         self.augment = augment
+        self.recolour = recolour
 
     def __len__(self) -> int:
         return len(self.frames)
@@ -90,6 +182,7 @@ class GsrTrainingSet(Dataset):
         height, width = image.shape[:2]
         boxes = np.array([b.as_list() for b in frame.boxes], dtype=np.float32).reshape(-1, 4)
         labels = np.array([CLASS_INDEX[b.class_name] for b in frame.boxes], dtype=np.int64)
+        identities = [kit_identity(b, k) for k, b in enumerate(frame.boxes)]
         if self.augment:
             rng = random.Random()
             scale = rng.uniform(0.6, 1.0) if rng.random() < 0.5 else 1.0
@@ -102,10 +195,13 @@ class GsrTrainingSet(Dataset):
             boxes[:, [1, 3]] = boxes[:, [1, 3]].clip(0, ch)
             kept = ((boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])) >= 0.4 * np.maximum(area, 1e-6)
             boxes, labels = boxes[kept], labels[kept]
+            identities = [identity for identity, keep in zip(identities, kept) if keep]
             height, width = ch, cw
             if rng.random() < 0.5:
                 image = image[:, ::-1]
                 boxes = np.stack([width - boxes[:, 2], boxes[:, 1], width - boxes[:, 0], boxes[:, 3]], axis=1)
+            if self.recolour and rng.random() < self.recolour:
+                image = recolour_kits(image, boxes, identities, rng)
         tensor = torch.from_numpy(np.ascontiguousarray(image)).permute(2, 0, 1).float().div_(255)
         tensor = F.interpolate(tensor[None], size=self.shape, mode="bilinear", align_corners=False,
                                antialias=False)[0]
@@ -220,8 +316,19 @@ def train(settings: TrainSettings, data: Path = DEFAULT_GSR, out: Path = ROLE_CH
         p.requires_grad_(False)
 
     train_frames = GsrSplit(data, "train").frames(settings.step)
-    val_frames = GsrSplit(data, "valid").frames(settings.val_step)
-    loader = DataLoader(GsrTrainingSet(train_frames, settings.shape, augment=True), batch_size=settings.batch,
+    held_out: list[str] = []
+    if settings.extra_split:
+        sequences = GsrSplit(data, settings.extra_split).sequences()
+        held = set(sequences[::settings.holdout_every])
+        held_out = sorted(p.name for p in held)
+        for folder in sequences:
+            if folder not in held:
+                train_frames.extend(read_sequence(folder)[::settings.step])
+        val_frames = [f for folder in sorted(held) for f in read_sequence(folder)[::settings.val_step]]
+    else:
+        val_frames = GsrSplit(data, "valid").frames(settings.val_step)
+    loader = DataLoader(GsrTrainingSet(train_frames, settings.shape, augment=True, recolour=settings.recolour),
+                        batch_size=settings.batch,
                         shuffle=True, num_workers=settings.workers, collate_fn=_collate, drop_last=True,
                         persistent_workers=settings.workers > 0)
     updates_per_epoch = len(loader) // settings.accumulate
@@ -233,8 +340,14 @@ def train(settings: TrainSettings, data: Path = DEFAULT_GSR, out: Path = ROLE_CH
     # The head was replaced: name its classes, or predictions are read as COCO's.
     rf_eval.model.class_names = list(ROLE_LABELS)
     rf_eval.model.args.class_names = list(ROLE_LABELS)
+    trained_on = "SoccerNet GSR 2025 train"
+    if settings.extra_split:
+        trained_on += f" + {settings.extra_split} (all but every {settings.holdout_every}th clip)"
+    trained_on += ", fine-tuned from COCO"
+    if settings.recolour:
+        trained_on += f"; kits recoloured in {settings.recolour:.0%} of frames"
     record = {"variant": settings.variant, "shape": list(settings.shape), "labels": list(ROLE_LABELS),
-              "trained_on": "SoccerNet GSR 2025 train (fine-tuned from COCO)", "settings": asdict(settings),
+              "trained_on": trained_on, "settings": asdict(settings), "held_out_clips": held_out,
               "epochs": []}
     state_path = out.with_suffix(".state.pt")
     start_epoch, update, best = 0, 0, -1.0
@@ -309,7 +422,9 @@ def add_thresholds(report: Path, out: Path = ROLE_CHECKPOINT,
     """Store the per-class thresholds chosen on a ``valid`` benchmark report
     in the checkpoint's record, for the app to show detections at, with the
     per-frame role limits (if the experiment adopted any) they were chosen
-    under."""
+    under. A report post-processed by ``evaluation roles`` (duplicate
+    merging and the kit check, as the app does) records how in
+    ``thresholds_from``."""
     from ..evaluation.detection_benchmark import chosen_thresholds
 
     data = json.loads(report.read_text(encoding="utf-8"))
@@ -320,7 +435,13 @@ def add_thresholds(report: Path, out: Path = ROLE_CHECKPOINT,
     record = json.loads(path.read_text(encoding="utf-8"))
     record["thresholds"] = thresholds
     record["role_limits"] = limits
-    record["thresholds_from"] = {"report": report.name, "split": "valid", "rule": "best F1 per class, IoU 0.5"}
+    processing = data.get("processing")
+    if processing is not None:
+        # Thresholds chosen on a report post-processed as the app does: the
+        # app then post-processes the same way (kit check or not).
+        record["kit_check"] = bool(processing.get("kit_check"))
+    record["thresholds_from"] = {"report": report.name, "split": "valid", "rule": "best F1 per class, IoU 0.5",
+                                 "processing": data.get("processing")}
     path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return thresholds
 
@@ -338,6 +459,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--val-step", type=int, default=defaults.val_step)
     parser.add_argument("--lr", type=float, default=defaults.lr)
     parser.add_argument("--workers", type=int, default=defaults.workers)
+    parser.add_argument("--recolour", type=float, default=defaults.recolour,
+                        help="Probability of recolouring a frame's kits (team-consistent hue shifts).")
+    parser.add_argument("--extra-split", default=None, choices=["valid"],
+                        help="Also train on this split, holding out every --holdout-every-th clip for selection.")
+    parser.add_argument("--holdout-every", type=int, default=defaults.holdout_every)
     parser.add_argument("--checkpointing", action="store_true",
                         help="Gradient checkpointing (failed with out-of-memory errors on Intel XPU).")
     parser.add_argument("--data", type=Path, default=DEFAULT_GSR)
@@ -356,7 +482,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     settings = TrainSettings(variant=args.variant, shape=tuple(args.shape), epochs=args.epochs, batch=args.batch,
                              accumulate=args.accumulate, step=args.step, val_step=args.val_step, lr=args.lr,
-                             workers=args.workers, gradient_checkpointing=args.checkpointing)
+                             workers=args.workers, gradient_checkpointing=args.checkpointing,
+                             recolour=args.recolour, extra_split=args.extra_split,
+                             holdout_every=args.holdout_every)
     train(settings, args.data, args.out, args.device, args.resume, log=lambda m: print(m, flush=True))
     return 0
 
