@@ -419,6 +419,45 @@ uv run --no-sync python -m backend.vision.evaluation player-tracking --split val
 
 Method, the comparison, tuning and the remaining problems are in [`docs/experiments/player-tracking.md`](./docs/experiments/player-tracking.md).
 
+## Team classification
+
+[`backend/vision/teams`](./backend/vision/teams) puts every player in one of two teams by the colours they wear. It needs no training. For each player:
+
+- the shirt and shorts (fixed bands of the box, or the detection's segmentation mask when there is one) give a colour histogram: 12 hues, plus 4 grey levels for black, grey and white;
+- the grass is left out, using its range of hue, saturation and value measured in each frame. Hue alone would also remove a green kit;
+- k-means clusters the confident players in clear view into two kits, and every player takes the nearer kit;
+- a margin says how clear-cut that was. Close calls are marked "?" for the user to check.
+
+Goalkeepers wear a kit neither team wears, so the user sets their team. Referees and other people get none. The user can put anyone in team A, team B or neither. A hand-set player stays fixed in their team when the kits are fitted again, and corrections carry over when detecting or tracking again.
+
+**Measured** on SoccerNet GSR's team labels, choosing on `train` and `valid` and scoring `test` once:
+
+- **one frame:** on the three `test` matches, with the detector's own boxes, 97.7% of players get the right team;
+- **close calls:** the 2.9% marked as close calls hold 60% of the wrong teams;
+- **tracks:** each player's team is averaged along their track over a second either side, which cuts wrong teams by a fifth (98.1%).
+
+**In the app:**
+
+- **Player detection view.** The incident frame's teams are found automatically after detection and kept up to date as roles are corrected. Boxes are coloured by team (amber A, cyan B), the panel shows each kit's colour, and clicking a person sets their team as well as their role. Saved as `teams.json`.
+- **Frame sequence view.** Tracking the people also puts every track in a team, saved as `player_track_teams.json`. Boxes can be coloured by team. Each track in the panel has a team menu. A track whose colours change team part-way is flagged: it is most likely an identity switch.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/incidents/{id}/teams` | Classify the incident frame's saved detections |
+| `GET /api/incidents/{id}/teams` | `none`, `current` or `stale` (detections changed since), with the teams |
+| `PUT`/`DELETE /api/incidents/{id}/teams/members/{detection_id}` | Set a person's team by hand (`{"team": 0, 1 or null}`) / back to automatic |
+| `GET /api/incidents/{id}/player-tracks/teams` | The tracks' teams |
+| `PUT`/`DELETE /api/incidents/{id}/player-tracks/teams/tracks/{track_id}` | The same, for every frame of a track |
+
+```powershell
+# Detect and classify teams in images: writes <name>.teams.png (and .teams.json)
+uv run --no-sync python -m backend.vision.teams frame.png --json
+# Score on GSR: annotated boxes, or the detector's cached boxes with the tracker (see the experiment doc)
+uv run --no-sync python -m backend.vision.evaluation teams --split valid --boxes detections --clips held-out --variants hue
+```
+
+The method, every comparison (colour spaces, grass, regions, masks, pooling along tracks, goalkeeper rules) and the limits are in [`docs/experiments/team-classification.md`](./docs/experiments/team-classification.md).
+
 ## Tests
 
 ### Backend (pytest)

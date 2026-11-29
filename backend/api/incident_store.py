@@ -3,7 +3,9 @@
 Each incident folder holds ``incident.json`` and a lossless ``frame.png``,
 and once made, ``calibration.json`` (with its debug image,
 ``calibration_debug.png``), ``camera_track.json``, ``detections.json``
-(with its debug image, ``detections_debug.png``) and ``player_tracks.json``.
+(with its debug image, ``detections_debug.png``), ``teams.json`` (the
+incident frame's teams), ``player_tracks.json`` and
+``player_track_teams.json``.
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
@@ -26,6 +28,7 @@ from .calibration_models import CalibrationRecord
 from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
 from .player_tracking_models import PlayerTrackRecord
+from .team_models import FrameTeamRecord, TrackTeamRecord
 from .incident_models import (
     AnnotationPoint,
     Annotations,
@@ -42,6 +45,8 @@ DEBUG_IMAGE_NAME = "calibration_debug.png"
 DETECTIONS_NAME = "detections.json"
 DETECTIONS_DEBUG_NAME = "detections_debug.png"
 PLAYER_TRACKS_NAME = "player_tracks.json"
+TEAMS_NAME = "teams.json"
+TRACK_TEAMS_NAME = "player_track_teams.json"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -204,6 +209,28 @@ class IncidentStore:
         """Replace the incident's player tracks atomically."""
         self._replace(record.incident_id, PLAYER_TRACKS_NAME, record.model_dump_json())
         return record
+
+    def get_frame_teams(self, incident_id: str) -> FrameTeamRecord:
+        return FrameTeamRecord.model_validate(json.loads(self._read(incident_id, TEAMS_NAME)))
+
+    def save_frame_teams(self, record: FrameTeamRecord) -> FrameTeamRecord:
+        """Replace the incident frame's teams atomically."""
+        self._replace(record.incident_id, TEAMS_NAME, record.model_dump_json())
+        return record
+
+    def get_track_teams(self, incident_id: str) -> TrackTeamRecord:
+        return TrackTeamRecord.model_validate(json.loads(self._read(incident_id, TRACK_TEAMS_NAME)))
+
+    def save_track_teams(self, record: TrackTeamRecord) -> TrackTeamRecord:
+        """Replace the teams of the incident's tracks atomically."""
+        self._replace(record.incident_id, TRACK_TEAMS_NAME, record.model_dump_json())
+        return record
+
+    def _read(self, incident_id: str, name: str) -> str:
+        try:
+            return (self._folder(incident_id) / name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise IncidentNotFoundError(incident_id) from None
 
     def _replace(self, incident_id: str, name: str, text: str) -> None:
         with self._lock:

@@ -12,6 +12,13 @@ tracked people. The incident's source video must be open (``POST
 When the incident has a camera track, its shot boundaries inside the window
 are cuts: tracking starts afresh there, with new IDs, since a person cannot
 be followed across a cut by motion alone.
+
+While tracking, every other frame's people are described by clothing
+colour, and at the end the tracks are put in two teams
+(``backend.vision.teams.TrackColours``, saved as
+``player_track_teams.json``; see ``teams`` for reading and correcting
+them). Team corrections of an earlier run are carried over to the new
+tracks that follow the same people.
 """
 
 from __future__ import annotations
@@ -25,7 +32,8 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.vision.calibration.camera_tracking import ReaderFrames
 from backend.vision.detection import PlayerDetector
-from backend.vision.tracking import settings_for, source_frames, track_frames
+from backend.vision.teams import TrackColours
+from backend.vision.tracking import PlayerTracking, settings_for, source_frames, track_frames
 from backend.vision.video import FrameNotFoundError
 
 from .detection_service import DetectionUnavailable
@@ -38,9 +46,14 @@ from .player_tracking_models import (
     PlayerTrackStatus,
     TrackedFrameObservations,
 )
+from .team_corrections import carry_tracks
+from .team_models import TrackTeamRecord
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
 
 router = APIRouter(tags=["player tracking"])
+
+#: Describe the people's clothing colours in every Nth tracked frame.
+TEAM_COLOUR_EVERY = 2
 
 
 def _default_detector() -> PlayerDetector:
@@ -114,11 +127,19 @@ class PlayerTrackingService:
             def progress(done: int, total: int) -> None:
                 job.progress = PlayerTrackProgress(done=done, total=total)
 
+            earlier = _stored(store, incident.id)
+            colours = TrackColours(every=TEAM_COLOUR_EVERY)
             result = track_frames(source_frames(source, first, last), self._load(), settings_for(body.tracker),
-                                  fps, cuts=cuts or (), total=last - first + 1, progress=progress)
-            store.save_player_tracks(PlayerTrackRecord(
+                                  fps, cuts=cuts or (), total=last - first + 1, progress=progress,
+                                  observe=colours.observe)
+            record = store.save_player_tracks(PlayerTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
                 incident_frame_index=centre, cuts=cuts, result=result))
+            try:
+                store.save_track_teams(_track_teams(store, incident.id, colours, result, record.created_at,
+                                                    earlier, fps))
+            except Exception as exc:  # the tracks are saved; say what is missing
+                job.error = f"The people were tracked, but their teams could not be found: {exc}"
         except DetectionUnavailable as exc:
             job.error = str(exc)
         except FrameNotFoundError:
@@ -127,6 +148,31 @@ class PlayerTrackingService:
             job.error = f"Tracking failed: {exc}"
         finally:
             job.running = False
+
+
+def _track_teams(store: IncidentStore, incident_id: str, colours: TrackColours, tracking: PlayerTracking,
+                 created_at, earlier: PlayerTrackRecord | None, fps: float = 25.0) -> TrackTeamRecord:
+    """The new tracks in two teams, with the corrections of the earlier
+    run's teams carried over to the tracks that follow the same people."""
+    corrections: dict = {}
+    teams: dict = {}
+    lost = 0
+    corrected_at = None
+    if earlier is not None:
+        try:
+            before = store.get_track_teams(incident_id)
+        except (IncidentNotFoundError, ValueError):
+            before = None
+        if before is not None and before.tracks_created_at == earlier.created_at:
+            corrections, teams, lost = carry_tracks(before.result, earlier.result, tracking)
+            corrected_at = before.corrected_at if corrections else None
+    result = colours.classify_tracks(tracking, corrections, teams, fps)
+    if lost:
+        note = (f"{lost} earlier team correction{'s' if lost > 1 else ''} could not be matched to the new "
+                f"tracks and {'were' if lost > 1 else 'was'} dropped.")
+        result = result.model_copy(update={"warnings": [*result.warnings, note]})
+    return TrackTeamRecord(incident_id=incident_id, created_at=now_utc(), tracks_created_at=created_at,
+                           corrected_at=corrected_at, result=result)
 
 
 def _cuts(store: IncidentStore, incident_id: str, first: int, last: int) -> list[int] | None:

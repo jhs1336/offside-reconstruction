@@ -16,10 +16,28 @@ interface DetectionOverlayProps {
   readonly faint: readonly Detection[];
   readonly layers: DetectionLayers;
   readonly selectedId: string | null;
+  /** A detection's colour; by default its class's. */
+  readonly colourOf?: (d: Detection) => string;
+  /** Text after a detection's label, e.g. its team. */
+  readonly suffixOf?: (d: Detection) => string;
+  /** Detections drawn with a dashed box (e.g. a close call). */
+  readonly dashed?: ReadonlySet<string>;
 }
 
+const byClass = (d: Detection) => CLASS_COLOUR[d.class_name];
+
 /** Detections drawn in source pixels: masks, boxes and labels. */
-export function DetectionOverlay({ width, height, shown, faint, layers, selectedId }: DetectionOverlayProps) {
+export function DetectionOverlay({
+  width,
+  height,
+  shown,
+  faint,
+  layers,
+  selectedId,
+  colourOf = byClass,
+  suffixOf,
+  dashed,
+}: DetectionOverlayProps) {
   const unit = Math.max(width, height) / 1280;
   const stroke = 1.5 * unit;
   const font = 11 * unit;
@@ -37,7 +55,7 @@ export function DetectionOverlay({ width, height, shown, faint, layers, selected
               <path
                 key={`mask-${d.id}`}
                 d={maskPath(d.mask)}
-                fill={CLASS_COLOUR[d.class_name]}
+                fill={colourOf(d)}
                 fillOpacity={0.35}
                 data-testid="detection-mask"
               />
@@ -53,7 +71,7 @@ export function DetectionOverlay({ width, height, shown, faint, layers, selected
               width={d.box.x_max - d.box.x_min}
               height={d.box.y_max - d.box.y_min}
               fill="none"
-              stroke={CLASS_COLOUR[d.class_name]}
+              stroke={colourOf(d)}
               strokeOpacity={0.45}
               strokeDasharray={`${4 * unit} ${4 * unit}`}
               strokeWidth={stroke * 0.7}
@@ -66,6 +84,7 @@ export function DetectionOverlay({ width, height, shown, faint, layers, selected
         const w = d.box.x_max - d.box.x_min;
         const h = d.box.y_max - d.box.y_min;
         const above = d.box.y_min - 3 * unit > font;
+        const colour = colourOf(d);
         return (
           <g key={d.id} data-testid="detection-box" data-class={d.class_name}>
             {layers.boxes || selected ? (
@@ -75,8 +94,9 @@ export function DetectionOverlay({ width, height, shown, faint, layers, selected
                 width={w}
                 height={h}
                 fill="none"
-                stroke={selected ? '#ffffff' : CLASS_COLOUR[d.class_name]}
+                stroke={selected ? '#ffffff' : colour}
                 strokeWidth={selected ? stroke * 2 : stroke}
+                strokeDasharray={dashed?.has(d.id) && !selected ? `${5 * unit} ${3 * unit}` : undefined}
               />
             ) : null}
             {layers.labels || selected ? (
@@ -84,12 +104,12 @@ export function DetectionOverlay({ width, height, shown, faint, layers, selected
                 x={d.box.x_min}
                 y={above ? d.box.y_min - 3 * unit : d.box.y_max + font}
                 fontSize={font}
-                fill={CLASS_COLOUR[d.class_name]}
+                fill={colour}
                 stroke="#000"
                 strokeWidth={2.5 * unit}
                 paintOrder="stroke"
               >
-                {`${d.class_name} ${d.confidence.toFixed(2)}${d.source === 'corrected' ? ' ✎' : ''}`}
+                {`${d.class_name} ${d.confidence.toFixed(2)}${d.source === 'corrected' ? ' ✎' : ''}${suffixOf?.(d) ?? ''}`}
               </text>
             ) : null}
           </g>

@@ -17,6 +17,7 @@ from .incidents import router as incidents_router
 from .media import REPO_ROOT, default_media_roots
 from .player_tracking import PlayerTrackingService
 from .player_tracking import router as player_tracking_router
+from .teams import router as teams_router
 from .video_registry import VideoRegistry
 from .videos import router as videos_router
 
@@ -60,6 +61,7 @@ app.include_router(calibration_router)
 app.include_router(camera_tracking_router)
 app.include_router(detection_router)
 app.include_router(player_tracking_router)
+app.include_router(teams_router)
 
 
 @app.get("/health", tags=["meta"])

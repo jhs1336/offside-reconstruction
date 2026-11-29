@@ -1,5 +1,16 @@
 import { useState, type ReactNode } from 'react';
 import { CLASS_LABEL } from '../detection/detection';
+import { TeamSummary } from '../teams/TeamSummary';
+import {
+  changesTeam,
+  REASON_LABEL,
+  TEAM_COLOUR,
+  teamAtFrame,
+  teamLetter,
+  type TeamClassification,
+  type TeamId,
+  type TeamMember,
+} from '../teams/teams-api';
 import {
   TRACKER_LABEL,
   trackColour,
@@ -19,15 +30,85 @@ interface PlayerTrackPanelProps {
   readonly onShowTracks: (show: boolean) => void;
   /** The tracked people in the frame on screen; null outside the tracked window. */
   readonly observations: readonly TrackObservation[] | null;
+  /** The tracks' teams, once found. */
+  readonly teams?: TracksTeams | null;
 }
 
-function TrackLine({ track }: { readonly track: PlayerTrack }) {
+/** The teams of the tracks, and how to correct them. */
+export interface TracksTeams {
+  readonly result: TeamClassification;
+  readonly busy: boolean;
+  readonly error: string | null;
+  readonly colourByTeam: boolean;
+  readonly onColourByTeam: (on: boolean) => void;
+  readonly onSet: (trackId: number, team: TeamId | null) => void;
+  readonly onReset: (trackId: number) => void;
+}
+
+function teamTitle(member: TeamMember): string | undefined {
+  if (member.team === null && member.reason) return REASON_LABEL[member.reason];
+  return member.margin !== null ? `margin ${member.margin.toFixed(2)}` : undefined;
+}
+
+function TeamPicker({ member, teams }: { readonly member: TeamMember; readonly teams: TracksTeams }) {
+  const trackId = Number(member.key);
+  const automatic = member.automatic_team === null ? 'none' : `Team ${teamLetter(member.automatic_team)}`;
+  const value = member.source === 'corrected' ? (member.team === null ? 'none' : String(member.team)) : 'auto';
+  return (
+    <select
+      className="team-select"
+      aria-label={`Team of track ${trackId}`}
+      value={value}
+      disabled={teams.busy}
+      onChange={(e) => {
+        const v = e.target.value;
+        if (v === 'auto') teams.onReset(trackId);
+        else teams.onSet(trackId, v === 'none' ? null : (Number(v) as TeamId));
+      }}
+    >
+      <option value="auto">Automatic ({automatic})</option>
+      <option value="0">Team A</option>
+      <option value="1">Team B</option>
+      <option value="none">Neither</option>
+    </select>
+  );
+}
+
+function TrackLine({ track, member, teams, frameIndex }: {
+  readonly track: PlayerTrack;
+  readonly member?: TeamMember;
+  readonly teams?: TracksTeams | null;
+  /** The frame on screen. */
+  readonly frameIndex: number | null;
+}) {
+  const team = member ? (frameIndex === null ? member.team : teamAtFrame(member, frameIndex)) : null;
   return (
     <li>
-      <span className="player-track__swatch" style={{ background: trackColour(track.track_id) }} />
-      <strong>{track.track_id}</strong> {CLASS_LABEL[track.class_name].toLowerCase()} · frames{' '}
-      {track.first_frame_index}–{track.last_frame_index}
+      <span
+        className="player-track__swatch"
+        style={{ background: teams?.colourByTeam && member ? (team === null ? '#9aa0a6' : TEAM_COLOUR[team]) : trackColour(track.track_id) }}
+      />
+      <strong>{track.track_id}</strong> {CLASS_LABEL[track.class_name].toLowerCase()}
+      {member ? (
+        <span title={teamTitle(member)}>
+          {' '}
+          · team {teamLetter(team)}
+          {member.uncertain ? <span className="team-uncertain">?</span> : null}
+          {member.source === 'corrected' ? ' ✎' : ''}
+          {changesTeam(member) && member.source !== 'corrected' ? (
+            <span
+              className="team-uncertain"
+              title="The colours change team part-way along this track: most likely the tracker switched between two players. Set its team, or check the frames where it changes."
+            >
+              {' '}
+              (changes team)
+            </span>
+          ) : null}
+        </span>
+      ) : null}{' '}
+      · frames {track.first_frame_index}–{track.last_frame_index}
       {track.missing_frames ? ` · unseen in ${track.missing_frames}` : ''}
+      {member && teams ? <TeamPicker member={member} teams={teams} /> : null}
     </li>
   );
 }
@@ -44,6 +125,7 @@ export function PlayerTrackPanel({
   showTracks,
   onShowTracks,
   observations,
+  teams = null,
 }: PlayerTrackPanelProps) {
   const [tracker, setTracker] = useState<TrackerName>('botsort');
   const record = status?.record ?? null;
@@ -71,6 +153,7 @@ export function PlayerTrackPanel({
     );
   } else {
     const byId = new Map(result.tracks.map((t) => [t.track_id, t]));
+    const memberOf = new Map((teams?.result.members ?? []).map((m) => [Number(m.key), m]));
     const here = observations === null ? null : observations.map((o) => byId.get(o.track_id)).filter((t): t is PlayerTrack => t !== undefined);
     body = (
       <>
@@ -96,6 +179,29 @@ export function PlayerTrackPanel({
           <input type="checkbox" checked={showTracks} onChange={(e) => onShowTracks(e.target.checked)} />
           Draw each tracked person with their ID
         </label>
+        {teams ? (
+          <>
+            <label className="camera-track__toggle">
+              <input
+                type="checkbox"
+                checked={teams.colourByTeam}
+                onChange={(e) => teams.onColourByTeam(e.target.checked)}
+              />
+              Colour them by team (close calls dashed)
+            </label>
+            <TeamSummary result={teams.result} noun="track">
+              <p className="frame-panel__note">
+                Two kits are fitted on every tracked frame; each person’s team is averaged along their track over a
+                second either side. Set a track’s team below; it applies to every frame of the track.
+              </p>
+            </TeamSummary>
+            {teams.error ? (
+              <p className="frame-tool__error" role="alert">
+                {teams.error}
+              </p>
+            ) : null}
+          </>
+        ) : null}
         {here === null ? (
           <p className="frame-panel__note">This frame is outside the tracked window.</p>
         ) : (
@@ -103,7 +209,13 @@ export function PlayerTrackPanel({
             <p className="frame-panel__note">{here.length} tracked in this frame:</p>
             <ul className="player-track__list" aria-label="Tracks in this frame">
               {here.map((t) => (
-                <TrackLine key={t.track_id} track={t} />
+                <TrackLine
+                  key={t.track_id}
+                  track={t}
+                  member={memberOf.get(t.track_id)}
+                  teams={teams}
+                  frameIndex={observations?.[0]?.frame_index ?? null}
+                />
               ))}
             </ul>
           </>

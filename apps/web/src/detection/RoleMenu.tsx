@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import type { Detection, PersonRole } from './detection-api';
 import { CLASS_COLOUR, CLASS_LABEL, ROLE_OPTIONS } from './detection';
 
@@ -16,10 +16,13 @@ interface RoleMenuProps {
   readonly onChoose: (role: PersonRole) => void;
   readonly onReset: () => void;
   readonly onClose: () => void;
+  /** More choices under the roles, e.g. the person's team. */
+  readonly extra?: ReactNode;
 }
 
-const MENU_WIDTH = 190;
+const MENU_WIDTH = 210;
 const MENU_HEIGHT = 200;
+const EXTRA_HEIGHT = 110;
 
 /** The menu that opens on a clicked person: one click picks their role. */
 export function RoleMenu({
@@ -33,6 +36,7 @@ export function RoleMenu({
   onChoose,
   onReset,
   onClose,
+  extra,
 }: RoleMenuProps) {
   const first = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -45,7 +49,8 @@ export function RoleMenu({
   }, [detection.id, onClose]);
 
   const left = Math.max(0, Math.min(x + 10, Math.max(0, areaWidth - MENU_WIDTH)));
-  const top = Math.max(0, Math.min(y + 10, Math.max(0, areaHeight - MENU_HEIGHT)));
+  const height = MENU_HEIGHT + (extra ? EXTRA_HEIGHT : 0);
+  const top = Math.max(0, Math.min(y + 10, Math.max(0, areaHeight - height)));
   const corrected = detection.source === 'corrected';
   return (
     <div
@@ -90,6 +95,7 @@ export function RoleMenu({
           Back to automatic
         </button>
       ) : null}
+      {extra}
     </div>
   );
 }

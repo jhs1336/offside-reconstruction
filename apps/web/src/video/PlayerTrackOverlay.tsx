@@ -1,3 +1,4 @@
+import { TEAM_COLOUR, NO_TEAM_COLOUR, teamAtFrame, teamLetter, type TeamMember } from '../teams/teams-api';
 import { trackColour, type TrackObservation } from './player-tracks-api';
 
 interface PlayerTrackOverlayProps {
@@ -7,14 +8,17 @@ interface PlayerTrackOverlayProps {
   readonly height: number;
   /** The track to pick out, e.g. the one chosen in the panel. */
   readonly selected?: number | null;
+  /** Each track's team; when given, boxes are coloured by team, not by track. */
+  readonly teamOf?: (trackId: number) => TeamMember | undefined;
 }
 
 /**
  * Each tracked person's box in the frame on screen, coloured by track and
  * labelled with the track ID, so one person keeps one colour and number
- * from frame to frame.
+ * from frame to frame; or, with `teamOf`, coloured by team and labelled
+ * with the team too (dashed: a close call).
  */
-export function PlayerTrackOverlay({ observations, width, height, selected = null }: PlayerTrackOverlayProps) {
+export function PlayerTrackOverlay({ observations, width, height, selected = null, teamOf }: PlayerTrackOverlayProps) {
   const unit = Math.max(width, height) / 1280;
   return (
     <svg
@@ -25,10 +29,13 @@ export function PlayerTrackOverlay({ observations, width, height, selected = nul
     >
       {observations.map((o) => {
         const b = o.detection.box;
-        const colour = trackColour(o.track_id);
+        const member = teamOf?.(o.track_id);
+        const team = member ? teamAtFrame(member, o.frame_index) : null;
+        const colour = teamOf === undefined ? trackColour(o.track_id) : team === null ? NO_TEAM_COLOUR : TEAM_COLOUR[team];
         const picked = selected === o.track_id;
+        const label = teamOf === undefined ? `${o.track_id}` : `${o.track_id} ${teamLetter(team)}${member?.uncertain ? '?' : ''}`;
         return (
-          <g key={o.track_id} data-testid="player-track-box" data-track={o.track_id}>
+          <g key={o.track_id} data-testid="player-track-box" data-track={o.track_id} data-team={team ?? undefined}>
             <rect
               x={b.x_min}
               y={b.y_min}
@@ -37,6 +44,7 @@ export function PlayerTrackOverlay({ observations, width, height, selected = nul
               fill="none"
               stroke={picked ? '#ffffff' : colour}
               strokeWidth={(picked ? 3 : 1.5) * unit}
+              strokeDasharray={member?.uncertain && !picked ? `${5 * unit} ${3 * unit}` : undefined}
             />
             <text
               x={b.x_min}
@@ -45,7 +53,7 @@ export function PlayerTrackOverlay({ observations, width, height, selected = nul
               fontSize={12 * unit}
               className="player-track-overlay__label"
             >
-              {o.track_id}
+              {label}
             </text>
           </g>
         );

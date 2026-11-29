@@ -32,15 +32,18 @@ from .trackers import BOTSORT, Tracker, TrackerSettings
 MASK_CONFIDENCE = 0.3
 
 Progress = Callable[[int, int], None]
+Observer = Callable[[int, np.ndarray, list[Detection]], None]
 
 
 def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: PlayerDetector,
                  settings: TrackerSettings = BOTSORT, fps: float = 25.0, cuts: Iterable[int] = (),
                  reset_on_lost_motion: bool = False, total: int | None = None,
-                 progress: Progress | None = None) -> PlayerTracking:
+                 progress: Progress | None = None, observe: Observer | None = None) -> PlayerTracking:
     """Track the people through ``frames`` (each its time and RGB image, in
     order, at the video's frame rate ``fps``). ``cuts`` are frame indices
-    where a new shot starts."""
+    where a new shot starts. ``observe``, when given, is called with each
+    frame's index, image and detected people, while the image is at hand
+    (e.g. to collect their colours for the teams, ``teams.TrackColours``)."""
     start = time.perf_counter()
     cut_frames = set(int(c) for c in cuts)
     tracker = Tracker(settings, fps)
@@ -74,6 +77,8 @@ def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: Playe
         if (settings.appearance or settings.kit_gate is not None) and len(people):
             kits, valid = describe(image, boxes)
         tracker.update(boxes, scores, kits, valid, motion)
+        if observe is not None:
+            observe(when.frame_index, image, people)
         times.append(when)
         detections.append(people)
         frame_rows.append({"detections": len(people), "camera_motion": measured, "reset": reset})

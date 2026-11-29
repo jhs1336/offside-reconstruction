@@ -60,6 +60,16 @@ with HOTA, MOTA and IDF1, from detections cached once per frame
 Settings are chosen on the held-out ``valid`` clips and scored once on
 ``test``.
 
+    uv run python -m backend.vision.evaluation teams [--split train|valid|test] [--boxes gt|detections]
+        [--clips all|held-out|NAMES] [--variants hue,hue_value,...] [--step N] [--window N]
+        [--max-distance D] [--report FILE]
+
+``teams`` scores team classification (``teams``: clothing-colour
+histograms clustered into two kits) on SoccerNet GSR's team labels, frame
+by frame and pooled along tracks, with annotated boxes (``gt``) or the
+cached detections and the app's tracker (``detections``; see
+``team_benchmark``).
+
 ``tracking`` benchmarks the camera tracker (``camera_tracking``) on a
 broadcast clip whose shot boundaries are given (``--cuts``: the last frame
 of each shot and the first of the next, e.g. ``158:159``; a gradual
@@ -153,7 +163,15 @@ def main(argv: list[str] | None = None) -> int:
     from .player_tracking_benchmark import add_arguments as _player_tracking_arguments
 
     _player_tracking_arguments(ptr)
+    tms = sub.add_parser("teams", help="Score team classification by clothing colour on SoccerNet GSR.")
+    from .team_benchmark import add_arguments as _team_arguments
+
+    _team_arguments(tms)
     args = parser.parse_args(argv)
+    if args.command == "teams":
+        from .team_benchmark import main as _teams
+
+        return _teams(args)
     if args.command == "player-tracking":
         from .player_tracking_benchmark import main as _player_tracking
 

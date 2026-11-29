@@ -160,3 +160,14 @@
 .role-menu__options button[aria-pressed='true'] {
   outline: 2px solid rgba(255, 255, 255, 0.7);
 }
+
+.role-menu__team {
+  margin-top: 0.4rem;
+  padding-top: 0.3rem;
+  border-top: 1px solid rgba(127, 127, 127, 0.35);
+}
+
+.detection__teams h3 {
+  margin: 0.6rem 0 0.2rem;
+  font-size: 0.95rem;
+}

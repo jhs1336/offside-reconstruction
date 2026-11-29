@@ -12,6 +12,7 @@ import {
   runDetection,
   setRole,
   warmUpDetection,
+  type Detection,
   type DetectionRecord,
   type DetectionStatus,
   type PersonRole,
@@ -30,6 +31,10 @@ import {
 } from './detection';
 import { DetectionOverlay, type DetectionLayers } from './DetectionOverlay';
 import { RoleMenu } from './RoleMenu';
+import { TeamChoice } from '../teams/TeamChoice';
+import { TeamSummary } from '../teams/TeamSummary';
+import { membersByKey, NO_TEAM_COLOUR, REASON_LABEL, TEAM_COLOUR, teamLetter } from '../teams/teams-api';
+import { useFrameTeams } from '../teams/use-teams';
 import '../video/video.css';
 import './detection.css';
 
@@ -59,10 +64,12 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
   /** The role menu: which person, and where the click was in the frame area. */
   const [menu, setMenu] = useState<{ id: string; x: number; y: number; w: number; h: number } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [colourByTeam, setColourByTeam] = useState(true);
   const area = useRef<HTMLDivElement>(null);
   const lastClick = useRef({ x: 0, y: 0, w: 0, h: 0 });
   const src = useLoadedImage(incidentFrameUrl(incident.id));
   const { width, height } = incident.frame_image;
+  const teams = useFrameTeams(incident.id, record);
 
   const run = useCallback(async () => {
     setRunning(true);
@@ -99,6 +106,27 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
 
   const result = record?.result ?? null;
   const detector = result?.detector ?? null;
+  const teamResult = teams.record?.result ?? null;
+  const members = useMemo(() => membersByKey(teamResult), [teamResult]);
+  const byTeam = colourByTeam && teamResult !== null;
+  const teamColour = useCallback(
+    (d: Detection) => {
+      const team = members.get(d.id)?.team;
+      return team === 0 || team === 1 ? TEAM_COLOUR[team] : NO_TEAM_COLOUR;
+    },
+    [members],
+  );
+  const teamSuffix = useCallback(
+    (d: Detection) => {
+      const m = members.get(d.id);
+      return m && m.team !== null ? ` · ${teamLetter(m.team)}${m.uncertain ? '?' : ''}` : '';
+    },
+    [members],
+  );
+  const uncertainIds = useMemo(
+    () => new Set([...members.values()].filter((m) => m.uncertain).map((m) => m.key)),
+    [members],
+  );
   const hasMeasured = detector?.thresholds != null;
   const useMeasured = measured && hasMeasured;
   const [shown, faint] = useMemo(() => {
@@ -154,6 +182,9 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   faint={showBelow ? faint.filter((d) => d.id !== menuDetection?.id) : []}
                   layers={layers}
                   selectedId={selectedId}
+                  colourOf={byTeam ? teamColour : undefined}
+                  suffixOf={teamResult !== null ? teamSuffix : undefined}
+                  dashed={byTeam ? uncertainIds : undefined}
                 />
               ) : undefined
             }
@@ -170,6 +201,21 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
               onChoose={(role) => void changeRole(menuDetection.id, role)}
               onReset={() => void changeRole(menuDetection.id, null)}
               onClose={closeMenu}
+              extra={
+                teamResult !== null ? (
+                  <div className="role-menu__team">
+                    <p className="role-menu__note">Team</p>
+                    <TeamChoice
+                      member={members.get(menuDetection.id) ?? null}
+                      kits={teamResult.teams}
+                      busy={teams.busy}
+                      label={`Team of ${menuDetection.id}`}
+                      onChoose={(team) => void teams.setTeam(menuDetection.id, team).then(closeMenu)}
+                      onReset={() => void teams.resetTeam(menuDetection.id).then(closeMenu)}
+                    />
+                  </div>
+                ) : undefined
+              }
             />
           ) : null}
         </div>
@@ -222,7 +268,7 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
               ))}
             </ul>
             <p className="frame-panel__note" role="note" aria-label="Correcting roles">
-              Click a person on the frame to change their role.
+              Click a person on the frame to change their role or team.
             </p>
             {result.kit_check ? (
               <p className="frame-panel__note" role="note" aria-label="Kit check">
@@ -234,6 +280,19 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   : ' Calibrate this frame and detect again to tell goalkeepers from referees by where they stand.'}
               </p>
             ) : null}
+            <section className="detection__teams" aria-label="Teams">
+              <h3>Teams</h3>
+              {teams.error ? (
+                <p className="frame-tool__error" role="alert">
+                  {teams.error}
+                </p>
+              ) : null}
+              {teamResult === null ? (
+                <p className="frame-panel__note">{teams.busy ? 'Finding the teams…' : 'No teams yet.'}</p>
+              ) : (
+                <TeamSummary result={teamResult} />
+              )}
+            </section>
             <fieldset className="detection__options">
               <legend>Show</legend>
               {(['boxes', 'masks', 'labels'] as const).map((key) => (
@@ -249,6 +308,15 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
               <label>
                 <input type="checkbox" checked={showBelow} onChange={(e) => setShowBelow(e.target.checked)} />{' '}
                 Below threshold ({faint.length}, dashed)
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={colourByTeam}
+                  disabled={teamResult === null}
+                  onChange={(e) => setColourByTeam(e.target.checked)}
+                />{' '}
+                Colour by team (close calls dashed)
               </label>
             </fieldset>
             <fieldset className="detection__options">
@@ -286,6 +354,9 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   <th scope="col">Next class</th>
                   <th scope="col" title="The frame's main kit groups (the teams); – for a kit in neither">
                     Kit
+                  </th>
+                  <th scope="col" title="The player's team from clothing colour (? a close call, ✎ set by you)">
+                    Team
                   </th>
                   <th scope="col">Box (px)</th>
                   <th scope="col">Mask</th>
@@ -335,6 +406,25 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                       ) : null}
                     </td>
                     <td>{kitGroupLabel(d.kit_group)}</td>
+                    <td>
+                      {(() => {
+                        const m = members.get(d.id);
+                        if (!m) return '–';
+                        const title =
+                          m.team === null && m.reason
+                            ? REASON_LABEL[m.reason]
+                            : m.margin !== null
+                              ? `margin ${m.margin.toFixed(2)}`
+                              : undefined;
+                        return (
+                          <span title={title}>
+                            {teamLetter(m.team)}
+                            {m.uncertain ? <span className="team-uncertain">?</span> : null}
+                            {m.source === 'corrected' ? ' ✎' : ''}
+                          </span>
+                        );
+                      })()}
+                    </td>
                     <td>
                       {Math.round(d.box.x_min)}, {Math.round(d.box.y_min)} – {Math.round(d.box.x_max)},{' '}
                       {Math.round(d.box.y_max)}

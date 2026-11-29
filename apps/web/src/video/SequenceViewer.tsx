@@ -18,6 +18,8 @@ import { useCameraTrack } from './use-camera-track';
 import { useFrameBuffer } from './use-frame-buffer';
 import { useIncidentSequence } from './use-incident-sequence';
 import { usePlayerTracks } from './use-player-tracks';
+import { membersByKey } from '../teams/teams-api';
+import { useTrackTeams } from '../teams/use-teams';
 import './video.css';
 
 const RADII = [3, 5, 10, 15, 25];
@@ -47,6 +49,10 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
   const [showPitch, setShowPitch] = useState(true);
   const playerTracks = usePlayerTracks(incident?.id ?? null);
   const [showTracks, setShowTracks] = useState(true);
+  const trackTeams = useTrackTeams(incident?.id ?? null, playerTracks.status?.record?.created_at ?? null);
+  const [colourByTeam, setColourByTeam] = useState(true);
+  const teamResult = trackTeams.record?.result ?? null;
+  const trackMembers = useMemo(() => membersByKey(teamResult), [teamResult]);
 
   const loaded =
     status === 'ready' && incident !== null && video !== null && timeline !== null
@@ -114,6 +120,7 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
         observations={frameObservations}
         width={loaded.video.details?.width ?? loaded.incident.frame_image.width}
         height={loaded.video.details?.height ?? loaded.incident.frame_image.height}
+        teamOf={colourByTeam && teamResult !== null ? (id) => trackMembers.get(String(id)) : undefined}
       />
     ) : undefined;
   const overlay =
@@ -268,6 +275,19 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
               showTracks={showTracks}
               onShowTracks={setShowTracks}
               observations={frameObservations}
+              teams={
+                teamResult !== null
+                  ? {
+                      result: teamResult,
+                      busy: trackTeams.busy,
+                      error: trackTeams.error,
+                      colourByTeam,
+                      onColourByTeam: setColourByTeam,
+                      onSet: (trackId, team) => void trackTeams.setTeam(String(trackId), team),
+                      onReset: (trackId) => void trackTeams.resetTeam(String(trackId)),
+                    }
+                  : null
+              }
             />
           ) : null}
           {incident !== null ? (

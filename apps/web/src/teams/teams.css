@@ -1,0 +1,57 @@
+.team-chip {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.35em;
+  border: 2px solid;
+  border-radius: 3px;
+  vertical-align: -0.1em;
+}
+
+.team-summary__kits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0.25rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-choice__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.team-choice__options button {
+  flex: 1 1 auto;
+  padding: 0.2rem 0.4rem;
+  font-size: 0.85rem;
+}
+
+.team-choice__options button[aria-pressed='true'] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  font-weight: 600;
+}
+
+.team-choice__note {
+  margin: 0.3rem 0 0;
+  font-size: 0.78rem;
+  opacity: 0.85;
+}
+
+.team-choice__reset {
+  padding: 0 0.3rem;
+  font-size: 0.78rem;
+}
+
+.team-select {
+  margin-left: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.team-uncertain {
+  font-weight: 700;
+  color: #ffb000;
+}
