@@ -151,7 +151,7 @@
   cursor: grab;
 }
 
-.frame-viewport--zoomed:active {
+.frame-viewport--panning {
   cursor: grabbing;
 }
 
@@ -333,7 +333,11 @@
 
 /* Annotation markers over the frame */
 .frame-viewport--picking {
-  cursor: crosshair;
+  cursor: default;
+}
+
+.frame-viewport--target {
+  cursor: pointer;
 }
 
 .frame-viewport__layer {

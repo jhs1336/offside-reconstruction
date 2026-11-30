@@ -47,6 +47,12 @@ interface FrameViewportProps {
   /** When set, reports the original-video pixel under the cursor as it moves, and null when it leaves. */
   readonly onHover?: (point: { x: number; y: number } | null) => void;
   /**
+   * When set with `onPick`, only points it accepts are click targets: the
+   * cursor becomes a pointer over them and stays an arrow elsewhere. Without
+   * it, a pick anywhere places a point and the cursor stays an arrow.
+   */
+  readonly isClickable?: (point: { x: number; y: number }) => boolean;
+  /**
    * Drawn over the frame with the same zoom and pan, below the markers.
    * Use an SVG with `viewBox="0 0 width height"` to draw in source pixels.
    */
@@ -65,6 +71,7 @@ export function FrameViewport({
   markers,
   onPick,
   onHover,
+  isClickable,
   overlay,
 }: FrameViewportProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -77,6 +84,10 @@ export function FrameViewport({
     moved: boolean;
   } | null>(null);
   const [view, setView] = useState<ViewTransform>(IDENTITY);
+  /** Whether the cursor is over a click target (see `isClickable`). */
+  const [overTarget, setOverTarget] = useState(false);
+  /** Whether a press has turned into a drag that pans the frame. */
+  const [panning, setPanning] = useState(false);
 
   // React attaches wheel listeners as passive, so preventDefault (which stops
   // the page scrolling while zooming) needs a native listener.
@@ -117,24 +128,26 @@ export function FrameViewport({
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (onHover !== undefined) {
+    const targets = onPick !== undefined && isClickable !== undefined;
+    if (onHover !== undefined || targets) {
       const rect = event.currentTarget.getBoundingClientRect();
-      onHover(
-        viewportToSource(
-          event.clientX - rect.left,
-          event.clientY - rect.top,
-          view,
-          rect.width,
-          rect.height,
-          width,
-          height,
-        ),
+      const point = viewportToSource(
+        event.clientX - rect.left,
+        event.clientY - rect.top,
+        view,
+        rect.width,
+        rect.height,
+        width,
+        height,
       );
+      onHover?.(point);
+      if (targets) setOverTarget(point !== null && isClickable(point));
     }
     const p = press.current;
     if (p === null || p.id !== event.pointerId) return;
     if (Math.hypot(event.clientX - p.startX, event.clientY - p.startY) > CLICK_SLOP_PX) {
       p.moved = true;
+      if (view.scale > MIN_SCALE) setPanning(true);
     }
     const dx = event.clientX - p.x;
     const dy = event.clientY - p.y;
@@ -150,6 +163,7 @@ export function FrameViewport({
     const p = press.current;
     if (p === null || p.id !== event.pointerId) return;
     press.current = null;
+    setPanning(false);
     if (p.moved || onPick === undefined) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const point = viewportToSource(
@@ -165,13 +179,26 @@ export function FrameViewport({
   };
 
   const cancelPress = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (press.current?.id === event.pointerId) press.current = null;
+    if (press.current?.id === event.pointerId) {
+      press.current = null;
+      setPanning(false);
+    }
+  };
+
+  const onPointerLeave = () => {
+    setOverTarget(false);
+    onHover?.(null);
   };
 
   const zoomed = view.scale > MIN_SCALE;
   const classes = ['frame-viewport'];
-  if (zoomed) classes.push('frame-viewport--zoomed');
-  if (onPick !== undefined) classes.push('frame-viewport--picking');
+  // Cursor: a hand while dragging; otherwise, while picking, a pointer over
+  // click targets and an arrow elsewhere; when only zoomed, an open hand.
+  if (panning) classes.push('frame-viewport--panning');
+  else if (onPick !== undefined) {
+    classes.push('frame-viewport--picking');
+    if (isClickable !== undefined && overTarget) classes.push('frame-viewport--target');
+  } else if (zoomed) classes.push('frame-viewport--zoomed');
 
   // Markers share the image's zoom and pan, and are counter-scaled so they
   // stay the same size on screen.
@@ -210,7 +237,7 @@ export function FrameViewport({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={cancelPress}
-        onPointerLeave={onHover === undefined ? undefined : () => onHover(null)}
+        onPointerLeave={onPointerLeave}
         // While placing points, a double-click would add two points, so it
         // does not reset the zoom. The Reset zoom button still works.
         onDoubleClick={onPick === undefined ? () => setView(IDENTITY) : undefined}

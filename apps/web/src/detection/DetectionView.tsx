@@ -184,6 +184,7 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
             height={height}
             alt={`Stored frame of ${incident.video.file_name}`}
             onPick={result !== null ? pick : undefined}
+            isClickable={result !== null ? (point) => personAt(result.detections, point, shownIds) !== null : undefined}
             overlay={
               result !== null ? (
                 <>
