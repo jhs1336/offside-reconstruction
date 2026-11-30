@@ -276,13 +276,16 @@ interface Api {
   stored?: CalibrationRecord | null;
   solve?: (points: unknown) => AutomaticCalibration;
   manual?: (points: unknown) => ManualCalibration;
+  /** Requests for the template and the model's status that fail first, as when the backend is still starting. */
+  unreachable?: number;
 }
 
 let calls: Call[] = [];
 
 /** Answers the app's requests from canned data and records them. */
-function mockApi({ status, stored = null, solve = () => automatic(), manual }: Api = {}) {
+function mockApi({ status, stored = null, solve = () => automatic(), manual, unreachable = 0 }: Api = {}) {
   calls = [];
+  let failures = unreachable;
   const reply = (body: unknown, code = 200) => ({
     ok: code < 400,
     status: code,
@@ -296,6 +299,10 @@ function mockApi({ status, stored = null, solve = () => automatic(), manual }: A
       const path = String(input).split('?')[0];
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       calls.push({ method, path, body });
+      if (failures > 0 && (path === '/api/calibration/template' || path === '/api/calibration/automatic')) {
+        failures -= 1;
+        return reply({ detail: 'Bad gateway' }, 502);
+      }
       const calibration = `/api/incidents/${ID}/calibration`;
       switch (`${method} ${path}`) {
         case 'GET /api/calibration/template':
@@ -389,6 +396,18 @@ describe('opening an incident', () => {
     await screen.findByText(/Saved the automatic calibration at/);
     expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ method: 'automatic', points: [] });
     expect(save).toBeDisabled();
+  });
+
+  it('opens even when the backend could not be reached as the page loaded', async () => {
+    // StrictMode is off here, so the page's first two requests (template and
+    // model status) fail, and the next ones succeed.
+    mockApi({ unreachable: 2 });
+    render(<CalibrationView />);
+    await screen.findByRole('alert');
+    await openIncident();
+    await screen.findByText('High confidence');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/calibration/automatic/warm-up')).toBe(true));
   });
 
   it('opens the manual editor when the option is unticked', async () => {

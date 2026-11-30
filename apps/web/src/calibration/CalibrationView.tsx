@@ -22,6 +22,11 @@ interface Opened {
   readonly automatic: boolean;
 }
 
+/** The automatic calibration's status, or null when it cannot be read. */
+function readStatus(signal?: AbortSignal): Promise<AutomaticCalibrationStatus | null> {
+  return getAutomaticStatus(signal).catch(() => null);
+}
+
 interface AutomaticOptionProps {
   readonly checked: boolean;
   readonly onChange: (checked: boolean) => void;
@@ -71,23 +76,25 @@ export function CalibrationView({ active = true }: { readonly active?: boolean }
   const [status, setStatus] = useState<AutomaticCalibrationStatus | null>(null);
   const generation = useRef(0);
 
+  // Read whether the model is installed, and start loading it so the first
+  // incident does not wait for it. If the status cannot be read, the option
+  // stays on and a failed calibration explains itself.
+  const gotStatus = useCallback((s: AutomaticCalibrationStatus | null) => {
+    if (s === null) return;
+    setStatus(s);
+    if (s.available) warmUpAutomatic().catch(() => undefined);
+  }, []);
+
+  // Both are read again on opening an incident if this fails, e.g. when the
+  // page loaded before the backend had started.
   useEffect(() => {
     const controller = new AbortController();
     getPitchTemplate(controller.signal).then(setTemplate, (err: unknown) => {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
     });
-    // Start loading the model now, so the first incident does not wait for
-    // it. If the status cannot be read, the option stays on and a failed
-    // calibration explains itself.
-    getAutomaticStatus(controller.signal).then(
-      (s) => {
-        setStatus(s);
-        if (s.available) warmUpAutomatic().catch(() => undefined);
-      },
-      () => undefined,
-    );
+    readStatus(controller.signal).then(gotStatus);
     return () => controller.abort();
-  }, []);
+  }, [gotStatus]);
 
   const available = status?.available ?? true;
 
@@ -98,21 +105,26 @@ export function CalibrationView({ active = true }: { readonly active?: boolean }
       setLoading(true);
       setError(null);
       try {
-        const [incident, stored] = await Promise.all([
+        const [incident, stored, pitch, s] = await Promise.all([
           getIncident(incidentId),
           getCalibration(incidentId).catch((err: unknown) => {
             if (err instanceof ApiError && err.status === 404) return null;
             throw err;
           }),
+          template ?? getPitchTemplate(),
+          status ?? readStatus(),
         ]);
-        if (mine === generation.current) setOpened({ incident, stored, automatic: automatic && available });
+        if (mine !== generation.current) return;
+        setTemplate(pitch);
+        if (status === null) gotStatus(s);
+        setOpened({ incident, stored, automatic: automatic && (s?.available ?? true) });
       } catch (err) {
         if (mine === generation.current) setError(err instanceof Error ? err.message : String(err));
       } finally {
         if (mine === generation.current) setLoading(false);
       }
     },
-    [automatic, available],
+    [automatic, template, status, gotStatus],
   );
 
   return (
