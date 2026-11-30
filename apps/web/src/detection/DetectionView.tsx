@@ -35,6 +35,10 @@ import { TeamChoice } from '../teams/TeamChoice';
 import { TeamSummary } from '../teams/TeamSummary';
 import { membersByKey, NO_TEAM_COLOUR, REASON_LABEL, TEAM_COLOUR, teamLetter } from '../teams/teams-api';
 import { useFrameTeams } from '../teams/use-teams';
+import { GroundOverlay } from '../ground/GroundOverlay';
+import { GroundSummary } from '../ground/GroundSummary';
+import { useFrameGround } from '../ground/use-ground-positions';
+import '../ground/ground.css';
 import '../video/video.css';
 import './detection.css';
 
@@ -70,6 +74,8 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
   const src = useLoadedImage(incidentFrameUrl(incident.id));
   const { width, height } = incident.frame_image;
   const teams = useFrameTeams(incident.id, record);
+  const ground = useFrameGround(incident.id, record === null ? null : `${record.created_at}|${record.corrected_at ?? ''}`);
+  const [showGround, setShowGround] = useState(true);
 
   const run = useCallback(async () => {
     setRunning(true);
@@ -148,6 +154,11 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
     setMenu(hit === null ? null : { id: hit.id, ...lastClick.current });
   };
   const classes = CLASS_ORDER.filter((c) => detector?.classes.includes(c) || counts.has(c));
+  const groundRecord = ground.status?.record ?? null;
+  const groundPositions = useMemo(
+    () => (groundRecord?.result.positions ?? []).filter((p) => shownIds.has(p.id)).map((p) => ({ key: p.id, label: p.id, position: p })),
+    [groundRecord, shownIds],
+  );
 
   return (
     <div className="detection">
@@ -175,6 +186,7 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
             onPick={result !== null ? pick : undefined}
             overlay={
               result !== null ? (
+                <>
                 <DetectionOverlay
                   width={width}
                   height={height}
@@ -186,6 +198,10 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   suffixOf={teamResult !== null ? teamSuffix : undefined}
                   dashed={byTeam ? uncertainIds : undefined}
                 />
+                {showGround && groundPositions.length > 0 ? (
+                  <GroundOverlay width={width} height={height} positions={groundPositions} selected={selectedId} />
+                ) : null}
+                </>
               ) : undefined
             }
           />
@@ -293,6 +309,43 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                 <TeamSummary result={teamResult} />
               )}
             </section>
+            <section className="detection__teams" aria-label="Ground positions">
+              <div className="frame-panel__row">
+                <h3>Ground positions</h3>
+                <button type="button" onClick={() => void ground.run()} disabled={ground.busy}>
+                  {ground.busy ? 'Finding feet…' : groundRecord === null ? 'Find where they stand' : 'Find again'}
+                </button>
+              </div>
+              {ground.error ? (
+                <p className="frame-tool__error" role="alert">
+                  {ground.error}
+                </p>
+              ) : null}
+              {groundRecord === null ? (
+                <p className="frame-panel__note">
+                  Each person is put on the pitch from their feet (body keypoints) through this frame’s
+                  calibration, not from the bottom of their box. Needs a calibration.
+                </p>
+              ) : (
+                <>
+                  {ground.status?.state === 'stale' ? (
+                    <p className="detection__warning" role="note">
+                      The detections or the calibration changed since; find them again.
+                    </p>
+                  ) : null}
+                  {groundRecord.result.warnings.map((w) => (
+                    <p key={w} className="detection__warning" role="note">
+                      {w}
+                    </p>
+                  ))}
+                  <GroundSummary positions={groundPositions} />
+                  <p className="frame-panel__note">
+                    Through the calibration’s {groundRecord.result.projection.kind}. One frame cannot tell a lifted
+                    foot from a planted one; track the people for that.
+                  </p>
+                </>
+              )}
+            </section>
             <fieldset className="detection__options">
               <legend>Show</legend>
               {(['boxes', 'masks', 'labels'] as const).map((key) => (
@@ -317,6 +370,15 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   onChange={(e) => setColourByTeam(e.target.checked)}
                 />{' '}
                 Colour by team (close calls dashed)
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={showGround}
+                  disabled={groundRecord === null}
+                  onChange={(e) => setShowGround(e.target.checked)}
+                />{' '}
+                Ground positions
               </label>
             </fieldset>
             <fieldset className="detection__options">

@@ -20,6 +20,10 @@ import { useIncidentSequence } from './use-incident-sequence';
 import { usePlayerTracks } from './use-player-tracks';
 import { membersByKey } from '../teams/teams-api';
 import { useTrackTeams } from '../teams/use-teams';
+import { GroundOverlay } from '../ground/GroundOverlay';
+import { positionsByFrame } from '../ground/ground-api';
+import { useTrackGround } from '../ground/use-ground-positions';
+import '../ground/ground.css';
 import './video.css';
 
 const RADII = [3, 5, 10, 15, 25];
@@ -53,6 +57,7 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
   const [colourByTeam, setColourByTeam] = useState(true);
   const teamResult = trackTeams.record?.result ?? null;
   const trackMembers = useMemo(() => membersByKey(teamResult), [teamResult]);
+  const [showGround, setShowGround] = useState(true);
 
   const loaded =
     status === 'ready' && incident !== null && video !== null && timeline !== null
@@ -114,6 +119,23 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
   const inWindow =
     tracking !== null && currentPts !== null ? tracking.frames.some((f) => f.pts === currentPts) : false;
   const frameObservations = byPts !== null && inWindow && currentPts !== null ? (byPts.get(currentPts) ?? []) : null;
+  const tracksKey = playerTracks.status?.record?.created_at ?? null;
+  const trackGround = useTrackGround(
+    incident?.id ?? null,
+    tracksKey !== null && trackRecord !== null ? `${tracksKey}|${trackRecord.created_at}` : null,
+  );
+  const groundByFrame = useMemo(() => positionsByFrame(trackGround.record?.result), [trackGround.record]);
+  const currentFrameIndex =
+    tracking !== null && currentPts !== null ? (tracking.frames.find((f) => f.pts === currentPts)?.frame_index ?? null) : null;
+  const frameGround = currentFrameIndex !== null ? groundByFrame.get(currentFrameIndex) : undefined;
+  const groundOverlay =
+    showGround && frameGround !== undefined && shown?.position === position && loaded ? (
+      <GroundOverlay
+        width={loaded.video.details?.width ?? loaded.incident.frame_image.width}
+        height={loaded.video.details?.height ?? loaded.incident.frame_image.height}
+        positions={[...frameGround].map(([id, p]) => ({ key: String(id), position: p }))}
+      />
+    ) : undefined;
   const tracksOverlay =
     showTracks && frameObservations !== null && shown?.position === position && loaded ? (
       <PlayerTrackOverlay
@@ -124,10 +146,11 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
       />
     ) : undefined;
   const overlay =
-    pitchOverlay || tracksOverlay ? (
+    pitchOverlay || tracksOverlay || groundOverlay ? (
       <>
         {pitchOverlay}
         {tracksOverlay}
+        {groundOverlay}
       </>
     ) : undefined;
 
@@ -288,6 +311,15 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
                     }
                   : null
               }
+              ground={{
+                result: trackGround.record?.result ?? null,
+                reason: trackGround.reason,
+                busy: trackGround.busy,
+                error: trackGround.error,
+                show: showGround,
+                onShow: setShowGround,
+                here: frameGround ?? null,
+              }}
             />
           ) : null}
           {incident !== null ? (

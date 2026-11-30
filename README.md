@@ -458,6 +458,48 @@ uv run --no-sync python -m backend.vision.evaluation teams --split valid --boxes
 
 The method, every comparison (colour spaces, grass, regions, masks, pooling along tracks, goalkeeper rules) and the limits are in [`docs/experiments/team-classification.md`](./docs/experiments/team-classification.md).
 
+## Ground positions
+
+[`backend/vision/ground_positions`](./backend/vision/ground_positions) puts each detected or tracked person on the pitch from their **feet**, not from the bottom of their box. The bottom of a box is the lowest pixel of either foot (or of a leg stretched towards the camera), and boxes are loose by a few pixels, which at broadcast distance is tens of centimetres along the view. For each person:
+
+1. **Body keypoints.** A pose network ([SynthPose](https://huggingface.co/stanfordmimi/synthpose-vitpose-base-hf): ViTPose-B with anatomical markers, Apache-2.0) gives 52 keypoints on each person's box, including each foot's ankle, heel, fifth metatarsal and toes. Its weights download from the Hugging Face hub into `models/pose/` on first use.
+2. **Visible feet.** A foot is used when its keypoints are seen with confidence of at least 0.5.
+3. **Ground contact.** Each seen foot point is taken at its height above the pitch when the foot is flat (malleoli 8-9 cm, heel 4 cm, toes 3 cm) and dropped to the ground through the calibration's camera. The person is midway between their feet, or at the one foot seen.
+4. **Through the calibration.** With the frame's camera (calibrations carry one), heights are exact; with a homography alone they are approximated from the image scale.
+5. **Stored** as pitch metres (`x` along the length from the left goal line, `z` across from the top touchline), with a covariance from each method's measured error and the person's distance.
+
+**Hidden feet** fall back, with lower confidence, to whichever of the hips (at their usual 0.89 m height), the lowest band of the segmentation mask, or the box's bottom is predicted surest. Along a track, the frames on either side are surer still: a hidden gap is filled by interpolating between them.
+
+**Lifted feet and jumps** need a track: one frame cannot tell a foot in the air from one on the pitch. Along a track, a ground path is fitted through the foot nearer the camera, leaning on the near side (a lifted foot only ever looks further away). Each foot's height is measured over that path; a foot more than 0.15 m up is lifted and is placed at its height, not on the pitch. A person is **airborne** when every seen foot is at least 0.2 m up and the hips and shoulders have risen at least 0.3 m. While airborne, their ground position is kept apart from their feet: it moves in a straight line, at constant speed, from where they took off to where they landed, and their feet are placed above it.
+
+**Measured** on SoccerNet GSR (no truth for foot positions exists there, so: agreement with the feet, frame-to-frame noise, and jumps checked by eye; details in the experiment doc):
+
+- **the box is systematically off:** on three unseen matches (GSR `test`), where both feet are seen, the box's bottom centre lands a median **0.51 m** from the feet, on average 0.52 m **nearer the camera**. Its bottom edge is about 5 px below where the feet meet the pitch;
+- **the feet are no noisier** frame to frame than the detector's boxes (median 0.065 against 0.062 m, smaller tails);
+- **hidden feet:** one foot, the hips and the mask land a median 0.23, 0.24 and 0.35 m from the two-feet position; filling a gap along the track, 0.02 m for one frame and 0.10 m for a second. Each position's covariance comes from these errors (40-45% of `test` errors inside one sigma, 39% expected);
+- **jumps:** of 9 flagged in 44 clips, 5 are clear headers, 2 false and 2 unclear; real headers in a crowd can be missed.
+
+**In the app:**
+
+- **Player detection view.** *Find where they stand* puts the incident frame's detected people on the pitch through the frame's calibration (saved as `ground_positions.json`; stale when the detections or the calibration change). A ring marks each ground position, coloured by confidence (green: both feet; amber: one foot, hips, mask or filled along the track; red: box), with a dot on each foot. The panel lists each person's pitch position, its one-sigma error and how it was found.
+- **Frame sequence view.** Tracking the people also estimates every tracked person's keypoints (`player_track_poses.json`). With a camera track, their ground positions along each track are computed (`player_track_positions.json`). Frames show the rings (dashed while airborne, with the feet's height), and the panel lists the jumps found.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/incidents/{id}/ground-positions` | Estimate the incident frame's people's ground positions (needs detections and a calibration) |
+| `GET /api/incidents/{id}/ground-positions` | `none`, `current` or `stale`, with the result |
+| `POST /api/incidents/{id}/player-tracks/ground-positions` | Compute the tracked people's ground positions (needs tracks with keypoints and a camera track) |
+| `GET /api/incidents/{id}/player-tracks/ground-positions` | `none`, `current`, `stale` or `unavailable` (with the reason), with the result |
+
+```powershell
+# Put a stored incident frame's people on the pitch: writes ground_positions.preview.png (and .json)
+uv run --no-sync python -m backend.vision.ground_positions data/incidents/<id> --json
+# Measure on GSR: caches keypoints and reference cameras first (--build), then compares the methods
+uv run --no-sync python -m backend.vision.evaluation ground-positions --split valid --build --sweep
+```
+
+The method, the measurements, the choices made from them and the limits are in [`docs/experiments/ground-positions.md`](./docs/experiments/ground-positions.md).
+
 ## Tests
 
 ### Backend (pytest)

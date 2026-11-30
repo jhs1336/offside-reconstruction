@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { CLASS_LABEL } from '../detection/detection';
 import { TeamSummary } from '../teams/TeamSummary';
+import { formatPitch, METHOD_LABEL, type GroundPosition, type TrackGroundPositions } from '../ground/ground-api';
 import {
   changesTeam,
   REASON_LABEL,
@@ -32,6 +33,78 @@ interface PlayerTrackPanelProps {
   readonly observations: readonly TrackObservation[] | null;
   /** The tracks' teams, once found. */
   readonly teams?: TracksTeams | null;
+  /** The tracked people's ground positions. */
+  readonly ground?: TracksGround | null;
+}
+
+/** The tracked people's ground positions, and the frame on screen's. */
+export interface TracksGround {
+  readonly result: TrackGroundPositions | null;
+  /** Why there are none (no camera track, no keypoints). */
+  readonly reason: string | null;
+  readonly busy: boolean;
+  readonly error: string | null;
+  readonly show: boolean;
+  readonly onShow: (show: boolean) => void;
+  /** This frame's positions by track ID. */
+  readonly here: ReadonlyMap<number, GroundPosition> | null;
+}
+
+function GroundSection({ ground }: { readonly ground: TracksGround }) {
+  const r = ground.result;
+  return (
+    <section aria-label="Ground positions of the tracks">
+      <h3>Where they stand</h3>
+      {ground.error ? (
+        <p className="frame-tool__error" role="alert">
+          {ground.error}
+        </p>
+      ) : null}
+      {r === null ? (
+        <p className="frame-panel__note">
+          {ground.busy ? 'Putting the tracked people on the pitch…' : (ground.reason ?? 'No ground positions yet.')}
+        </p>
+      ) : (
+        <>
+          <label className="camera-track__toggle">
+            <input type="checkbox" checked={ground.show} onChange={(e) => ground.onShow(e.target.checked)} />
+            Draw where each person meets the pitch (ring: green both feet, amber one foot, hips, mask or filled
+            along the track, red box; dashed: airborne)
+          </label>
+          <p className="frame-panel__note">
+            {r.positions.length} positions over {r.calibrated_frames} of {r.frames} frames.{' '}
+            {r.airborne.length === 0
+              ? 'Nobody was seen in the air.'
+              : `${r.airborne.length} jump${r.airborne.length === 1 ? '' : 's'}: while airborne a person's ground position follows the straight line from take-off to landing, and their feet are placed above it.`}
+          </p>
+          {r.airborne.length > 0 ? (
+            <ul className="player-track__list" aria-label="Jumps">
+              {r.airborne.map((a) => (
+                <li key={`${a.track_id}-${a.take_off_frame}`}>
+                  Track {a.track_id}: frames {a.take_off_frame}–{a.landing_frame} ({a.duration_s.toFixed(2)} s), feet up to{' '}
+                  {a.peak_height_m.toFixed(2)} m
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {ground.here !== null && ground.here.size > 0 ? (
+            <ul className="player-track__list" aria-label="Ground positions in this frame">
+              {[...ground.here].map(([id, p]) => (
+                <li key={id}>
+                  {id}: {formatPitch(p)} <span className="frame-panel__note">({METHOD_LABEL[p.method]}{p.airborne ? ', airborne' : ''})</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {r.warnings.map((w) => (
+            <p key={w} className="frame-panel__note" role="note">
+              {w}
+            </p>
+          ))}
+        </>
+      )}
+    </section>
+  );
 }
 
 /** The teams of the tracks, and how to correct them. */
@@ -126,6 +199,7 @@ export function PlayerTrackPanel({
   onShowTracks,
   observations,
   teams = null,
+  ground = null,
 }: PlayerTrackPanelProps) {
   const [tracker, setTracker] = useState<TrackerName>('botsort');
   const record = status?.record ?? null;
@@ -202,6 +276,7 @@ export function PlayerTrackPanel({
             ) : null}
           </>
         ) : null}
+        {ground ? <GroundSection ground={ground} /> : null}
         {here === null ? (
           <p className="frame-panel__note">This frame is outside the tracked window.</p>
         ) : (

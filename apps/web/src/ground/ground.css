@@ -1,0 +1,32 @@
+.ground-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  font-family: system-ui, sans-serif;
+  font-weight: 700;
+}
+
+.ground-summary__list {
+  margin: 0.25rem 0;
+  padding: 0;
+  list-style: none;
+  max-height: 14rem;
+  overflow-y: auto;
+  font-size: 0.85rem;
+}
+
+.ground-summary__list li {
+  padding: 0.1rem 0;
+}
+
+.ground-summary__dot {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-right: 0.35em;
+  border-radius: 50%;
+  vertical-align: -0.05em;
+}

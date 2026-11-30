@@ -29,6 +29,7 @@ from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
 from .player_tracking_models import PlayerTrackRecord
 from .team_models import FrameTeamRecord, TrackTeamRecord
+from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
 from .incident_models import (
     AnnotationPoint,
     Annotations,
@@ -47,6 +48,9 @@ DETECTIONS_DEBUG_NAME = "detections_debug.png"
 PLAYER_TRACKS_NAME = "player_tracks.json"
 TEAMS_NAME = "teams.json"
 TRACK_TEAMS_NAME = "player_track_teams.json"
+GROUND_POSITIONS_NAME = "ground_positions.json"
+TRACK_POSES_NAME = "player_track_poses.json"
+TRACK_POSITIONS_NAME = "player_track_positions.json"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -224,6 +228,30 @@ class IncidentStore:
     def save_track_teams(self, record: TrackTeamRecord) -> TrackTeamRecord:
         """Replace the teams of the incident's tracks atomically."""
         self._replace(record.incident_id, TRACK_TEAMS_NAME, record.model_dump_json())
+        return record
+
+    def get_ground_positions(self, incident_id: str) -> FrameGroundRecord:
+        return FrameGroundRecord.model_validate(json.loads(self._read(incident_id, GROUND_POSITIONS_NAME)))
+
+    def save_ground_positions(self, record: FrameGroundRecord) -> FrameGroundRecord:
+        """Replace the incident frame's ground positions atomically."""
+        self._replace(record.incident_id, GROUND_POSITIONS_NAME, record.model_dump_json())
+        return record
+
+    def get_track_poses(self, incident_id: str) -> TrackPoseRecord:
+        return TrackPoseRecord.model_validate(json.loads(self._read(incident_id, TRACK_POSES_NAME)))
+
+    def save_track_poses(self, record: TrackPoseRecord) -> TrackPoseRecord:
+        """Replace the keypoints of the incident's tracked people atomically."""
+        self._replace(record.incident_id, TRACK_POSES_NAME, record.model_dump_json())
+        return record
+
+    def get_track_positions(self, incident_id: str) -> TrackGroundRecord:
+        return TrackGroundRecord.model_validate(json.loads(self._read(incident_id, TRACK_POSITIONS_NAME)))
+
+    def save_track_positions(self, record: TrackGroundRecord) -> TrackGroundRecord:
+        """Replace the tracked people's ground positions atomically."""
+        self._replace(record.incident_id, TRACK_POSITIONS_NAME, record.model_dump_json())
         return record
 
     def _read(self, incident_id: str, name: str) -> str:

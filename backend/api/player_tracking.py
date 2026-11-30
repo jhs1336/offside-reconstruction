@@ -19,6 +19,11 @@ colour, and at the end the tracks are put in two teams
 ``player_track_teams.json``; see ``teams`` for reading and correcting
 them). Team corrections of an earlier run are carried over to the new
 tracks that follow the same people.
+
+Every tracked person's keypoints are estimated too
+(``backend.vision.ground_positions``, saved as ``player_track_poses.json``)
+and, when the incident has a camera track, their ground positions along
+each track (``player_track_positions.json``; see ``ground_positions``).
 """
 
 from __future__ import annotations
@@ -32,11 +37,13 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.vision.calibration.camera_tracking import ReaderFrames
 from backend.vision.detection import PlayerDetector
+from backend.vision.ground_positions.observe import TrackPoses, both
 from backend.vision.teams import TrackColours
 from backend.vision.tracking import PlayerTracking, settings_for, source_frames, track_frames
 from backend.vision.video import FrameNotFoundError
 
 from .detection_service import DetectionUnavailable
+from .ground_position_models import TrackPose, TrackPoseRecord
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .player_tracking_models import (
@@ -76,8 +83,11 @@ class PlayerTrackingService:
     incident's latest job. ``detector`` makes the detector, loaded on the
     first job and kept."""
 
-    def __init__(self, detector: Callable[[], PlayerDetector] | None = None) -> None:
+    def __init__(self, detector: Callable[[], PlayerDetector] | None = None, poses=None) -> None:
+        """``poses``: a ``ground_positions.PoseService`` to estimate the
+        tracked people's keypoints with; ``None``: none are estimated."""
         self._factory = detector or _default_detector
+        self._poses = poses
         self._detector: PlayerDetector | None = None
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.Lock()
@@ -100,6 +110,17 @@ class PlayerTrackingService:
             self._jobs[incident.id] = job
         self._executor.submit(self._run, job, store, incident, entry, body)
         return job
+
+    def _track_poses(self) -> tuple[TrackPoses | None, str | None]:
+        if self._poses is None:
+            return None, None
+        from .ground_positions import PoseUnavailable
+
+        try:
+            self._poses.estimator()
+        except PoseUnavailable as exc:
+            return None, str(exc)
+        return TrackPoses(_Locked(self._poses)), None
 
     def _load(self) -> PlayerDetector:
         if self._detector is None:
@@ -129,9 +150,10 @@ class PlayerTrackingService:
 
             earlier = _stored(store, incident.id)
             colours = TrackColours(every=TEAM_COLOUR_EVERY)
+            poses, pose_error = self._track_poses()
             result = track_frames(source_frames(source, first, last), self._load(), settings_for(body.tracker),
                                   fps, cuts=cuts or (), total=last - first + 1, progress=progress,
-                                  observe=colours.observe)
+                                  observe=both(colours.observe, poses.observe if poses else None))
             record = store.save_player_tracks(PlayerTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
                 incident_frame_index=centre, cuts=cuts, result=result))
@@ -140,6 +162,14 @@ class PlayerTrackingService:
                                                     earlier, fps))
             except Exception as exc:  # the tracks are saved; say what is missing
                 job.error = f"The people were tracked, but their teams could not be found: {exc}"
+            if poses is not None:
+                try:
+                    _save_poses(store, incident.id, poses, result, record.created_at,
+                                self._poses.estimator().info)
+                except Exception as exc:  # the tracks are saved; say what is missing
+                    job.error = f"The people were tracked, but their keypoints could not be saved: {exc}"
+            elif pose_error:
+                job.error = f"The people were tracked, but not their keypoints: {pose_error}"
         except DetectionUnavailable as exc:
             job.error = str(exc)
         except FrameNotFoundError:
@@ -148,6 +178,34 @@ class PlayerTrackingService:
             job.error = f"Tracking failed: {exc}"
         finally:
             job.running = False
+
+
+class _Locked:
+    """The shared pose network, used under its service's lock."""
+
+    def __init__(self, service) -> None:
+        self._service = service
+
+    def estimate(self, image_rgb, boxes):
+        with self._service.lock:
+            return self._service.estimator().estimate(image_rgb, boxes)
+
+
+def _save_poses(store: IncidentStore, incident_id: str, poses: TrackPoses, tracking: PlayerTracking,
+                created_at, pose_model) -> None:
+    """Save the keypoints, then the ground positions if the camera is tracked."""
+    from .ground_positions import compute_track_positions
+
+    store.save_track_poses(TrackPoseRecord(
+        incident_id=incident_id, created_at=now_utc(), tracks_created_at=created_at,
+        pose_model=pose_model, every=poses.every,
+        poses=[TrackPose(track_id=t, frame_index=f, points=[(round(float(u), 2), round(float(v), 2),
+                                                             round(float(c), 3)) for u, v, c in p])
+               for t, f, p in poses.of_tracks(tracking)]))
+    try:
+        compute_track_positions(store, incident_id)
+    except LookupError:
+        pass  # no camera track yet: computed when asked for
 
 
 def _track_teams(store: IncidentStore, incident_id: str, colours: TrackColours, tracking: PlayerTracking,

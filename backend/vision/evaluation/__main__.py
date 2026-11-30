@@ -70,6 +70,15 @@ by frame and pooled along tracks, with annotated boxes (``gt``) or the
 cached detections and the app's tracker (``detections``; see
 ``team_benchmark``).
 
+    uv run python -m backend.vision.evaluation ground-positions [--split valid|test] [--clips NAMES]
+        [--build [--frames N] [--mask-step N]] [--sweep] [--report FILE]
+
+``ground-positions`` compares ways of putting people on the pitch (their
+feet's keypoints, the hips, the mask, the box, gaps filled along tracks)
+on SoccerNet GSR's annotated people and tracks, through reference cameras
+fitted to the annotated lines, from keypoints cached once (``--build``;
+see ``ground_position_cache`` and ``ground_position_benchmark``).
+
 ``tracking`` benchmarks the camera tracker (``camera_tracking``) on a
 broadcast clip whose shot boundaries are given (``--cuts``: the last frame
 of each shot and the first of the next, e.g. ``158:159``; a gradual
@@ -163,11 +172,19 @@ def main(argv: list[str] | None = None) -> int:
     from .player_tracking_benchmark import add_arguments as _player_tracking_arguments
 
     _player_tracking_arguments(ptr)
+    gps = sub.add_parser("ground-positions", help="Measure ground-position estimates on SoccerNet GSR tracks.")
+    from .ground_position_benchmark import add_arguments as _gp_args
+
+    _gp_args(gps)
     tms = sub.add_parser("teams", help="Score team classification by clothing colour on SoccerNet GSR.")
     from .team_benchmark import add_arguments as _team_arguments
 
     _team_arguments(tms)
     args = parser.parse_args(argv)
+    if args.command == "ground-positions":
+        from .ground_position_benchmark import main as _ground
+
+        return _ground(args)
     if args.command == "teams":
         from .team_benchmark import main as _teams
 
