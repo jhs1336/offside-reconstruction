@@ -20,13 +20,16 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request, status
 
+from backend.vision.calibration import PitchDimensions
 from backend.vision.calibration.camera_tracking import (
     KeyframeCalibration,
     KeyframeSettings,
     ReaderFrames,
     TrackingSettings,
+    ground_start,
     keyframe_from_mapping,
     track_incident,
 )
@@ -154,6 +157,34 @@ def _stale(store: IncidentStore, record: CameraTrackRecord) -> bool:
     except (IncidentNotFoundError, ValueError):
         return record.calibration_updated_at is not None
     return calibration.updated_at != record.calibration_updated_at
+
+
+def incident_track_start(store: IncidentStore, incident: IncidentRecord, dims: PitchDimensions
+                         ) -> np.ndarray | None:
+    """Where the incident's camera track puts the pitch in the incident
+    frame (pitch to undistorted image, for ``dims``), as a start for
+    calibrating that frame; ``None`` unless the track can be trusted there:
+
+    - it is the latest track of this incident's video, and not stale (the
+      saved calibration has not changed since);
+    - it found a camera, and the incident frame is in it;
+    - the incident frame was not anchored by the saved calibration, since
+      the track would then only repeat it rather than add other frames'
+      evidence.
+    """
+    record = _stored(store, incident.id)
+    if record is None or record.video_id != incident.video.video_id or _stale(store, record):
+        return None
+    track = record.track
+    if track.status != "ok" or track.position_m is None or track.incident_frame is None:
+        return None
+    frame = track.frame(track.incident_frame)
+    if frame is None:
+        return None
+    anchor = next((k for k in track.keyframes if k.index == track.incident_frame), None)
+    if anchor is not None and anchor.source == "saved":
+        return None
+    return ground_start(track, frame, dims)
 
 
 @router.post("/api/incidents/{incident_id}/camera-track", status_code=status.HTTP_202_ACCEPTED)

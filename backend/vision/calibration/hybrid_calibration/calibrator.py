@@ -46,7 +46,7 @@ from .models import (
     HybridQuality,
     MarkingEvidence,
 )
-from .pipeline import FrameFit, HybridSettings, anchors_for, fit_frame
+from .pipeline import FrameFit, HybridSettings, anchors_for, fit_frame, moved_px
 from .verify import AGREE_PX, CONTRADICT_PX, MARKING_MIN_POINTS, SUPPORT_PX, Assessment, visible_pitch
 
 #: Spacing of samples when drawing template markings (m).
@@ -55,6 +55,13 @@ DRAW_STEP_M = 0.5
 #: wide). Missing one by more than ``AGREE_PX`` caps the rating at medium,
 #: and by more than ``CONTRADICT_PX`` at low.
 CORRECTION_WARN_PX = 3.0
+#: A fit won by the camera track's start that moves the pitch further than
+#: this from the track's prediction (px at 960 wide, worst point over the
+#: frame) is dropped: the frame's evidence did not hold it, and it ran away.
+#: Only a catastrophe limit: on SoccerNet GSR valid, good fits moved up to
+#: about 180 px at the far edge of the frame (where the track is least sure),
+#: so any tighter limit only threw away gains (docs/experiments/track-start.md).
+TRACK_MAX_MOVE_PX = 200.0
 
 
 @dataclass(frozen=True)
@@ -381,21 +388,36 @@ def prepare_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float],
 
 
 def _fit(frame: PreparedFrame, dims: PitchDimensions, settings: HybridSettings, corrections: Corrections | None,
-         prior: CameraPrior | None) -> FrameFit | None:
+         prior: CameraPrior | None, given: dict[str, np.ndarray] | None = None,
+         max_move_px: float | None = None) -> FrameFit | None:
+    """``fit_frame`` with the camera prior as the matcher's anchor. A fit won
+    by a ``given`` start that moved the pitch more than ``max_move_px`` (at
+    ``REFERENCE_WIDTH``) from that start is dropped, and the frame is fitted
+    from its own starts only: the start was too far off, or the frame's
+    evidence could not hold the fit near it."""
     xz_height = None
     if prior is not None:
         x, y, z = prior.position_m
         xz_height = (x, z, y)
     anchors = anchors_for(frame.detection, corrections, xz_height)
-    return fit_frame(frame.detection, frame.evidence, frame.field, settings, dims, corrections, frame.segments,
-                     anchors)
+    ff = fit_frame(frame.detection, frame.evidence, frame.field, settings, dims, corrections, frame.segments,
+                   anchors, given)
+    if (ff is not None and given and max_move_px is not None and ff.candidate.hypothesis in given
+            and moved_px(given[ff.candidate.hypothesis], ff.candidate.result.homography,
+                         frame.detection.image_width, frame.detection.image_height, dims,
+                         ff.candidate.result.dimensions) > max_move_px):
+        ff = fit_frame(frame.detection, frame.evidence, frame.field, settings, dims, corrections, frame.segments,
+                       anchors)
+    return ff
 
 
 def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
                  settings: HybridSettings = HybridSettings(), rules: ConfidenceRules = ConfidenceRules(),
                  corrections: Corrections | None = None, *, swap_ends: bool = False,
                  camera_prior: CameraPrior | None = None, goal_clicks: Sequence[Click] = (),
-                 camera: bool = True, given_focal_px: float | None = None) -> HybridCalibration:
+                 camera: bool = True, given_focal_px: float | None = None,
+                 track_start: np.ndarray | None = None,
+                 track_max_move_px: float | None = TRACK_MAX_MOVE_PX) -> HybridCalibration:
     """Fit, check and rate a prepared frame, with the user's corrections if
     any, and recover its camera.
 
@@ -403,18 +425,25 @@ def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
     ``camera_prior`` is where other frames of the same camera put it: it
     decides the end when the frame cannot, and helps fix the camera.
     ``goal_clicks`` are clicks on goal-frame landmarks (above the ground),
-    which only the camera uses.
+    which only the camera uses. ``track_start`` is where the camera track
+    puts the pitch in this frame (pitch to undistorted image, for ``dims``):
+    one more start (``"track"``), which wins only if the frame's evidence
+    agrees with it best, and is dropped if its fit moved the pitch more than
+    ``track_max_move_px`` (at ``REFERENCE_WIDTH``; ``None``: no limit) from
+    the track's. It is not used when the user swaps the ends, since the track
+    then disagrees with the user about which end is which.
     """
     tick = time.perf_counter()
     used = frame.turned() if swap_ends else frame
-    ff = _fit(used, dims, settings, corrections, camera_prior)
+    given = None if track_start is None or swap_ends else {"track": track_start}
+    ff = _fit(used, dims, settings, corrections, camera_prior, given, track_max_move_px)
     ends = "swapped_by_user" if swap_ends else "as_detected"
     if ff is not None and not swap_ends and camera_prior is not None and ff.assessment.camera is not None:
         x, z, height = ff.assessment.camera.position_m
         if choose_end(np.array([x, height, z]), ff.candidate.result.dimensions,
                       np.asarray(camera_prior.position_m)):
             turned_frame = frame.turned()
-            turned_ff = _fit(turned_frame, dims, settings, corrections, camera_prior)
+            turned_ff = _fit(turned_frame, dims, settings, corrections, camera_prior, given, track_max_move_px)
             if turned_ff is not None:
                 used, ff, ends = turned_frame, turned_ff, "swapped_to_match_other_frames"
     result = describe(ff, used.detection, used.field, settings, rules, corrections)

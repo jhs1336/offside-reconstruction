@@ -205,3 +205,16 @@ def camera_at(track: CameraTrack, frame: TrackedFrame) -> Camera:
         raise ValueError("The track has no camera.")
     return Camera(frame.focal_px, np.array(frame.rotation_world_to_camera), np.array(track.position_m),
                   track.image_width, track.image_height, frame.lens_k)
+
+
+def ground_start(track: CameraTrack, frame: TrackedFrame, dims: PitchDimensions) -> np.ndarray:
+    """Where the track puts the pitch in this frame, as a homography from
+    pitch ``(x, z, 1)`` for ``dims`` to the undistorted image: a start for
+    calibrating the frame on its own. A pitch of another size than the
+    track's is scaled to the track's, so its corners land where the track
+    puts the track's corners."""
+    h = camera_at(track, frame).ground_homography()
+    if track.dimensions is None:
+        return h
+    scale = np.diag([track.dimensions.length / dims.length, track.dimensions.width / dims.width, 1.0])
+    return h @ scale

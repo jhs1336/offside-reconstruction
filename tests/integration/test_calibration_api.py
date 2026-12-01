@@ -292,11 +292,16 @@ class FakeAutomatic:
 
     LENS_K = 0.01
 
-    def __init__(self, available: bool = True, fail: bool = False) -> None:
+    def __init__(self, available: bool = True, fail: bool = False, confidence: str = "high",
+                 track_wins: bool = True) -> None:
         self.available, self.fail = available, fail
+        #: The rating of a fit without the camera track's start, and whether
+        #: that start wins when given (rated low, as the frame is no better).
+        self.confidence, self.track_wins = confidence, track_wins
         self.warmed = False
         self.calls: list[tuple[str, str, float, list[tuple[str, float, float, float, float]]]] = []
         self.options: list[dict] = []
+        self.track_starts: list[np.ndarray | None] = []
         self.detected: list[tuple[str, bool]] = []
 
     def status(self) -> AutomaticCalibrationStatus:
@@ -330,16 +335,24 @@ class FakeAutomatic:
         return Detections(line_points=np.array(points), line_probs=np.array(probs), keypoints=tuple(kps))
 
     def calibrate(self, key, frame_path, dimensions, corrections=(), swap_ends=False,
-                  camera_prior=None) -> HybridCalibration:
+                  camera_prior=None, track_start=None) -> HybridCalibration:
         if not self.available:
             raise AutomaticCalibrationUnavailable("No model here.")
         assert Path(frame_path).is_file()
         self.calls.append((key, Path(frame_path).name, dimensions.width,
                            [(p.landmark_id, p.u, p.v, p.x, p.z) for p in corrections]))
         self.options.append({"swap_ends": swap_ends, "camera_prior": camera_prior})
+        self.track_starts.append(track_start)
         if self.fail:
             return HybridCalibration(status="failed", image_width=160, image_height=120, model="fake.pt",
                                      warnings=["Too few pitch markings were recognised."])
+        if track_start is not None and self.track_wins:
+            return self._fit(dimensions, corrections).model_copy(update={"hypothesis": "track", "confidence": "low",
+                                                                         "warnings": ["Loose."]})
+        return self._fit(dimensions, corrections).model_copy(update={"confidence": self.confidence,
+                                                                     "hypothesis": "lines"})
+
+    def _fit(self, dimensions, corrections) -> HybridCalibration:
         dims = dimensions.model_copy(update={"width": 66.0})
         template = landmark_map(dims)
         fitted = map_pitch_to_image(H_TRUE, self.LENS_K, 160, 120,
@@ -475,3 +488,89 @@ def test_save_refuses_a_failed_automatic_calibration(client: TestClient) -> None
     failed = client.post(f"{url}/automatic", json={}).json()
     assert failed["validation"]["acceptance"]["decision"] == "failed"
     assert "Calibrate this frame by clicking" in failed["validation"]["acceptance"]["reasons"][0]
+
+
+def _store_track(client: TestClient, incident: dict, anchor: str | None = None,
+                 calibration_updated_at=None) -> None:
+    """A camera track of the incident in which ``CAMERA`` films the incident
+    frame; ``anchor`` is the source of the incident frame's keyframe."""
+    from datetime import datetime, timezone
+
+    from backend.api.camera_tracking_models import CameraTrackRecord, CameraTrackRequest
+    from backend.vision.calibration.camera_tracking import CameraTrack, TrackedFrame, TrackKeyframe
+
+    frame = TrackedFrame(index=0, pts=0, time_s=0.0, source="tracked", focal_px=CAMERA.focal_px, fov_deg=(40.0, 30.0),
+                         rotation_world_to_camera=CAMERA.rotation.tolist(), lens_k=0.0, pan_deg=0.0, tilt_deg=0.0,
+                         roll_deg=0.0)
+    keyframes = [] if anchor is None else [TrackKeyframe(index=0, pts=0, source=anchor, status="used",
+                                                         reason="incident")]
+    track = CameraTrack(status="ok", image_width=160, image_height=120, window=(0, 4), incident_frame=0,
+                        dimensions=PitchDimensions(), position_m=tuple(CAMERA.centre), keyframes=keyframes,
+                        frames=[frame])
+    video_id = incident["video"]["video_id"]
+    client.app.state.incident_store.save_camera_track(CameraTrackRecord(  # type: ignore[attr-defined]
+        incident_id=incident["id"], created_at=datetime.now(timezone.utc), video_id=video_id,
+        request=CameraTrackRequest(video_id=video_id), calibration_updated_at=calibration_updated_at, track=track))
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_low_rated_frame_starts_again_from_a_trusted_camera_track(client: TestClient) -> None:
+    from backend.api.calibration import TRACK_START_NOTE
+    from backend.vision.calibration.camera_tracking import ground_start
+
+    fake = _automatic(client, confidence="low")
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration/automatic"
+    # No track yet: one fit, as before.
+    alone = client.post(url, json={}).json()
+    assert alone["hypothesis"] == "lines" and fake.track_starts == [None]
+
+    _store_track(client, incident)
+    fake.track_starts.clear()
+    started = client.post(url, json={}).json()
+    first, second = fake.track_starts
+    assert first is None
+    assert np.allclose(second, ground_start(_track(client, incident), _track(client, incident).frames[0],
+                                            PitchDimensions()))
+    assert started["hypothesis"] == "track" and started["warnings"][0] == TRACK_START_NOTE
+    assert started["warnings"][1:] == ["Loose."]
+
+    # The track's start does not win: the frame's own fit is kept, unlabelled.
+    fake.track_wins = False
+    fake.track_starts.clear()
+    kept = client.post(url, json={}).json()
+    assert len(fake.track_starts) == 2 and kept["hypothesis"] == "lines" and TRACK_START_NOTE not in kept["warnings"]
+
+    # Only for low or failed fits, and never against the user's swapped ends.
+    fake.track_wins = True
+    for confidence, body in (("high", {}), ("medium", {}), ("low", {"swap_ends": True})):
+        fake.confidence = confidence
+        fake.track_starts.clear()
+        client.post(url, json=body)
+        assert fake.track_starts == [None], (confidence, body)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_an_untrusted_camera_track_is_not_used(client: TestClient) -> None:
+    fake = _automatic(client, confidence="low")
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration/automatic"
+
+    def starts() -> list:
+        fake.track_starts.clear()
+        client.post(url, json={})
+        return fake.track_starts
+
+    # The incident frame was anchored by the saved calibration: the track
+    # would only repeat it.
+    _store_track(client, incident, anchor="saved")
+    assert starts() == [None]
+    _store_track(client, incident, anchor="automatic")
+    assert len(starts()) == 2
+    # A calibration saved after the track makes it stale.
+    client.put(f"/api/incidents/{incident['id']}/calibration", json={"points": _camera_points()})
+    assert starts() == [None]
+
+
+def _track(client: TestClient, incident: dict):
+    return client.app.state.incident_store.get_camera_track(incident["id"]).track  # type: ignore[attr-defined]

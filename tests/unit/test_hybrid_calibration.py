@@ -21,8 +21,10 @@ import pytest
 
 from backend.vision.calibration.hybrid_calibration import evidence as evm
 from backend.vision.calibration.hybrid_calibration.calibrator import (
+    TRACK_MAX_MOVE_PX,
     ConfidenceRules,
     HybridCalibrator,
+    PreparedFrame,
     describe,
     fit_prepared,
     project_template,
@@ -44,7 +46,7 @@ from backend.vision.calibration.hybrid_calibration.models import (
     map_pitch_to_image,
     pitch_to_image,
 )
-from backend.vision.calibration.hybrid_calibration.pipeline import fit_frame
+from backend.vision.calibration.hybrid_calibration.pipeline import fit_frame, moved_px
 from backend.vision.calibration.hybrid_calibration.template import basis, distances, primitives, project
 from backend.vision.calibration.hybrid_calibration.verify import Assessment, CameraEstimate, camera_check
 from backend.vision.calibration.marking_detection.pipeline import Stages
@@ -406,6 +408,63 @@ def test_fit_frame_rates_a_clean_synthetic_frame_high():
         expected = distort(project(VIEW, np.array([truth[lm.landmark_id]]))[0], k, W, H)[0]
         assert np.hypot(lm.u - expected[0], lm.v - expected[1]) < 0.3
     assert {m.class_id for m in cal.markings} >= {"goal_line_left", "penalty_area_left_front", "touchline_top"}
+
+
+#: The box's lines and arc only, no landmarks: too little for the frame's
+#: own starts (as on an incident frame that shows little of the pitch).
+SPARSE = {"penalty_area_left_front", "penalty_area_left_top", "goal_area_left_front", "penalty_arc_left"}
+
+
+def _sparse_frame(classes: set[str] = SPARSE) -> PreparedFrame:
+    ev = synthetic_evidence(VIEW, classes=classes, noise=0.3)
+    det = synthetic_detection(VIEW).model_copy(update={"keypoints": []})
+    return PreparedFrame(det, ev, None, {})
+
+
+def test_a_track_start_calibrates_a_view_too_sparse_for_its_own_starts():
+    frame = _sparse_frame()
+    assert fit_frame(frame.detection, frame.evidence) is None
+    start = nudged(VIEW, du=12, dv=-6, angle_deg=0.8)  # the track, about 17 px off
+    assert landmark_error(start, 0.0, DEFAULT_PITCH, VIEW) > 15
+    cal = fit_prepared(frame, camera=False, track_start=start)
+    assert cal.status == "ok" and cal.hypothesis == "track"
+    h = np.array(cal.homography_pitch_to_image)
+    assert landmark_error(h, cal.lens_k, cal.dimensions, VIEW) < 3
+    assert moved_px(start, h, W, H, DEFAULT_PITCH, cal.dimensions) < TRACK_MAX_MOVE_PX
+
+
+def test_a_track_start_that_runs_away_is_dropped():
+    # The 18-yard line and the arc alone leave the fit free to wander off
+    # from the track's start, far beyond any error of the track itself.
+    frame = _sparse_frame({"penalty_area_left_front", "penalty_arc_left"})
+    start = nudged(VIEW, du=6, dv=-3, angle_deg=0.6)
+    loose = fit_prepared(frame, camera=False, track_start=start, track_max_move_px=None)
+    assert loose.hypothesis == "track"
+    h = np.array(loose.homography_pitch_to_image)
+    assert landmark_error(start, 0.0, DEFAULT_PITCH, VIEW) < 10
+    assert landmark_error(h, loose.lens_k, loose.dimensions, VIEW) > 50
+    assert moved_px(start, h, W, H, DEFAULT_PITCH, loose.dimensions) > TRACK_MAX_MOVE_PX
+    # With the limit, the frame falls back on its own starts (none here).
+    guarded = fit_prepared(frame, camera=False, track_start=start)
+    assert guarded.status == "failed"
+
+
+def test_a_wrong_track_start_loses_to_a_frame_that_shows_enough():
+    k = 0.02
+    frame = PreparedFrame(synthetic_detection(VIEW, k), synthetic_evidence(VIEW, k, noise=0.2), None, {})
+    own = fit_prepared(frame, camera=False)
+    cal = fit_prepared(frame, camera=False, track_start=nudged(VIEW, du=30, dv=30, angle_deg=2.0))
+    assert cal.hypothesis != "track"
+    assert cal.homography_pitch_to_image == own.homography_pitch_to_image
+
+
+def test_moved_px_measures_how_far_a_fit_moved_the_pitch():
+    assert moved_px(VIEW, VIEW, W, H) == pytest.approx(0.0, abs=1e-6)
+    assert moved_px(VIEW, nudged(VIEW, du=10, dv=0, angle_deg=0.0), W, H) == pytest.approx(10.0, abs=1e-6)
+    # The same camera with a fitted, larger pitch has not moved.
+    bigger = PitchDimensions(length=110.0, width=70.0)
+    rescaled = VIEW @ np.diag([DEFAULT_PITCH.length / bigger.length, DEFAULT_PITCH.width / bigger.width, 1.0])
+    assert moved_px(VIEW, rescaled, W, H, DEFAULT_PITCH, bigger) == pytest.approx(0.0, abs=1e-6)
 
 
 def test_describe_without_a_fit_reports_failure():

@@ -25,10 +25,16 @@ line point may go to any marking, and the geometry alone decides. Such a
 result is flagged (``FrameFit.names_from``) and rated at most medium. It
 is off by default: on validation, the frames the network could not start
 on were mostly ones the geometry got wrong too.
+
+``given`` starts come from outside the frame, e.g. the camera track's
+prediction for it (``"track"``). They are one more candidate: they win only
+when the frame's own evidence agrees with their fit more than with any
+other start's, so a poor prediction loses to the frame's own starts.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -130,6 +136,29 @@ def _same(h1: np.ndarray, h2: np.ndarray, width: int, height: int, tol_px: float
     return bool(np.all(ok) and np.all(front) and np.all(np.hypot(*(back - corners).T) <= tol_px))
 
 
+def moved_px(start: np.ndarray, h: np.ndarray, width: int, height: int,
+             start_dims: PitchDimensions | None = None, dims: PitchDimensions | None = None) -> float:
+    """How far a fit ``h`` (for ``dims``) moved the frame's pitch from where
+    ``start`` (for ``start_dims``) put it: the largest image distance (px at
+    ``REFERENCE_WIDTH``) over a grid across the frame, at the grid points on
+    the pitch plane's visible side for the start. A fitted pitch size is
+    compared like for like (each point scaled with the pitch). ``inf`` when
+    fewer than half the points are visible, or the fit puts one behind the
+    camera."""
+    u, v = np.meshgrid(np.linspace(0.1, 0.9, 5), np.linspace(0.1, 0.9, 5))
+    grid = np.column_stack([u.ravel() * width, v.ravel() * height])
+    pitch, ok = to_pitch(start, grid)
+    if ok.sum() < len(grid) / 2:
+        return float("inf")
+    pitch = pitch[ok]
+    if start_dims is not None and dims is not None:
+        pitch = pitch * [dims.length / start_dims.length, dims.width / start_dims.width]
+    back, front = project(h, pitch)
+    if not np.all(front):
+        return float("inf")
+    return float(np.max(np.hypot(*(back - grid[ok]).T)) * REFERENCE_WIDTH / width)
+
+
 def anchors_for(detection: SemanticDetection, corrections: Corrections | None = None,
                 camera_xz_height: tuple[float, float, float] | None = None) -> Anchors:
     """The matcher's cues beyond the lines: where the network found goal-post
@@ -155,8 +184,10 @@ def geometric_starts(segments: np.ndarray | None, detection: SemanticDetection, 
 def starts(detection: SemanticDetection, ev: Evidence, settings: HybridSettings = HybridSettings(),
            dims: PitchDimensions = DEFAULT_PITCH, corrections: Corrections | None = None,
            segments: np.ndarray | None = None, field_mask: np.ndarray | None = None,
-           anchors: Anchors | None = None) -> dict[str, np.ndarray]:
-    """Distinct starting homographies by hypothesis name."""
+           anchors: Anchors | None = None, given: Mapping[str, np.ndarray] | None = None
+           ) -> dict[str, np.ndarray]:
+    """Distinct starting homographies by hypothesis name; ``given`` ones
+    (pitch to undistorted image, for ``dims``) come last."""
     lines = refit_lines(ev, detection.image_width)
     geometric: list[np.ndarray] = []
     clicked = corrections is not None and len(corrections) > 0
@@ -175,6 +206,9 @@ def starts(detection: SemanticDetection, ev: Evidence, settings: HybridSettings 
     names += [n for n in makers if n.startswith("geometric")]
     if corrections is not None and len(corrections):
         names.append("corrections")
+    for name, h in (given or {}).items():
+        makers[name] = lambda h=h: np.asarray(h, np.float64)
+        names.append(name)
     out: dict[str, np.ndarray] = {}
     for name in names:
         h = makers[name]()
@@ -205,15 +239,17 @@ def _carry(candidates: list[Candidate], ev: Evidence, detection: SemanticDetecti
 def fit_frame(detection: SemanticDetection, ev: Evidence, field: np.ndarray | None = None,
               settings: HybridSettings = HybridSettings(), dims: PitchDimensions = DEFAULT_PITCH,
               corrections: Corrections | None = None, segments: np.ndarray | None = None,
-              anchors: Anchors | None = None) -> FrameFit | None:
+              anchors: Anchors | None = None, given: Mapping[str, np.ndarray] | None = None
+              ) -> FrameFit | None:
     """Refine every start through the first round, carry the best one
     through the remaining rounds, and assess it. The best lands on the most
     user corrections, then has the highest evidence score. ``segments`` are
     the classical segments (source pixels) for the geometric starts and the
-    name-free fallback. ``None`` when no start can be made or refined."""
+    name-free fallback; ``given`` are starts from outside the frame (see the
+    module docs). ``None`` when no start can be made or refined."""
     gates = settings.fit.gates_px
     candidates = []
-    found = starts(detection, ev, settings, dims, corrections, segments, field, anchors)
+    found = starts(detection, ev, settings, dims, corrections, segments, field, anchors, given)
     for name, h0 in found.items():
         result = refine(h0, ev, detection, settings.fit, dims, gates=gates[:1], corrections=corrections)
         if result is not None:

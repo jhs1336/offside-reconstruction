@@ -210,7 +210,7 @@ export function AutomaticResults({
             </dd>
             <dt>Started from</dt>
             <dd>
-              {ok.hypothesis ?? '–'}
+              {ok.hypothesis === 'track' ? 'the camera track' : (ok.hypothesis ?? '–')}
               {ok.names_from === 'geometry' ? ' · lines named by their geometry alone' : ''}
             </dd>
             <dt>Time</dt>

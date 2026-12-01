@@ -180,7 +180,15 @@ def main(argv: list[str] | None = None) -> int:
     from .team_benchmark import add_arguments as _team_arguments
 
     _team_arguments(tms)
+    tst = sub.add_parser("track-start", help="Does starting a low-rated frame's calibration from the camera track help?")
+    from .track_start_benchmark import add_arguments as _track_start_arguments
+
+    _track_start_arguments(tst)
     args = parser.parse_args(argv)
+    if args.command == "track-start":
+        from .track_start_benchmark import main as _track_start
+
+        return _track_start(args)
     if args.command == "ground-positions":
         from .ground_position_benchmark import main as _ground
 

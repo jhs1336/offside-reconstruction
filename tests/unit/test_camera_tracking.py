@@ -431,3 +431,31 @@ def test_a_shot_that_cannot_be_calibrated_fails_with_a_reason(clip):
 def test_boundaries_model_round_trip():
     b = ShotBoundary(kind="cut", last_frame=3, first_frame=4, histogram_distance=0.5)
     assert ShotBoundary.model_validate_json(b.model_dump_json()) == b
+
+
+def test_ground_start_puts_the_pitch_where_the_tracked_camera_sees_it():
+    from backend.vision.calibration.camera_model import look_at
+    from backend.vision.calibration.camera_tracking import CameraTrack, TrackedFrame, ground_start
+    from backend.vision.calibration.models import PitchDimensions
+
+    cam = look_at([52.0, 15.0, 100.0], [20.0, 0.0, 30.0], 2000.0, 1280, 720)
+    frame = TrackedFrame(index=7, pts=7, time_s=0.28, source="tracked", focal_px=cam.focal_px, fov_deg=(35.0, 20.0),
+                         rotation_world_to_camera=cam.rotation.tolist(), lens_k=0.0, pan_deg=0.0, tilt_deg=0.0,
+                         roll_deg=0.0)
+    track_dims = PitchDimensions(length=105.0, width=68.0)
+    track = CameraTrack(status="ok", image_width=1280, image_height=720, window=(0, 10), incident_frame=7,
+                        dimensions=track_dims, position_m=tuple(cam.centre), frames=[frame])
+    pitch = np.array([[16.5, 13.84], [11.0, 34.0], [0.0, 24.84]])
+    expected, _ = cam.project_undistorted(np.column_stack([pitch[:, 0], np.zeros(3), pitch[:, 1]]))
+
+    def image(h, pts):
+        q = np.column_stack([pts, np.ones(len(pts))]) @ h.T
+        return q[:, :2] / q[:, 2:]
+
+    assert np.allclose(image(ground_start(track, frame, track_dims), pitch), expected, atol=1e-6)
+    # For another pitch size, the same corners land where the track's do.
+    other = PitchDimensions(length=100.0, width=64.0)
+    corners = np.array([[0.0, 0.0], [100.0, 0.0], [100.0, 64.0], [0.0, 64.0]])
+    track_corners = corners * [105.0 / 100.0, 68.0 / 64.0]
+    assert np.allclose(image(ground_start(track, frame, other), corners),
+                       image(ground_start(track, frame, track_dims), track_corners), atol=1e-6)

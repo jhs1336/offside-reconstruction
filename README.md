@@ -200,6 +200,8 @@ The app asks the backend to load the model in the background when it opens; that
 
 Design, tuning, results and the correction method are in [`docs/experiments/hybrid-pitch-calibration.md`](./docs/experiments/hybrid-pitch-calibration.md).
 
+When the incident frame's own fit is rated low or fails and the incident has a [camera track](./docs/experiments/camera-tracking.md), the frame is fitted again starting from where the track puts the pitch. The result is used only when that start wins on the frame's own painted lines, and is labelled "Started from the camera track". On SoccerNet GSR's held-out clips this took such frames from 58% to 74% within 10 px (worst marking), with no frame made worse that was not already wrong by thousands of pixels. See [`docs/experiments/track-start.md`](./docs/experiments/track-start.md).
+
 ```powershell
 # Calibrate frames: writes <name>.hybrid.png (template over the frame, goal frames through the camera, the confidence) and, with --json, the full result
 uv run --no-sync python -m backend.vision.calibration.hybrid_calibration data/incidents/<id>/frame.png --json --out <dir>

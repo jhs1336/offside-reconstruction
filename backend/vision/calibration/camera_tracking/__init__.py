@@ -54,6 +54,7 @@ from .models import (
     TrackedFrame,
     TrackKeyframe,
     camera_at,
+    ground_start,
 )
 from .motion import MovementSettings, classify, image_motion, is_static
 from .pipeline import TrackingSettings, scan, track_clip, track_incident, track_shot, window
@@ -89,6 +90,7 @@ __all__ = [
     "classify",
     "detect_boundaries",
     "graphics_mask",
+    "ground_start",
     "image_motion",
     "interpolate_poses",
     "is_static",

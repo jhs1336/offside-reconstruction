@@ -19,6 +19,13 @@ Other incidents from the same video that have a saved camera give a prior
 on where the camera is (a broadcast camera pans and zooms but stays put):
 it decides which end of the pitch is which when a frame cannot, and helps
 fix the camera's distance when the view has little perspective.
+
+When the frame's own automatic fit is rated low or fails, and the
+incident's camera track can be trusted at the frame
+(``camera_tracking.incident_track_start``), the frame is fitted again with
+the track's prediction as one more start. That result is used only when the
+track's start wins on the frame's own evidence and the fit stays near it; it
+is then labelled (``hypothesis`` ``"track"`` and a leading warning).
 """
 
 from __future__ import annotations
@@ -61,6 +68,7 @@ from .calibration_models import (
     SolveRequest,
 )
 from .calibration_validation import automatic_validation, debug_png, manual_validation, record_mapping, stored
+from .camera_tracking import incident_track_start
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 
@@ -68,6 +76,10 @@ router = APIRouter(tags=["calibration"])
 _UNPROCESSABLE = 422
 #: Cameras of other frames rated at least this well count towards a prior.
 _PRIOR_RATINGS = ("good", "usable")
+#: Leads the warnings of an automatic calibration that started from the
+#: camera track (see ``_calibrate_automatically``).
+TRACK_START_NOTE = ("Started from the camera track: this frame alone could not place the pitch reliably, so the fit "
+                    "began where the camera track puts it and then followed this frame's painted lines.")
 
 
 def _store(request: Request) -> IncidentStore:
@@ -231,6 +243,9 @@ def _calibrate_automatically(
     request: Request, incident: IncidentRecord, dimensions: PitchDimensions, points: list[CalibrationPointInput],
     swap_ends: bool = False,
 ) -> tuple[HybridCalibration, list[CalibrationPoint]]:
+    """The automatic calibration of the incident's frame, started from the
+    camera track where the frame alone rates low (see the module docs). Not
+    when the user swaps the ends: the track then disagrees with them."""
     w, h = incident.frame_image.width, incident.frame_image.height
     try:
         corrections = resolve_points(points, dimensions, w, h)
@@ -241,6 +256,13 @@ def _calibrate_automatically(
         prior = camera_prior(_store(request), incident)
         result = _automatic(request).calibrate(incident.id, frame, dimensions, corrections, swap_ends=swap_ends,
                                                camera_prior=prior)
+        if (result.status != "ok" or result.confidence == "low") and not swap_ends:
+            start = incident_track_start(_store(request), incident, dimensions)
+            if start is not None:
+                from_track = _automatic(request).calibrate(incident.id, frame, dimensions, corrections,
+                                                           camera_prior=prior, track_start=start)
+                if from_track.status == "ok" and from_track.hypothesis == "track":
+                    result = from_track.model_copy(update={"warnings": [TRACK_START_NOTE, *from_track.warnings]})
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The incident's frame image is missing.") from None
     except AutomaticCalibrationUnavailable as exc:
