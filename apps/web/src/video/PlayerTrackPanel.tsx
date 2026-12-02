@@ -20,6 +20,7 @@ import {
   type TrackerName,
   type TrackObservation,
 } from './player-tracks-api';
+import { TrackCorrectionSection, type TracksCorrection } from './TrackCorrectionSection';
 
 interface PlayerTrackPanelProps {
   readonly status: PlayerTrackStatus | null;
@@ -35,6 +36,8 @@ interface PlayerTrackPanelProps {
   readonly teams?: TracksTeams | null;
   /** The tracked people's ground positions. */
   readonly ground?: TracksGround | null;
+  /** Correcting which track a person is on. */
+  readonly correction?: TracksCorrection | null;
 }
 
 /** The tracked people's ground positions, and the frame on screen's. */
@@ -200,6 +203,7 @@ export function PlayerTrackPanel({
   observations,
   teams = null,
   ground = null,
+  correction = null,
 }: PlayerTrackPanelProps) {
   const [tracker, setTracker] = useState<TrackerName>('botsort');
   const record = status?.record ?? null;
@@ -233,7 +237,10 @@ export function PlayerTrackPanel({
       <>
         <dl className="frame-panel__facts">
           <dt>Tracker</dt>
-          <dd>{TRACKER_LABEL[result.tracker.name]}</dd>
+          <dd>
+            {TRACKER_LABEL[result.tracker.name]}
+            {result.tracker.refine ? ', broken tracks joined by appearance' : ''}
+          </dd>
           <dt>Frames</dt>
           <dd>
             {result.frames.length} ({result.frames[0]?.frame_index}–{result.frames.at(-1)?.frame_index})
@@ -277,6 +284,13 @@ export function PlayerTrackPanel({
           </>
         ) : null}
         {ground ? <GroundSection ground={ground} /> : null}
+        {correction && here !== null ? (
+          <TrackCorrectionSection
+            correction={correction}
+            tracks={result.tracks}
+            here={new Set(here.map((t) => t.track_id))}
+          />
+        ) : null}
         {here === null ? (
           <p className="frame-panel__note">This frame is outside the tracked window.</p>
         ) : (

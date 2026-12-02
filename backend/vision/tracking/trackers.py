@@ -62,6 +62,7 @@ from typing import Literal
 import numpy as np
 
 from .kalman import XyahKalman, XywhKalman, warp
+from .appearance import cosine_distance
 from .matching import appearance_cost, assign, fuse_score, iou, iou_cost
 
 TRACKED, LOST, REMOVED = "tracked", "lost", "removed"
@@ -98,6 +99,29 @@ class TrackerSettings:
     kit_gate: float | None = None
     #: Two tracks overlapping this much are one person.
     duplicate_iou: float = 0.85
+    #: How features are compared: ``kit`` (``detection.kit`` descriptors,
+    #: Hellinger) or ``cosine`` (``appearance`` embeddings).
+    feature_metric: Literal["kit", "cosine"] = "kit"
+    #: A track's feature is updated only from a detection overlapping no
+    #: other detection by this much or more (a box covering two people
+    #: mixes their looks); ``None``: from every detection.
+    isolated_iou: float | None = None
+    #: Keep this many of a track's past features and compare with the
+    #: nearest; 0: one running average (``feature_momentum``).
+    gallery: int = 0
+    #: Appearance may match a lost track to a detection farther than
+    #: ``proximity_cost`` allows, up to this IoU cost (1: anywhere).
+    lost_proximity_cost: float | None = None
+    #: Each frame a track is lost its velocity is multiplied by this.
+    lost_velocity_decay: float = 1.0
+    #: A lost track's box grows by this fraction of its size per frame
+    #: lost (up to ``lost_buffer_max``) when compared with detections.
+    lost_buffer: float = 0.0
+    lost_buffer_max: float = 1.0
+    #: Observation-centric re-update (OC-SORT): when a lost track is found
+    #: again, its filter is re-run along a straight line from its last
+    #: detection, so its velocity is not the drift of the frames unseen.
+    reupdate: bool = False
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -140,6 +164,10 @@ class Track:
         self.confirmed = False
         self.start_frame = self.end_frame = frame
         self.feature = feature
+        self.gallery: list[np.ndarray] = [] if feature is None else [feature]
+        #: The filter state just after the last detection, moved by the
+        #: camera since (for ``reupdate``).
+        self.saved: tuple[np.ndarray, np.ndarray] = (mean.copy(), covariance.copy())
         #: ``(frame, detection index)`` of every detection this track took.
         self.history: list[tuple[int, int]] = []
 
@@ -158,6 +186,7 @@ class Tracker:
         self._tracked: list[Track] = []
         self._lost: list[Track] = []
         self._all: list[Track] = []
+        self._frame_boxes: np.ndarray | None = None
 
     def reset(self) -> None:
         """End every track (e.g. at a cut to another camera). IDs keep
@@ -179,6 +208,7 @@ class Tracker:
         frame = self.frame
         boxes = np.asarray(boxes, np.float64).reshape(-1, 4)
         scores = np.asarray(scores, np.float64).reshape(-1)
+        self._frame_boxes = boxes
         use_features = (s.appearance or s.kit_gate is not None) and features is not None
         if use_features:
             features = np.asarray(features, np.float64)
@@ -260,6 +290,7 @@ class Tracker:
                     means[i, 6:8] = 0
                 else:
                     means[i, 7] = 0
+                means[i, 4:6] *= self.settings.lost_velocity_decay
         means, covariances = self.kalman.predict(means, np.stack([t.covariance for t in tracks]))
         for i, t in enumerate(tracks):
             t.mean, t.covariance = means[i], covariances[i]
@@ -271,22 +302,36 @@ class Tracker:
             # Only the centre can be moved for an aspect-ratio state.
             for t in tracks:
                 t.mean[:2] = affine[:, :2] @ t.mean[:2] + affine[:, 2]
+                t.saved[0][:2] = affine[:, :2] @ t.saved[0][:2] + affine[:, 2]
             return
         means, covariances = warp(np.stack([t.mean for t in tracks]), np.stack([t.covariance for t in tracks]),
                                   affine)
+        saved_means, saved_covariances = warp(np.stack([t.saved[0] for t in tracks]),
+                                              np.stack([t.saved[1] for t in tracks]), affine)
         for i, t in enumerate(tracks):
             t.mean, t.covariance = means[i], covariances[i]
+            t.saved = (saved_means[i], saved_covariances[i])
 
-    def _boxes(self, tracks: list[Track]) -> np.ndarray:
+    def _boxes(self, tracks: list[Track], buffered: bool = False) -> np.ndarray:
         if not tracks:
             return np.zeros((0, 4))
-        return np.stack([self.kalman.box(t.mean) for t in tracks])
+        boxes = np.stack([self.kalman.box(t.mean) for t in tracks])
+        s = self.settings
+        if buffered and s.lost_buffer > 0:
+            grow = np.array([min(s.lost_buffer * (self.frame - t.end_frame - 1), s.lost_buffer_max)
+                             if t.state == LOST else 0.0 for t in tracks])
+            half = (boxes[:, 2:] - boxes[:, :2]) * grow[:, None] / 2
+            boxes = np.concatenate([boxes[:, :2] - half, boxes[:, 2:] + half], axis=1)
+        return boxes
 
     def _cost(self, tracks: list[Track], boxes: np.ndarray, scores: np.ndarray, features, valid, index,
               use_features: bool) -> np.ndarray:
         s = self.settings
-        cost = iou_cost(self._boxes(tracks), boxes)
+        cost = iou_cost(self._boxes(tracks, buffered=True), boxes)
         far = cost > s.proximity_cost
+        if s.lost_proximity_cost is not None and cost.size:
+            lost = np.array([t.state == LOST for t in tracks])
+            far[lost] = cost[lost] > s.lost_proximity_cost
         if s.fuse_score:
             cost = fuse_score(cost, scores)
         if use_features and s.appearance and cost.size:
@@ -297,11 +342,29 @@ class Tracker:
         return self._gate(cost, tracks, features, valid, index, use_features)
 
     def _kit_distance(self, tracks: list[Track], features, valid, index) -> np.ndarray:
-        """Kit distance of each track to each detection; 1 where either is unknown."""
+        """Feature distance of each track to each detection (0 to 1); 1
+        where either is unknown. With a ``gallery``, the nearest of the
+        track's kept features."""
+        s = self.settings
+        if s.gallery > 0:
+            out = np.ones((len(tracks), len(index)))
+            for r, t in enumerate(tracks):
+                if t.gallery:
+                    out[r] = self._distance(np.stack(t.gallery), np.ones(len(t.gallery), bool), features[index],
+                                            valid[index]).min(axis=0)
+            return out
         track_features = np.stack([t.feature if t.feature is not None else np.zeros(features.shape[1])
                                    for t in tracks])
         track_valid = np.array([t.feature is not None for t in tracks])
-        return appearance_cost(track_features, track_valid, features[index], valid[index])
+        return self._distance(track_features, track_valid, features[index], valid[index])
+
+    def _distance(self, a, a_valid, b, b_valid) -> np.ndarray:
+        if self.settings.feature_metric == "kit":
+            return appearance_cost(a, a_valid, b, b_valid)
+        cost = cosine_distance(a, b)
+        cost[~np.asarray(a_valid, bool), :] = 1.0
+        cost[:, ~np.asarray(b_valid, bool)] = 1.0
+        return cost
 
     def _gate(self, cost: np.ndarray, tracks: list[Track], features, valid, index, use_features: bool) -> np.ndarray:
         gate = self.settings.kit_gate
@@ -316,23 +379,58 @@ class Tracker:
     def _take(self, track: Track, box: np.ndarray, score: float, index: int, features, valid,
               use_features: bool) -> None:
         """Correct a track with its detection in this frame."""
-        track.mean, track.covariance = self.kalman.correct(track.mean, track.covariance, self.kalman.measure(box))
+        s = self.settings
+        gap = self.frame - track.end_frame
+        z = self.kalman.measure(box)
+        if s.reupdate and gap > 1 and track.confirmed:
+            track.mean, track.covariance = self._reupdate(track, z, gap)
+        else:
+            track.mean, track.covariance = self.kalman.correct(track.mean, track.covariance, z)
+        track.saved = (track.mean.copy(), track.covariance.copy())
         track.confirmed = True
         track.state = TRACKED
         track.score = float(score)
         track.end_frame = self.frame
         track.history.append((self.frame, int(index)))
-        if use_features and valid[index]:
+        if use_features and valid[index] and self._isolated(index):
             feature = features[index]
+            if s.feature_metric == "cosine":
+                feature = feature / max(float(np.linalg.norm(feature)), 1e-12)
             if track.feature is None:
                 track.feature = feature.copy()
             else:
-                m = self.settings.feature_momentum
+                m = s.feature_momentum
                 track.feature = m * track.feature + (1 - m) * feature
+                if s.feature_metric == "cosine":
+                    track.feature = track.feature / max(float(np.linalg.norm(track.feature)), 1e-12)
+            if s.gallery > 0:
+                track.gallery.append(feature.copy())
+                del track.gallery[:-s.gallery]
+
+    def _isolated(self, index: int) -> bool:
+        if self.settings.isolated_iou is None or self._frame_boxes is None or len(self._frame_boxes) < 2:
+            return True
+        overlap = iou(self._frame_boxes[index:index + 1], self._frame_boxes)[0]
+        overlap[index] = 0.0
+        return bool(overlap.max() < self.settings.isolated_iou)
+
+    def _reupdate(self, track: Track, z: np.ndarray, gap: int) -> tuple[np.ndarray, np.ndarray]:
+        """OC-SORT's re-update: from the state at the last detection (moved
+        by the camera since), predict and correct along a straight line of
+        virtual detections to this one, one per frame unseen."""
+        mean, covariance = track.saved
+        start = self.kalman.measure(self.kalman.box(mean))
+        for k in range(1, gap + 1):
+            m, c = self.kalman.predict(mean[None], covariance[None])
+            virtual = start + (z - start) * k / gap
+            mean, covariance = self.kalman.correct(m[0], c[0], virtual)
+        return mean, covariance
 
     def _start(self, box: np.ndarray, score: float, index: int, features, valid, use_features: bool) -> Track:
         mean, covariance = self.kalman.initiate(self.kalman.measure(box))
         feature = features[index].copy() if use_features and valid[index] else None
+        if feature is not None and self.settings.feature_metric == "cosine":
+            feature = feature / max(float(np.linalg.norm(feature)), 1e-12)
         track = Track(self._next_id, mean, covariance, float(score), self.frame, feature)
         self._next_id += 1
         # Only in the very first frame is a track confirmed at once.

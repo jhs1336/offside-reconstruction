@@ -1,0 +1,348 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { IncidentRecord } from '../video/incidents-api';
+import { sceneBall, sceneFigures, scenePitch, sourceCameraView, yawTowards } from '../scene/incident-scene';
+import type { OffsideSelection, ScenePerson, SelectionMember, SelectionStatus } from './selection-api';
+import { BALL_KEY, byRole, pickAt, ROLE_COLOUR } from './selection';
+import { SelectionOverlay } from './SelectionOverlay';
+import { SelectionEditor } from './SelectionView';
+
+// WebGL is not available in jsdom: the 3D scene is a list of its objects,
+// each a button that picks it, as a click in the scene would.
+vi.mock('../scene/IncidentScene', () => ({
+  IncidentScene: ({ selection, onPick }: { selection: OffsideSelection; onPick: (key: string) => void }) => (
+    <div aria-label="3D scene">
+      {selection.people.map((p) => (
+        <button key={p.key} type="button" onClick={() => onPick(p.key)}>
+          3D {p.key}
+        </button>
+      ))}
+      {selection.ball ? (
+        <button type="button" onClick={() => onPick('ball')}>
+          3D ball
+        </button>
+      ) : null}
+    </div>
+  ),
+}));
+
+const ID = 'inc_' + 'd'.repeat(32);
+const INCIDENT = {
+  id: ID,
+  video: { file_name: 'match.mkv' },
+  timing: { pts: 3003, frame_index: 30 },
+  frame_image: { width: 1280, height: 720, pixel_sha256: 'x' },
+} as unknown as IncidentRecord;
+
+const DIMENSIONS = {
+  length: 105,
+  width: 68,
+  penalty_area_depth: 16.5,
+  penalty_area_width: 40.32,
+  goal_area_depth: 5.5,
+  goal_area_width: 18.32,
+  goal_width: 7.32,
+  penalty_spot_distance: 11,
+  centre_circle_radius: 9.15,
+};
+
+function person(key: string, x: number, team: 0 | 1 | null, over: Partial<ScenePerson> = {}): ScenePerson {
+  const u = 100 + x * 10;
+  return {
+    key,
+    origin: 'detection',
+    class_name: 'player',
+    score: 0.9,
+    box: { x_min: u - 10, y_min: 300, x_max: u + 10, y_max: 360 },
+    team,
+    team_source: 'automatic',
+    automatic_team: team,
+    team_uncertain: false,
+    image: [u, 360],
+    pitch_m: [x, 30],
+    method: 'feet',
+    placement_source: 'automatic',
+    automatic_pitch_m: null,
+    uncertainty_m: 0.2,
+    ...over,
+  };
+}
+
+const member = (key: string, role: SelectionMember['role'], depth: number, over: Partial<SelectionMember> = {}) => ({
+  key,
+  role,
+  source: 'automatic' as const,
+  automatic_role: role,
+  reason: role ? `reason for ${key}` : null,
+  depth_m: depth,
+  ...over,
+});
+
+function selection(over: Partial<OffsideSelection> = {}): OffsideSelection {
+  return {
+    schema_version: 1,
+    dimensions: DIMENSIONS,
+    camera: null,
+    kits: [
+      { team: 0, label: 'Team A', colour: '#ff0000', members: 2, fitted: 2 },
+      { team: 1, label: 'Team B', colour: '#0000ff', members: 2, fitted: 2 },
+    ],
+    people: [
+      person('det_000', 60, 0),
+      person('det_001', 90, 0),
+      person('det_002', 88, 1),
+      person('det_003', 85, 1),
+      person('det_004', 70, null, { class_name: 'referee' }),
+    ],
+    ball: {
+      origin: 'detection',
+      detection_id: 'det_009',
+      score: 0.8,
+      image: [700, 365],
+      height_m: 0.11,
+      pitch_m: [61, 30],
+      world_m: [61, 0.11, 30],
+      source: 'automatic',
+    },
+    automatic_ball: null,
+    attack: {
+      team: 0,
+      team_source: 'automatic',
+      automatic_team: 0,
+      team_reason: "the passer's (det_000) team",
+      direction: 'right',
+      direction_source: 'automatic',
+      automatic_direction: 'right',
+      direction_reason: 'the players stand in the right half (mean x 78.6 m)',
+    },
+    members: [
+      member('det_000', 'passer', 45),
+      member('det_001', 'attacker', 15),
+      member('det_002', 'defender', 17),
+      member('det_003', 'defender', 20),
+      member('det_004', null, 35),
+    ],
+    line: { by: 'second_last_opponent', key: 'det_003', x_m: 85, depth_m: 20 },
+    settings: { passer_radius_m: 2, margin_m: 2, keeper_zone_m: 30 },
+    warnings: [],
+    ...over,
+  };
+}
+
+const ready = (s: OffsideSelection, over: Partial<SelectionStatus> = {}): SelectionStatus => ({
+  state: 'ready',
+  reason: null,
+  inputs: {
+    detections_created_at: '2026-12-01T10:00:00Z',
+    detections_corrected_at: null,
+    teams_created_at: '2026-12-01T10:00:01Z',
+    calibration_updated_at: '2026-12-01T09:00:00Z',
+    placement: 'ground_positions',
+    ground_positions_created_at: '2026-12-01T10:00:02Z',
+  },
+  corrected_at: null,
+  lost: 0,
+  selection: s,
+  ...over,
+});
+
+describe('selection helpers', () => {
+  it('picks the ball, then the smallest box, then a person added by hand', () => {
+    const s = selection({
+      people: [
+        person('big', 50, 0, { box: { x_min: 0, y_min: 0, x_max: 400, y_max: 400 } }),
+        person('small', 50, 1, { box: { x_min: 90, y_min: 90, x_max: 110, y_max: 130 } }),
+        person('man_000', 50, 1, { origin: 'manual', box: null, image: [600, 600] }),
+      ],
+    });
+    expect(pickAt(s, { x: 702, y: 366 })).toBe(BALL_KEY);
+    expect(pickAt(s, { x: 100, y: 100 })).toBe('small');
+    expect(pickAt(s, { x: 300, y: 300 })).toBe('big');
+    expect(pickAt(s, { x: 608, y: 604 })).toBe('man_000');
+    expect(pickAt(s, { x: 900, y: 650 })).toBeNull();
+  });
+
+  it('lists each role nearest the attacked goal first', () => {
+    const groups = byRole(selection());
+    expect(groups.passer.map((m) => m.key)).toEqual(['det_000']);
+    expect(groups.attacker.map((m) => m.key)).toEqual(['det_001']);
+    expect(groups.defender.map((m) => m.key)).toEqual(['det_002', 'det_003']);
+  });
+});
+
+describe('incident scene', () => {
+  it('stands each person at their pitch point, facing the ball, in their role', () => {
+    const figures = sceneFigures(selection(), 'det_002');
+    const f = figures.find((x) => x.key === 'det_001')!;
+    expect(f.position).toEqual([90, 0, 30]);
+    expect(f.role).toBe('attacker');
+    expect(f.roleColour).toBe(ROLE_COLOUR.attacker);
+    // The ball is towards -x: a player facing +z turns by -π/2.
+    expect(f.rotation[1]).toBeCloseTo(-Math.PI / 2);
+    expect(figures.find((x) => x.key === 'det_002')!.selected).toBe(true);
+    expect(figures.find((x) => x.key === 'det_004')!.role).toBeNull();
+    expect(yawTowards([0, 0], [0, 1])).toBeCloseTo(0);
+    expect(sceneBall(selection(), BALL_KEY)).toEqual({ position: [61, 0.11, 30], selected: true, raised: false });
+  });
+
+  it('uses the calibration pitch size', () => {
+    const p = scenePitch({ ...DIMENSIONS, length: 100, width: 64 });
+    expect([p.length, p.width, p.penaltyAreaDepth, p.goalHeight]).toEqual([100, 64, 16.5, 2.44]);
+  });
+
+  it('looks through the calibrated camera', () => {
+    // Behind the near touchline, 20 m up, looking across (-z) and 45° down.
+    const s = Math.SQRT1_2;
+    const view = sourceCameraView({
+      position_m: [52.5, 20, 100],
+      rotation_world_to_camera: [
+        [1, 0, 0],
+        [0, -s, s],
+        [0, -s, -s],
+      ],
+      focal_px: 360,
+      image_width: 1280,
+      image_height: 720,
+    });
+    expect(view.target[0]).toBeCloseTo(52.5);
+    expect(view.target[1]).toBeCloseTo(0);
+    expect(view.target[2]).toBeCloseTo(80);
+    expect(view.fov).toBeCloseTo(90);
+    expect(view.aspect).toBeCloseTo(16 / 9);
+  });
+});
+
+describe('selection overlay', () => {
+  it('tags the selected roles on the frame', () => {
+    render(<SelectionOverlay width={1280} height={720} selection={selection()} selectedKey={null} />);
+    const tagged = screen.getAllByTestId('selection-person').filter((g) => g.getAttribute('data-role'));
+    expect(tagged.map((g) => g.getAttribute('data-key'))).toEqual(['det_000', 'det_001', 'det_002', 'det_003']);
+    expect(screen.getByText('PASS det_000')).toBeInTheDocument();
+    expect(screen.getByText('DEF det_002')).toBeInTheDocument();
+    expect(screen.getByTestId('selection-ball')).toBeInTheDocument();
+  });
+});
+
+let calls: string[] = [];
+let bodies: unknown[] = [];
+
+function mockApi(initial: SelectionStatus) {
+  calls = [];
+  bodies = [];
+  let current = initial;
+  const reply = (body: unknown, code = 200) => ({ ok: code < 400, status: code, statusText: '', json: async () => body });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string, init?: RequestInit) => {
+      const key = `${init?.method ?? 'GET'} ${String(input).split('?')[0]}`;
+      calls.push(key);
+      if (init?.body) bodies.push(JSON.parse(String(init.body)));
+      const role = /^PUT \/api\/incidents\/[^/]+\/selection\/members\/([^/]+)\/role$/.exec(key);
+      if (role && current.selection) {
+        const body = JSON.parse(String(init!.body)) as { role: SelectionMember['role'] };
+        current = ready({
+          ...current.selection,
+          members: current.selection.members.map((m) =>
+            m.key === role[1] ? { ...m, role: body.role, source: 'corrected' } : m,
+          ),
+        });
+        return reply(current);
+      }
+      switch (key) {
+        case `GET /api/incidents/${ID}/teams`:
+          return reply({ state: 'current', record: null });
+        case `GET /api/incidents/${ID}/selection`:
+          return reply(current);
+        case `PUT /api/incidents/${ID}/selection/attack/direction`:
+          current = ready({
+            ...current.selection!,
+            attack: { ...current.selection!.attack, direction: 'left', direction_source: 'corrected' },
+          });
+          return reply(current);
+        default:
+          return reply({ detail: `unexpected ${key}` }, 500);
+      }
+    }),
+  );
+}
+
+class LoadingImage {
+  onload: (() => void) | null = null;
+  set src(_value: string) {
+    queueMicrotask(() => this.onload?.());
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('Image', LoadingImage);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('selection editor', () => {
+  it('shows the suggestion: attack, roles and ball', async () => {
+    mockApi(ready(selection()));
+    render(<SelectionEditor incident={INCIDENT} />);
+    const passer = await screen.findByRole('list', { name: 'Passer' });
+    expect(within(passer).getByText('det_000')).toBeInTheDocument();
+    const defenders = screen.getByRole('list', { name: 'Potentially relevant defenders' });
+    expect(within(defenders).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      expect.stringContaining('det_002'),
+      expect.stringContaining('det_003'),
+    ]);
+    const team = screen.getByRole('group', { name: 'Attacking team' });
+    expect(within(team).getByRole('button', { name: /Team A/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/Suggested: the passer's \(det_000\) team/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Detected \(det_009\)/ })).toBeInTheDocument();
+    expect(screen.getByText(/second-last opponent \(det_003\) at x 85.0 m/)).toBeInTheDocument();
+  });
+
+  it('picks the same person from the 3D scene and corrects their role', async () => {
+    mockApi(ready(selection()));
+    render(<SelectionEditor incident={INCIDENT} />);
+    fireEvent.click(await screen.findByRole('button', { name: '3D det_003' }));
+    const inspector = screen.getByRole('region', { name: 'Selected person det_003' });
+    expect(within(inspector).getByText(/Suggested DEF: reason for det_003/)).toBeInTheDocument();
+    fireEvent.click(within(inspector).getByRole('button', { name: /^None$/ }));
+    await waitFor(() => expect(calls).toContain(`PUT /api/incidents/${ID}/selection/members/det_003/role`));
+    expect(bodies).toContainEqual({ role: null });
+    await waitFor(() =>
+      expect(within(screen.getByRole('list', { name: 'Potentially relevant defenders' })).queryByText('det_003')).toBeNull(),
+    );
+    // The keyboard: A makes the selected person an attacker.
+    fireEvent.keyDown(document, { key: 'a' });
+    await waitFor(() => expect(bodies).toContainEqual({ role: 'attacker' }));
+    expect(
+      await within(screen.getByRole('list', { name: 'Attacking players' })).findByText('det_003'),
+    ).toBeInTheDocument();
+  });
+
+  it('gives a referee no role and sends the direction', async () => {
+    mockApi(ready(selection()));
+    render(<SelectionEditor incident={INCIDENT} />);
+    fireEvent.click(await screen.findByRole('button', { name: '3D det_004' }));
+    expect(screen.getByText(/A referee takes no offside role/)).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Role of det_004' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '← Left goal' }));
+    await waitFor(() => expect(bodies).toContainEqual({ direction: 'left' }));
+    expect(await screen.findByText(/Set by you \(system: the right goal/)).toBeInTheDocument();
+  });
+
+  it('selects the ball and says what is missing', async () => {
+    mockApi(ready(selection(), { lost: 2 }));
+    render(<SelectionEditor incident={INCIDENT} />);
+    fireEvent.click(await screen.findByRole('button', { name: '3D ball' }));
+    expect(screen.getByRole('region', { name: 'Selected ball' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Ball height in metres')).toHaveValue(0.11);
+    expect(screen.getByText(/2 corrections no longer match/)).toBeInTheDocument();
+  });
+
+  it('says why there is no selection yet', async () => {
+    mockApi({ state: 'unavailable', reason: 'Calibrate the incident frame first.', inputs: null, corrected_at: null, lost: 0, selection: null });
+    render(<SelectionEditor incident={INCIDENT} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Calibrate the incident frame first.');
+  });
+});

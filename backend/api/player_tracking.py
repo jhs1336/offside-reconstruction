@@ -18,7 +18,15 @@ colour, and at the end the tracks are put in two teams
 (``backend.vision.teams.TrackColours``, saved as
 ``player_track_teams.json``; see ``teams`` for reading and correcting
 them). Team corrections of an earlier run are carried over to the new
-tracks that follow the same people.
+tracks that follow the same people, and so are the user's corrections of
+which track a detection is on (``track_corrections``).
+
+The finished tracks get a second pass by appearance
+(``backend.vision.tracking.refine``): a re-identification network embeds
+every other frame's people, and tracks broken where players overlapped are
+joined (docs/experiments/tracking-occlusion.md). Without the trained head
+(``models/reid/reid-head.npz``) the tracks are kept as the tracker made
+them, with a warning.
 
 Every tracked person's keypoints are estimated too
 (``backend.vision.ground_positions``, saved as ``player_track_poses.json``)
@@ -40,10 +48,11 @@ from backend.vision.detection import PlayerDetector
 from backend.vision.ground_positions.observe import TrackPoses, both
 from backend.vision.teams import TrackColours
 from backend.vision.tracking import PlayerTracking, settings_for, source_frames, track_frames
+from backend.vision.tracking.refine import APP_EMBED_EVERY, APP_REFINE
 from backend.vision.video import FrameNotFoundError
 
 from .detection_service import DetectionUnavailable
-from .ground_position_models import TrackPose, TrackPoseRecord
+from .ground_position_models import DetectionPose, TrackPose, TrackPoseRecord
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .player_tracking_models import (
@@ -54,6 +63,7 @@ from .player_tracking_models import (
     TrackedFrameObservations,
 )
 from .team_corrections import carry_tracks
+from .track_corrections import carry_corrections
 from .team_models import TrackTeamRecord
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
 
@@ -71,6 +81,17 @@ def _default_detector() -> PlayerDetector:
     return RFDetrDetector(replace(default_settings(), masks=False))
 
 
+def default_embedder():
+    """The appearance embedder of the second pass: DINOv2 with the trained
+    re-identification head."""
+    from backend.vision.tracking.appearance import DEFAULT_HEAD, AppearanceSettings, Embedder
+
+    if not DEFAULT_HEAD.is_file():
+        raise FileNotFoundError(f"there is no re-identification head at {DEFAULT_HEAD} (train one with "
+                                "python -m backend.vision.evaluation reid-train --build)")
+    return Embedder(AppearanceSettings(head=DEFAULT_HEAD))
+
+
 @dataclass
 class _Job:
     progress: PlayerTrackProgress
@@ -83,12 +104,18 @@ class PlayerTrackingService:
     incident's latest job. ``detector`` makes the detector, loaded on the
     first job and kept."""
 
-    def __init__(self, detector: Callable[[], PlayerDetector] | None = None, poses=None) -> None:
+    def __init__(self, detector: Callable[[], PlayerDetector] | None = None, poses=None,
+                 embedder: Callable | None = None) -> None:
         """``poses``: a ``ground_positions.PoseService`` to estimate the
-        tracked people's keypoints with; ``None``: none are estimated."""
+        tracked people's keypoints with; ``None``: none are estimated.
+        ``embedder`` makes the ``tracking.appearance.Embedder`` of the
+        second pass, loaded on the first job and kept; ``None``: the tracks
+        are not refined."""
         self._factory = detector or _default_detector
         self._poses = poses
         self._detector: PlayerDetector | None = None
+        self._embedder_factory = embedder
+        self._embedder = None
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="player-track")
@@ -122,6 +149,19 @@ class PlayerTrackingService:
             return None, str(exc)
         return TrackPoses(_Locked(self._poses)), None
 
+    def _appearance(self) -> tuple[Callable | None, str | None]:
+        """The second pass's embedding function, or why there is none."""
+        if self._embedder_factory is None:
+            return None, None
+        if self._embedder is None:
+            try:
+                embedder = self._embedder_factory()
+                embedder.load()
+            except Exception as exc:  # missing head, package or download
+                return None, f"The tracks were not refined by appearance: {exc}."
+            self._embedder = embedder
+        return self._embedder.embed, None
+
     def _load(self) -> PlayerDetector:
         if self._detector is None:
             try:
@@ -151,12 +191,19 @@ class PlayerTrackingService:
             earlier = _stored(store, incident.id)
             colours = TrackColours(every=TEAM_COLOUR_EVERY)
             poses, pose_error = self._track_poses()
+            embed, refine_note = self._appearance()
             result = track_frames(source_frames(source, first, last), self._load(), settings_for(body.tracker),
                                   fps, cuts=cuts or (), total=last - first + 1, progress=progress,
-                                  observe=both(colours.observe, poses.observe if poses else None))
+                                  observe=both(colours.observe, poses.observe if poses else None),
+                                  refine=APP_REFINE if embed is not None else None, embed=embed,
+                                  embed_every=APP_EMBED_EVERY)
+            if refine_note:
+                result = result.model_copy(update={"warnings": [*result.warnings, refine_note]})
+            result, carried, tracker_ids, _ = carry_corrections(earlier, result)
             record = store.save_player_tracks(PlayerTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
-                incident_frame_index=centre, cuts=cuts, result=result))
+                incident_frame_index=centre, cuts=cuts, result=result, corrections=carried,
+                corrected_at=now_utc() if carried else None, tracker_assignment=tracker_ids))
             try:
                 store.save_track_teams(_track_teams(store, incident.id, colours, result, record.created_at,
                                                     earlier, fps))
@@ -196,12 +243,16 @@ def _save_poses(store: IncidentStore, incident_id: str, poses: TrackPoses, track
     """Save the keypoints, then the ground positions if the camera is tracked."""
     from .ground_positions import compute_track_positions
 
+    def rounded(p):
+        return [(round(float(u), 2), round(float(v), 2), round(float(c), 3)) for u, v, c in p]
+
     store.save_track_poses(TrackPoseRecord(
         incident_id=incident_id, created_at=now_utc(), tracks_created_at=created_at,
         pose_model=pose_model, every=poses.every,
-        poses=[TrackPose(track_id=t, frame_index=f, points=[(round(float(u), 2), round(float(v), 2),
-                                                             round(float(c), 3)) for u, v, c in p])
-               for t, f, p in poses.of_tracks(tracking)]))
+        poses=[TrackPose(track_id=t, frame_index=f, detection_id=d, points=rounded(p))
+               for t, f, d, p in poses.of_observations(tracking)],
+        untracked=[DetectionPose(frame_index=f, detection_id=d, points=rounded(p))
+                   for f, d, p in poses.of_untracked(tracking)]))
     try:
         compute_track_positions(store, incident_id)
     except LookupError:

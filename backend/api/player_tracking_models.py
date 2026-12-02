@@ -6,6 +6,12 @@ from the incident's source video, and are saved next to the incident as
 ``player_tracks.json``. Every observation is a track ID, a frame (video
 frame index, PTS and seconds, as in the incident record) and the detection
 in that frame's source pixels.
+
+The user can put a detection on another track by hand
+(``TrackCorrection``, ``backend.vision.tracking.corrections``); the
+record's ``result`` is then the corrected tracks, and the tracker's own
+assignment is kept (``tracker_assignment``) so the corrections can be
+undone and carried over to a new run.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.vision.detection import BoundingBox
 from backend.vision.tracking import PlayerTrack, PlayerTracking, TrackObservation
 
 PLAYER_TRACKS_SCHEMA_VERSION = 1
@@ -36,6 +43,35 @@ class PlayerTrackRequest(_Model):
     tracker: Literal["botsort", "bytetrack"] = "botsort"
 
 
+class TrackCorrectionRequest(_Model):
+    """Put the detection ``detection_id`` of frame ``frame_index`` on a
+    track (``backend.vision.tracking.corrections``): ``assign`` to
+    ``track_id``, a ``new`` track, or ``remove`` from its track;
+    ``forward``: with the rest of its track from this frame on."""
+
+    frame_index: int
+    detection_id: Annotated[str, Field(min_length=1, max_length=64)]
+    action: Literal["assign", "new", "remove"]
+    track_id: int | None = None
+    scope: Literal["frame", "forward"] = "forward"
+
+
+class TrackCorrection(_Model):
+    """A correction as made, in order, so it can be undone or made again."""
+
+    frame_index: int
+    detection_id: str
+    #: The detection's box, to find it again after tracking again.
+    box: BoundingBox
+    action: Literal["assign", "new", "remove"]
+    #: ``assign``: the track it was put on; ``new``: the track made for it.
+    track_id: int | None = None
+    scope: Literal["frame", "forward"] = "forward"
+    #: The track the detection was on before (``None``: on none).
+    from_track_id: int | None = None
+    created_at: datetime
+
+
 class PlayerTrackRecord(_Model):
     schema_version: Literal[1] = PLAYER_TRACKS_SCHEMA_VERSION
     incident_id: str
@@ -48,7 +84,16 @@ class PlayerTrackRecord(_Model):
     #: afresh, taken from the incident's camera track (``None``: there was
     #: no camera track, so cuts were not known in advance).
     cuts: list[int] | None = None
+    #: The tracks, with ``corrections`` made.
     result: PlayerTracking
+    #: Hand corrections of which track a detection is on, oldest first.
+    corrections: list[TrackCorrection] = []
+    #: When the tracks were last corrected or a correction undone.
+    corrected_at: datetime | None = None
+    #: The tracker's own ``(frame index, detection ID, track ID)`` per
+    #: observation, kept from the first correction on (``None``: ``result``
+    #: is the tracker's own).
+    tracker_assignment: list[tuple[int, str, int]] | None = None
 
 
 class PlayerTrackProgress(_Model):

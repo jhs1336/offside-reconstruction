@@ -8,7 +8,13 @@ import { IncidentDetails } from './IncidentDetails';
 import { IncidentList } from './IncidentList';
 import { PlayerTrackOverlay } from './PlayerTrackOverlay';
 import { PlayerTrackPanel } from './PlayerTrackPanel';
-import { observationsByPts } from './player-tracks-api';
+import {
+  observationsByPts,
+  personUnder,
+  tracksVersion,
+  untrackedByPts,
+  type PickedPerson,
+} from './player-tracks-api';
 import { ShotStrip } from './ShotStrip';
 import { SequenceStatusMessage } from './SequenceStatusMessage';
 import { incidentFrameUrl, type IncidentRecord } from './incidents-api';
@@ -53,7 +59,14 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
   const [showPitch, setShowPitch] = useState(true);
   const playerTracks = usePlayerTracks(incident?.id ?? null);
   const [showTracks, setShowTracks] = useState(true);
-  const trackTeams = useTrackTeams(incident?.id ?? null, playerTracks.status?.record?.created_at ?? null);
+  const trackTeams = useTrackTeams(
+    incident?.id ?? null,
+    playerTracks.status?.record?.created_at ?? null,
+    tracksVersion(playerTracks.status?.record),
+  );
+  // Correcting which track a person is on: clicking a box picks it.
+  const [editingTracks, setEditingTracks] = useState(false);
+  const [picked, setPicked] = useState<PickedPerson | null>(null);
   const [colourByTeam, setColourByTeam] = useState(true);
   const teamResult = trackTeams.record?.result ?? null;
   const trackMembers = useMemo(() => membersByKey(teamResult), [teamResult]);
@@ -119,7 +132,10 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
   const inWindow =
     tracking !== null && currentPts !== null ? tracking.frames.some((f) => f.pts === currentPts) : false;
   const frameObservations = byPts !== null && inWindow && currentPts !== null ? (byPts.get(currentPts) ?? []) : null;
-  const tracksKey = playerTracks.status?.record?.created_at ?? null;
+  const untrackedPts = useMemo(() => (tracking ? untrackedByPts(tracking) : null), [tracking]);
+  const frameUntracked =
+    untrackedPts !== null && inWindow && currentPts !== null ? (untrackedPts.get(currentPts) ?? []) : null;
+  const tracksKey = tracksVersion(playerTracks.status?.record);
   const trackGround = useTrackGround(
     incident?.id ?? null,
     tracksKey !== null && trackRecord !== null ? `${tracksKey}|${trackRecord.created_at}` : null,
@@ -136,10 +152,16 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
         positions={[...frameGround].map(([id, p]) => ({ key: String(id), position: p }))}
       />
     ) : undefined;
+  const pickedHere = picked !== null && picked.frameIndex === currentFrameIndex ? picked : null;
+  const pickable = editingTracks && frameObservations !== null && shown?.position === position;
+  const personAt = (point: { x: number; y: number }) =>
+    personUnder(frameObservations ?? [], frameUntracked ?? [], point);
   const tracksOverlay =
-    showTracks && frameObservations !== null && shown?.position === position && loaded ? (
+    (showTracks || editingTracks) && frameObservations !== null && shown?.position === position && loaded ? (
       <PlayerTrackOverlay
         observations={frameObservations}
+        untracked={editingTracks ? (frameUntracked ?? []) : undefined}
+        picked={pickedHere?.detectionId ?? null}
         width={loaded.video.details?.width ?? loaded.incident.frame_image.width}
         height={loaded.video.details?.height ?? loaded.incident.frame_image.height}
         teamOf={colourByTeam && teamResult !== null ? (id) => trackMembers.get(String(id)) : undefined}
@@ -196,6 +218,8 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
                 alt={`Frame ${position + 1} of ${loaded.video.file_name}`}
                 markers={atIncident ? markersOf(loaded.incident) : undefined}
                 overlay={overlay}
+                onPick={pickable ? (point) => setPicked(personAt(point)) : undefined}
+                isClickable={pickable ? (point) => personAt(point) !== null : undefined}
               />
               <p className="frame-tool__status" aria-live="polite">
                 {centre !== null ? `${offsetText(position - centre)} · ` : ''}
@@ -311,6 +335,34 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
                     }
                   : null
               }
+              correction={{
+                editing: editingTracks,
+                onEditing: (on) => {
+                  setEditingTracks(on);
+                  if (!on) setPicked(null);
+                },
+                picked: pickedHere,
+                onClear: () => setPicked(null),
+                busy: playerTracks.correcting,
+                error: playerTracks.correctionError,
+                count: playerTracks.status?.record?.corrections?.length ?? 0,
+                onApply: (action, trackId, scope) => {
+                  if (pickedHere === null) return;
+                  void playerTracks
+                    .correct({
+                      frame_index: pickedHere.frameIndex,
+                      detection_id: pickedHere.detectionId,
+                      action,
+                      track_id: trackId,
+                      scope,
+                    })
+                    .then((saved) => {
+                      if (saved) setPicked(null);
+                    });
+                },
+                onUndoLast: () => void playerTracks.undoLast(),
+                onUndoAll: () => void playerTracks.undoAll(),
+              }}
               ground={{
                 result: trackGround.record?.result ?? null,
                 reason: trackGround.reason,

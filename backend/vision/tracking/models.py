@@ -5,7 +5,9 @@ frame's timestamp (video frame index, PTS and seconds) and the detection
 itself (box, role, scores) exactly as the detector gave it, in that frame's
 source pixels. A **track** is the list of one person's observations, under
 one ID, from the frame the tracker first saw them to the last. IDs are
-unique within one result only.
+unique within one result only. People detected but on no track (seen too
+briefly to start one, or never matched) are kept too (``untracked``), so a
+user can put them on a track by hand (``corrections``).
 """
 
 from __future__ import annotations
@@ -42,6 +44,15 @@ class TrackObservation(_Model):
     detection: Detection
 
 
+class FrameDetection(_Model):
+    """A detected person on no track, in one frame."""
+
+    frame_index: int
+    pts: int
+    time_s: float
+    detection: Detection
+
+
 class PlayerTrack(_Model):
     track_id: int
     #: The role most of the track's detections give, weighted by their
@@ -65,6 +76,9 @@ class TrackerInfo(_Model):
     name: Literal["bytetrack", "botsort"]
     #: Every setting of the tracker (``trackers.TrackerSettings``).
     settings: dict
+    #: The settings of the second pass over the tracks (``refine``) and
+    #: the appearance used; ``None`` when the tracks were not refined.
+    refine: dict | None = None
 
 
 class TrackedFrame(_Model):
@@ -93,6 +107,9 @@ class PlayerTracking(_Model):
     tracks: list[PlayerTrack]
     #: Every observation, ordered by frame and then by track ID.
     observations: list[TrackObservation]
+    #: Detected people on no track, ordered by frame and then by detection
+    #: ID (empty in results made before they were kept).
+    untracked: list[FrameDetection] = []
     warnings: list[str] = []
     elapsed_s: Annotated[float, Field(ge=0)]
 

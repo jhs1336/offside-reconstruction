@@ -1,0 +1,233 @@
+/**
+ * Client for the offside selection (the backend's `selection`): the people
+ * and ball of the incident frame on the pitch, and which of them the
+ * offside workflow uses — the attacking team and direction, the passer,
+ * the attacking players, the potentially relevant defenders and the ball —
+ * suggested by the system and corrected by the user.
+ *
+ * Every person has one key (the detection's ID, or `man_000` for one
+ * added by hand) used by the frame overlay and the 3D scene alike. Image
+ * points are source pixels; pitch points are metres (`x` along the length
+ * from the left goal line, `z` across from the top touchline); world
+ * points add the height `y`, so a pitch point (x, z) is world (x, 0, z).
+ */
+import type { BoundingBox, DetectionClass } from '../detection/detection-api';
+import type { TeamId, TeamKit } from '../teams/teams-api';
+import { requestJson } from '../video/api';
+
+export type OffsideRole = 'attacker' | 'defender' | 'passer';
+/** The goal attacked: `left` at x = 0, `right` at x = length. */
+export type AttackDirection = 'left' | 'right';
+export type Source = 'automatic' | 'corrected';
+export type PlacementMethod = 'feet' | 'temporal' | 'mask' | 'hips' | 'box' | 'clicked';
+export type Point2 = readonly [number, number];
+export type Vector3 = readonly [number, number, number];
+
+export interface ScenePerson {
+  readonly key: string;
+  readonly origin: 'detection' | 'manual';
+  readonly class_name: DetectionClass;
+  readonly score: number | null;
+  readonly box: BoundingBox | null;
+  readonly team: TeamId | null;
+  readonly team_source: Source;
+  readonly automatic_team: TeamId | null;
+  readonly team_uncertain: boolean;
+  /** Where the person meets the pitch, in the image. */
+  readonly image: Point2;
+  readonly pitch_m: Point2;
+  readonly method: PlacementMethod;
+  readonly placement_source: Source;
+  /** The system's pitch position, when the user clicked another. */
+  readonly automatic_pitch_m: Point2 | null;
+  readonly uncertainty_m: number | null;
+}
+
+export interface SceneBall {
+  readonly origin: 'detection' | 'clicked';
+  readonly detection_id: string | null;
+  readonly score: number | null;
+  /** The ball's centre in the image. */
+  readonly image: Point2;
+  /** Its centre's height above the pitch (its radius on the ground). */
+  readonly height_m: number;
+  readonly pitch_m: Point2;
+  readonly world_m: Vector3;
+  readonly source: Source;
+}
+
+export interface AttackChoice {
+  readonly team: TeamId | null;
+  readonly team_source: Source;
+  readonly automatic_team: TeamId | null;
+  readonly team_reason: string | null;
+  readonly direction: AttackDirection | null;
+  readonly direction_source: Source;
+  readonly automatic_direction: AttackDirection | null;
+  readonly direction_reason: string | null;
+}
+
+export interface SelectionMember {
+  readonly key: string;
+  readonly role: OffsideRole | null;
+  readonly source: Source;
+  readonly automatic_role: OffsideRole | null;
+  /** Why the system gave its role (or none). */
+  readonly reason: string | null;
+  /** Distance from the attacked goal line (m); smaller is nearer the goal. */
+  readonly depth_m: number | null;
+}
+
+export interface SuggestionLine {
+  readonly by: 'second_last_opponent' | 'only_opponent' | 'ball';
+  readonly key: string | null;
+  readonly x_m: number;
+  readonly depth_m: number;
+}
+
+export interface SceneCamera {
+  readonly position_m: Vector3;
+  /** World axes to camera axes (OpenCV: x right, y down, z forward), by rows. */
+  readonly rotation_world_to_camera: readonly [Vector3, Vector3, Vector3];
+  readonly focal_px: number;
+  readonly image_width: number;
+  readonly image_height: number;
+}
+
+/** The backend's pitch size (snake case). */
+export interface PitchSize {
+  readonly length: number;
+  readonly width: number;
+  readonly penalty_area_depth: number;
+  readonly penalty_area_width: number;
+  readonly goal_area_depth: number;
+  readonly goal_area_width: number;
+  readonly goal_width: number;
+  readonly penalty_spot_distance: number;
+  readonly centre_circle_radius: number;
+}
+
+export interface SelectionSettings {
+  readonly passer_radius_m: number;
+  readonly margin_m: number;
+  readonly keeper_zone_m: number;
+}
+
+export interface OffsideSelection {
+  readonly schema_version: 1;
+  readonly dimensions: PitchSize;
+  readonly camera: SceneCamera | null;
+  readonly kits: readonly TeamKit[];
+  readonly people: readonly ScenePerson[];
+  readonly ball: SceneBall | null;
+  /** The ball the system found, when the user put it elsewhere. */
+  readonly automatic_ball: SceneBall | null;
+  readonly attack: AttackChoice;
+  readonly members: readonly SelectionMember[];
+  readonly line: SuggestionLine | null;
+  readonly settings: SelectionSettings;
+  readonly warnings: readonly string[];
+}
+
+export interface SelectionInputs {
+  readonly detections_created_at: string;
+  readonly detections_corrected_at: string | null;
+  readonly teams_created_at: string | null;
+  readonly calibration_updated_at: string;
+  /** `boxes`: no ground positions of these detections and this calibration. */
+  readonly placement: 'ground_positions' | 'boxes';
+  readonly ground_positions_created_at: string | null;
+}
+
+/** `unavailable`: `reason` says what is missing (detections, a calibration). */
+export interface SelectionStatus {
+  readonly state: 'ready' | 'unavailable';
+  readonly reason: string | null;
+  readonly inputs: SelectionInputs | null;
+  /** When the user last changed the selection; null: never. */
+  readonly corrected_at: string | null;
+  /** Corrections whose person was not found again after detecting again. */
+  readonly lost: number;
+  readonly selection: OffsideSelection | null;
+}
+
+const base = (incidentId: string) => `/api/incidents/${encodeURIComponent(incidentId)}/selection`;
+const member = (incidentId: string, key: string) => `${base(incidentId)}/members/${encodeURIComponent(key)}`;
+const send = (method: 'PUT' | 'POST', body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+const remove: RequestInit = { method: 'DELETE' };
+
+export function getSelection(incidentId: string, signal?: AbortSignal): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(base(incidentId), { signal });
+}
+
+/** Drop every correction: back to the system's selection. */
+export function resetSelection(incidentId: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(base(incidentId), remove);
+}
+
+export function setAttackTeam(incidentId: string, team: TeamId): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/attack/team`, send('PUT', { team }));
+}
+
+export function resetAttackTeam(incidentId: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/attack/team`, remove);
+}
+
+export function setAttackDirection(incidentId: string, direction: AttackDirection): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/attack/direction`, send('PUT', { direction }));
+}
+
+export function resetAttackDirection(incidentId: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/attack/direction`, remove);
+}
+
+/** A person's offside role by hand (`null`: not selected). */
+export function setOffsideRole(incidentId: string, key: string, role: OffsideRole | null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${member(incidentId, key)}/role`, send('PUT', { role }));
+}
+
+export function resetOffsideRole(incidentId: string, key: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${member(incidentId, key)}/role`, remove);
+}
+
+/** Where a person stands, clicked in the image. */
+export function setPlacement(incidentId: string, key: string, image: Point2): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${member(incidentId, key)}/placement`, send('PUT', { image }));
+}
+
+export function resetPlacement(incidentId: string, key: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${member(incidentId, key)}/placement`, remove);
+}
+
+/** The ball's centre in the image and/or its height; a missing one is kept. */
+export function setBall(
+  incidentId: string,
+  change: { readonly image?: Point2; readonly height_m?: number },
+): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/ball`, send('PUT', change));
+}
+
+/** Back to the detected ball (or none). */
+export function resetBall(incidentId: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/ball`, remove);
+}
+
+/** A person the detector missed, standing where the user clicked their feet. */
+export function addPerson(
+  incidentId: string,
+  person: { readonly image: Point2; readonly team: TeamId | null; readonly role?: OffsideRole | null },
+): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/people`, send('POST', person));
+}
+
+export function setPersonTeam(incidentId: string, key: string, team: TeamId | null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/people/${encodeURIComponent(key)}/team`, send('PUT', { team }));
+}
+
+export function removePerson(incidentId: string, key: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/people/${encodeURIComponent(key)}`, remove);
+}

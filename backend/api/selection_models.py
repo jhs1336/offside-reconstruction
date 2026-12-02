@@ -1,0 +1,136 @@
+"""The stored offside selection of an incident (``selection.json``) and the
+requests that change it.
+
+Only the user's corrections are stored; the selection itself is made
+again from the saved detections, teams, ground positions and calibration
+whenever it is asked for (``backend.vision.selection``), so it is never
+stale. A correction of a detected person keeps that detection's box, to
+find the same person again after detecting again (IoU 0.5 or more, as the
+role and team corrections are carried over).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.vision.detection import BoundingBox
+from backend.vision.selection import AttackDirection, OffsideRole, OffsideSelection
+from backend.vision.teams import TeamId
+
+SELECTION_SCHEMA_VERSION = 1
+
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+ImagePoint = tuple[Finite, Finite]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RoleCorrection(_Model):
+    key: str
+    #: The detection's box when corrected (``None``: a person added by hand).
+    box: BoundingBox | None = None
+    role: OffsideRole | None
+
+
+class PlacementCorrection(_Model):
+    """Where the user clicked a detected person stands."""
+
+    key: str
+    box: BoundingBox
+    image: ImagePoint
+
+
+class AddedPerson(_Model):
+    """A person the detector missed, put where the user clicked their feet."""
+
+    key: str
+    image: ImagePoint
+    team: TeamId | None = None
+    created_at: datetime
+
+
+class BallCorrection(_Model):
+    #: The ball's centre in the image, and its height above the pitch (m).
+    image: ImagePoint
+    height_m: float
+
+
+class SelectionRecord(_Model):
+    schema_version: Literal[1] = SELECTION_SCHEMA_VERSION
+    incident_id: str
+    updated_at: datetime
+    #: ``None``: the system's.
+    attack_team: TeamId | None = None
+    attack_direction: AttackDirection | None = None
+    roles: list[RoleCorrection] = []
+    placements: list[PlacementCorrection] = []
+    ball: BallCorrection | None = None
+    people: list[AddedPerson] = []
+
+
+class SelectionInputs(_Model):
+    """What the selection was made from."""
+
+    detections_created_at: datetime
+    detections_corrected_at: datetime | None = None
+    #: ``None``: no teams of these detections (everyone is in no team).
+    teams_created_at: datetime | None = None
+    calibration_updated_at: datetime
+    #: ``ground_positions``: the people's feet (``ground_positions.json``);
+    #: ``boxes``: the bottoms of their boxes, when there are no ground
+    #: positions of these detections and this calibration.
+    placement: Literal["ground_positions", "boxes"]
+    ground_positions_created_at: datetime | None = None
+
+
+class SelectionStatus(_Model):
+    """``ready``: ``selection`` is the selection in effect. ``unavailable``:
+    ``reason`` says what is missing (detections, a calibration)."""
+
+    state: Literal["ready", "unavailable"]
+    reason: str | None = None
+    inputs: SelectionInputs | None = None
+    #: When the user last changed the selection (``None``: never).
+    corrected_at: datetime | None = None
+    #: Corrections whose person was not found again after detecting again.
+    lost: int = 0
+    selection: OffsideSelection | None = None
+
+
+class RoleChange(_Model):
+    role: OffsideRole | None
+
+
+class AttackTeamChange(_Model):
+    team: TeamId
+
+
+class AttackDirectionChange(_Model):
+    direction: AttackDirection
+
+
+class PlacementChange(_Model):
+    #: Where the person meets the pitch, in the image.
+    image: ImagePoint
+
+
+class BallChange(_Model):
+    """Either or both; a missing one keeps the ball's current value."""
+
+    image: ImagePoint | None = None
+    height_m: Annotated[float, Field(ge=0, le=40)] | None = None
+
+
+class PersonInput(_Model):
+    image: ImagePoint
+    team: TeamId | None = None
+    role: OffsideRole | None = None
+
+
+class PersonTeamChange(_Model):
+    team: TeamId | None

@@ -1,0 +1,260 @@
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
+import { Html, Line, OrbitControls, PerspectiveCamera } from '@react-three/drei';
+import { Pitch } from './Pitch';
+import { Goal } from './Goal';
+import { Player, DEFAULT_PLAYER_HEIGHT } from './Player';
+import { Ball } from './Ball';
+import { cameraPresetFor } from './camera-presets';
+import type { PitchDimensions } from './pitch-dimensions';
+import {
+  sceneBall,
+  sceneFigures,
+  scenePitch,
+  sourceCameraView,
+  VIEW_LABEL,
+  type CameraView,
+  type IncidentView,
+  type SceneFigure,
+} from './incident-scene';
+import type { OffsideSelection } from '../selection/selection-api';
+import { BALL_COLOUR, BALL_KEY, ROLE_TAG } from '../selection/selection';
+
+interface IncidentSceneProps {
+  readonly selection: OffsideSelection;
+  readonly selectedKey: string | null;
+  /** A person's key, or `ball`. */
+  readonly onPick: (key: string) => void;
+  /** Width over height of the video frame: the scene is drawn the same shape. */
+  readonly aspect: number;
+  readonly active?: boolean;
+}
+
+type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
+/** A press that moved this far (px) was an orbit, not a click. */
+const CLICK_SLOP_PX = 4;
+const DEFAULT_FOV = 45;
+const DOUBLE_SIDE = 2;
+
+function IncidentCameraRig({
+  pitch,
+  view,
+  nonce,
+  source,
+  lineX,
+}: {
+  readonly pitch: PitchDimensions;
+  readonly view: IncidentView;
+  readonly nonce: number;
+  readonly source: CameraView | null;
+  readonly lineX: number;
+}) {
+  const { camera } = useThree();
+  const controls = useRef<OrbitControlsImpl | null>(null);
+  const cx = pitch.length / 2;
+  const cz = pitch.width / 2;
+
+  useEffect(() => {
+    let position: readonly [number, number, number];
+    let target: readonly [number, number, number];
+    if (view === 'camera' && source !== null) {
+      ({ position, target } = source);
+    } else {
+      const preset = cameraPresetFor(
+        view === 'line' ? 'offside' : view === 'camera' ? 'default' : view,
+        pitch,
+        lineX,
+      );
+      ({ position, target } = preset);
+    }
+    camera.position.set(position[0], position[1], position[2]);
+    if (controls.current) {
+      controls.current.target.set(target[0], target[1], target[2]);
+      controls.current.update();
+    } else {
+      camera.lookAt(target[0], target[1], target[2]);
+    }
+    // nonce: the same view re-applies on a repeat click.
+  }, [view, nonce, source, lineX, pitch, camera]);
+
+  return (
+    <OrbitControls
+      ref={controls}
+      makeDefault
+      enableDamping
+      target={[cx, 0, cz]}
+      minPolarAngle={0}
+      maxPolarAngle={Math.PI / 2 - 0.02}
+      minDistance={2}
+      maxDistance={400}
+    />
+  );
+}
+
+function GroundRing({
+  x,
+  z,
+  inner,
+  outer,
+  colour,
+}: {
+  readonly x: number;
+  readonly z: number;
+  readonly inner: number;
+  readonly outer: number;
+  readonly colour: string;
+}) {
+  return (
+    <mesh position={[x, 0.03, z]} rotation={[-Math.PI / 2, 0, 0]}>
+      <ringGeometry args={[inner, outer, 40]} />
+      <meshBasicMaterial color={colour} side={DOUBLE_SIDE} />
+    </mesh>
+  );
+}
+
+function Figure({
+  figure,
+  hovered,
+  onPick,
+  onHover,
+}: {
+  readonly figure: SceneFigure;
+  readonly hovered: boolean;
+  readonly onPick: (key: string) => void;
+  readonly onHover: (key: string | null) => void;
+}) {
+  const [x, , z] = figure.position;
+  const click = (event: ThreeEvent<MouseEvent>) => {
+    event.stopPropagation();
+    if (event.delta <= CLICK_SLOP_PX) onPick(figure.key);
+  };
+  const tag = figure.role !== null ? `${ROLE_TAG[figure.role]} ${figure.key}` : figure.key;
+  return (
+    <group
+      onClick={click}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        onHover(figure.key);
+      }}
+      onPointerOut={() => onHover(null)}
+    >
+      <Player position={[...figure.position]} rotation={[...figure.rotation]} teamColor={figure.colour} />
+      {/* An invisible, easier target than the thin limbs. */}
+      <mesh position={[x, DEFAULT_PLAYER_HEIGHT / 2, z]}>
+        <cylinderGeometry args={[0.5, 0.5, DEFAULT_PLAYER_HEIGHT, 12]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+      {figure.roleColour !== null ? (
+        <GroundRing x={x} z={z} inner={0.55} outer={0.8} colour={figure.roleColour} />
+      ) : null}
+      {figure.selected || hovered ? (
+        <GroundRing x={x} z={z} inner={0.95} outer={1.1} colour={figure.selected ? '#ffffff' : '#cbd5e1'} />
+      ) : null}
+      {/* Always mounted and hidden instead: drei's Html makes its own React
+          root, and unmounting one on every hover warns in React 19. */}
+      <Html position={[x, DEFAULT_PLAYER_HEIGHT + 0.5, z]} center zIndexRange={[10, 0]} pointerEvents="none">
+        <div
+          className={figure.selected ? 'scene-label scene-label--selected' : 'scene-label'}
+          style={{
+            borderColor: figure.roleColour ?? figure.colour,
+            display: figure.role !== null || figure.selected || hovered ? undefined : 'none',
+          }}
+        >
+          <span className="scene-label__id">{tag}</span>
+        </div>
+      </Html>
+    </group>
+  );
+}
+
+/**
+ * The incident in 3D: the calibration's pitch, every person of the
+ * selection at their pitch position in their team's colour, a ring in
+ * their role's colour under each selected one, and the ball. Clicking a
+ * person or the ball picks the same object as clicking it on the frame.
+ */
+export function IncidentScene({ selection, selectedKey, onPick, aspect, active = true }: IncidentSceneProps) {
+  const pitch = useMemo(() => scenePitch(selection.dimensions), [selection.dimensions]);
+  const figures = useMemo(() => sceneFigures(selection, selectedKey), [selection, selectedKey]);
+  const ball = useMemo(() => sceneBall(selection, selectedKey), [selection, selectedKey]);
+  const source = useMemo(() => (selection.camera ? sourceCameraView(selection.camera) : null), [selection.camera]);
+  const [view, setView] = useState<{ view: IncidentView; nonce: number }>(() => ({
+    view: source !== null ? 'camera' : 'default',
+    nonce: 0,
+  }));
+  const [hovered, setHovered] = useState<string | null>(null);
+  const lineX = selection.line?.x_m ?? pitch.length / 2;
+  // The video camera's field of view; the others use the default.
+  const fov = view.view === 'camera' && source !== null ? source.fov : DEFAULT_FOV;
+  const views: IncidentView[] = source !== null ? ['camera', 'default', 'top', 'sideline', 'line'] : ['default', 'top', 'sideline', 'line'];
+
+  return (
+    <div className="incident-scene" style={{ aspectRatio: String(aspect), cursor: hovered ? 'pointer' : undefined }}>
+      <Canvas shadows dpr={[1, 2]} frameloop={active ? 'always' : 'never'}>
+        <PerspectiveCamera makeDefault fov={fov} near={0.1} far={1000} position={[pitch.length / 2, 55, pitch.width + 60]} />
+        <color attach="background" args={['#0b1020']} />
+        <ambientLight intensity={0.6} />
+        <directionalLight position={[pitch.length / 2 + 40, 80, pitch.width / 2 - 80]} intensity={1.1} castShadow />
+        <Pitch dimensions={pitch} />
+        <Goal dimensions={pitch} end="near" />
+        <Goal dimensions={pitch} end="far" />
+        {figures.map((f) => (
+          <Figure key={f.key} figure={f} hovered={hovered === f.key} onPick={onPick} onHover={setHovered} />
+        ))}
+        {ball !== null ? (
+          <group
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.delta <= CLICK_SLOP_PX) onPick(BALL_KEY);
+            }}
+            onPointerOver={(e) => {
+              e.stopPropagation();
+              setHovered(BALL_KEY);
+            }}
+            onPointerOut={() => setHovered(null)}
+          >
+            <Ball position={[ball.position[0], ball.position[1], ball.position[2]]} color={BALL_COLOUR} />
+            <mesh position={[ball.position[0], ball.position[1], ball.position[2]]}>
+              <sphereGeometry args={[0.6, 12, 8]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
+            {ball.raised ? (
+              <Line
+                points={[
+                  [ball.position[0], 0.02, ball.position[2]],
+                  [ball.position[0], ball.position[1], ball.position[2]],
+                ]}
+                color={BALL_COLOUR}
+                lineWidth={1}
+                dashed
+                dashSize={0.2}
+                gapSize={0.15}
+              />
+            ) : null}
+            {ball.selected || hovered === BALL_KEY ? (
+              <GroundRing x={ball.position[0]} z={ball.position[2]} inner={0.3} outer={0.4} colour="#ffffff" />
+            ) : null}
+            <Html position={[ball.position[0], ball.position[1] + 0.6, ball.position[2]]} center zIndexRange={[10, 0]} pointerEvents="none">
+              <div className={ball.selected ? 'scene-label scene-label--selected' : 'scene-label'}>
+                <span className="scene-label__id">Ball</span>
+              </div>
+            </Html>
+          </group>
+        ) : null}
+        <IncidentCameraRig pitch={pitch} view={view.view} nonce={view.nonce} source={source} lineX={lineX} />
+      </Canvas>
+      <div className="incident-scene__views" role="group" aria-label="3D views">
+        {views.map((v) => (
+          <button
+            key={v}
+            type="button"
+            aria-pressed={view.view === v}
+            onClick={() => setView((prev) => ({ view: v, nonce: prev.nonce + 1 }))}
+          >
+            {VIEW_LABEL[v]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

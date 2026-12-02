@@ -7,11 +7,20 @@ uses it or cuts are looked for; and the tracker (``trackers``) predicts,
 associates, starts and retires its tracks. The ball is not tracked.
 
 At the end every confirmed track's whole history becomes observations
-(``models``): track ID, frame timestamp and the detection itself. Tracks
+(``models``): track ID, frame timestamp and the detection itself; the
+people no confirmed track took are kept as ``untracked``. Tracks
 are kept only within one continuous shot: at a frame listed in ``cuts``
 (the first frame of a new shot) the tracker starts afresh with new IDs, and
 with ``reset_on_lost_motion`` also wherever the camera's motion cannot be
 measured, which is what a cut looks like to the motion estimate.
+
+With ``refine`` and ``embed`` the finished tracks get a second pass
+(``refine``): every ``embed_every``-th frame's people are embedded
+(``appearance``) while the image is at hand, and at the end tracks are cut
+where their looks change at an overlap and the pieces that are one person
+are joined (docs/experiments/tracking-occlusion.md). A joined track keeps
+the ID of its first piece; a piece cut off and joined to nothing gets a
+new ID.
 """
 
 from __future__ import annotations
@@ -25,7 +34,16 @@ import numpy as np
 from ..detection import PERSON_CLASSES, Detection, PlayerDetector
 from ..detection.kit import describe
 from .gmc import SparseFlowGmc
-from .models import FrameTime, PlayerTrack, PlayerTracking, TrackedFrame, TrackerInfo, TrackObservation
+from .models import (
+    FrameDetection,
+    FrameTime,
+    PlayerTrack,
+    PlayerTracking,
+    TrackedFrame,
+    TrackerInfo,
+    TrackObservation,
+)
+from .refine import Refiner, RefineSettings
 from .trackers import BOTSORT, Tracker, TrackerSettings
 
 #: People at least this confident are left out of the camera-motion estimate.
@@ -33,17 +51,22 @@ MASK_CONFIDENCE = 0.3
 
 Progress = Callable[[int, int], None]
 Observer = Callable[[int, np.ndarray, list[Detection]], None]
+#: ``(N, D)`` L2-normalised appearance embeddings of an image's ``(N, 4)`` boxes.
+Embed = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
 
 def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: PlayerDetector,
                  settings: TrackerSettings = BOTSORT, fps: float = 25.0, cuts: Iterable[int] = (),
                  reset_on_lost_motion: bool = False, total: int | None = None,
-                 progress: Progress | None = None, observe: Observer | None = None) -> PlayerTracking:
+                 progress: Progress | None = None, observe: Observer | None = None,
+                 refine: RefineSettings | None = None, embed: Embed | None = None,
+                 embed_every: int = 2) -> PlayerTracking:
     """Track the people through ``frames`` (each its time and RGB image, in
     order, at the video's frame rate ``fps``). ``cuts`` are frame indices
     where a new shot starts. ``observe``, when given, is called with each
     frame's index, image and detected people, while the image is at hand
-    (e.g. to collect their colours for the teams, ``teams.TrackColours``)."""
+    (e.g. to collect their colours for the teams, ``teams.TrackColours``).
+    ``refine`` and ``embed``: the second pass (see the module doc)."""
     start = time.perf_counter()
     cut_frames = set(int(c) for c in cuts)
     tracker = Tracker(settings, fps)
@@ -51,6 +74,10 @@ def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: Playe
     times: list[FrameTime] = []
     detections: list[list[Detection]] = []
     frame_rows: list[dict] = []
+    refining = refine is not None and embed is not None
+    frame_boxes: list[np.ndarray] = []
+    motions: list[np.ndarray | None] = []
+    looks: list[np.ndarray | None] = []
     info = None
     width = height = 0
     warnings: list[str] = []
@@ -77,6 +104,10 @@ def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: Playe
         if (settings.appearance or settings.kit_gate is not None) and len(people):
             kits, valid = describe(image, boxes)
         tracker.update(boxes, scores, kits, valid, motion)
+        if refining:
+            frame_boxes.append(boxes)
+            motions.append(motion)
+            looks.append(embed(image, boxes) if k % max(1, embed_every) == 0 and len(boxes) else None)
         if observe is not None:
             observe(when.frame_index, image, people)
         times.append(when)
@@ -90,30 +121,61 @@ def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: Playe
     observations: list[TrackObservation] = []
     tracks: list[PlayerTrack] = []
     tracked = np.zeros(len(times), np.int64)
-    for t in tracker.finish():
-        seen = [(frame - 1, index) for frame, index in t.history]
+    taken: set[tuple[int, int]] = set()
+    finished = tracker.finish()
+    histories = [[(frame - 1, index) for frame, index in t.history] for t in finished]
+    ids = [t.id for t in finished]
+    if refining:
+        cuts_at = [k for k, r in enumerate(frame_rows) if r["reset"]]
+        histories, ids = _refined(histories, ids, frame_boxes, looks, motions, fps, refine, cuts_at)
+    for track_id, seen in zip(ids, histories):
         rows = []
         for position, index in seen:
+            taken.add((position, index))
             when = times[position]
-            rows.append(TrackObservation(track_id=t.id, frame_index=when.frame_index, pts=when.pts,
+            rows.append(TrackObservation(track_id=track_id, frame_index=when.frame_index, pts=when.pts,
                                          time_s=when.time_s, detection=detections[position][index]))
             tracked[position] += 1
         observations.extend(rows)
-        tracks.append(summarise(t.id, rows, seen[-1][0] - seen[0][0] + 1))
+        tracks.append(summarise(track_id, rows, seen[-1][0] - seen[0][0] + 1))
     observations.sort(key=lambda o: (o.frame_index, o.track_id))
+    untracked = [FrameDetection(frame_index=when.frame_index, pts=when.pts, time_s=when.time_s, detection=d)
+                 for position, (when, people) in enumerate(zip(times, detections))
+                 for index, d in enumerate(people) if (position, index) not in taken]
+    untracked.sort(key=lambda u: (u.frame_index, u.detection.id))
     resets = sum(r["reset"] for r in frame_rows)
     if resets:
         warnings.append(f"The picture cut to another view {resets} time{'s' if resets > 1 else ''}; "
                         "track IDs start afresh after each cut.")
     return PlayerTracking(
         created_at=datetime.now(timezone.utc),
-        tracker=TrackerInfo(name=settings.name, settings=settings.as_dict()),
+        tracker=TrackerInfo(name=settings.name, settings=settings.as_dict(),
+                            refine={**refine.as_dict(), "embed_every": embed_every} if refining else None),
         detector=info, width=width, height=height,
         frames=[TrackedFrame(frame_index=w.frame_index, pts=w.pts, time_s=w.time_s, tracked=int(n), **r)
                 for w, n, r in zip(times, tracked, frame_rows)],
-        tracks=tracks, observations=observations, warnings=warnings,
+        tracks=tracks, observations=observations, untracked=untracked, warnings=warnings,
         elapsed_s=round(time.perf_counter() - start, 3),
     )
+
+
+def _refined(histories, ids, boxes, looks, motions, fps, settings, cuts):
+    """The second pass over the finished tracks, and each refined track's ID."""
+    dim = next((f.shape[1] for f in looks if f is not None and len(f)), 1)
+    features = [f if f is not None else np.zeros((len(b), dim), np.float32) for f, b in zip(looks, boxes)]
+    valid = [np.full(len(b), f is not None) for f, b in zip(looks, boxes)]
+    refined = Refiner(boxes, features, valid, motions, fps, settings, cuts).run(histories)
+    owner = {row: track_id for track_id, rows in zip(ids, histories) for row in rows}
+    fresh = max(ids, default=0) + 1
+    used: set[int] = set()
+    out_ids = []
+    for rows in refined:
+        track_id = owner[rows[0]]
+        if track_id in used:
+            track_id, fresh = fresh, fresh + 1
+        used.add(track_id)
+        out_ids.append(track_id)
+    return refined, out_ids
 
 
 def summarise(track_id: int, rows: list[TrackObservation], span: int) -> PlayerTrack:

@@ -3,13 +3,17 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type { Detection } from '../detection/detection-api';
 import {
   observationsByPts,
+  personUnder,
   trackColour,
+  tracksVersion,
+  type FrameDetection,
   type PlayerTrackStatus,
   type PlayerTracking,
   type TrackObservation,
 } from './player-tracks-api';
 import { PlayerTrackOverlay } from './PlayerTrackOverlay';
 import { PlayerTrackPanel } from './PlayerTrackPanel';
+import type { TracksCorrection } from './TrackCorrectionSection';
 
 const detection = (x: number): Detection =>
   ({
@@ -143,5 +147,72 @@ describe('player tracks', () => {
       />,
     );
     expect(screen.getByText('This frame is outside the tracked window.')).toBeTruthy();
+  });
+
+  it('picks the smallest box under the cursor, tracked or not', () => {
+    const tracked = observationsByPts(RESULT).get(400) ?? [];
+    const stray: FrameDetection = {
+      frame_index: 10,
+      pts: 400,
+      time_s: 0.4,
+      detection: { ...detection(115), id: 'det_009', box: { x_min: 115, y_min: 120, x_max: 125, y_max: 150 } },
+    };
+    expect(personUnder(tracked, [stray], { x: 120, y: 130 })).toMatchObject({ detectionId: 'det_009', trackId: null });
+    expect(personUnder(tracked, [stray], { x: 112, y: 170 })).toMatchObject({ trackId: 1, frameIndex: 10 });
+    expect(personUnder(tracked, [stray], { x: 5, y: 5 })).toBeNull();
+    render(<PlayerTrackOverlay observations={tracked} untracked={[stray]} picked="det_009" width={1280} height={720} />);
+    expect(screen.getByTestId('untracked-box').textContent).toBe('no track');
+  });
+
+  it('corrects the track of a picked person from that frame on, and undoes', () => {
+    const onApply = vi.fn();
+    const onUndoLast = vi.fn();
+    const correction: TracksCorrection = {
+      editing: true,
+      onEditing: () => undefined,
+      picked: { frameIndex: 10, detectionId: 'det_000', trackId: 1, box: detection(100).box },
+      onClear: () => undefined,
+      busy: false,
+      error: null,
+      count: 2,
+      onApply,
+      onUndoLast,
+      onUndoAll: () => undefined,
+    };
+    render(
+      <PlayerTrackPanel
+        status={DONE}
+        error={null}
+        canTrack
+        onTrack={() => undefined}
+        showTracks
+        onShowTracks={() => undefined}
+        observations={observationsByPts(RESULT).get(400) ?? []}
+        correction={correction}
+      />,
+    );
+    const select = screen.getByLabelText('Track the person belongs to') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(['', '2', 'new', 'none']);
+    const apply = screen.getByRole('button', { name: 'Correct' }) as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+    fireEvent.change(select, { target: { value: '2' } });
+    fireEvent.click(apply);
+    expect(onApply).toHaveBeenCalledWith('assign', 2, 'forward');
+    fireEvent.click(screen.getByLabelText('This frame only'));
+    fireEvent.change(select, { target: { value: 'new' } });
+    fireEvent.click(apply);
+    expect(onApply).toHaveBeenLastCalledWith('new', null, 'frame');
+    expect(screen.getByText(/2 corrections/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo last' }));
+    expect(onUndoLast).toHaveBeenCalled();
+  });
+
+  it('versions the tracks by run and correction', () => {
+    const record = DONE.record!;
+    expect(tracksVersion(record)).toBe('2026-11-26T12:00:00Z|');
+    expect(tracksVersion({ ...record, corrected_at: '2026-11-27T08:00:00Z' })).toBe(
+      '2026-11-26T12:00:00Z|2026-11-27T08:00:00Z',
+    );
+    expect(tracksVersion(null)).toBeNull();
   });
 });

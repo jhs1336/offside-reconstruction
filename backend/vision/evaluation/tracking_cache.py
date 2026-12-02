@@ -84,7 +84,7 @@ class CachedClip:
 
 def load_split(cache: Path, split: str, clips: list[str] | None = None) -> list[CachedClip]:
     folder = cache / split
-    paths = sorted(folder.glob("*.npz"))
+    paths = sorted(p for p in folder.glob("*.npz") if not p.name.endswith(".emb.npz"))
     if clips is not None:
         paths = [p for p in paths if p.stem in clips]
     return [CachedClip.load(p) for p in paths]
@@ -145,6 +145,57 @@ def build_clip(detector, folder: Path, frames: int | None, kit_describe, gmc_fac
         gt_team=np.array(gt["team"], np.int8),
     )
     return clip, seconds
+
+
+def embeddings_path(cache: Path, split: str, clip: str) -> Path:
+    return cache / split / f"{clip}.emb.npz"
+
+
+def load_embeddings(cache: Path, split: str, clip: str) -> np.ndarray | None:
+    """``(N, D)`` appearance embedding of every cached detection row (zeros
+    for the ball), or ``None`` if not built."""
+    path = embeddings_path(cache, split, clip)
+    if not path.is_file():
+        return None
+    with np.load(path) as data:
+        return data["emb"].astype(np.float32)
+
+
+def build_embeddings(split: str, clips: list[str] | None, cache: Path = DEFAULT_CACHE, data: Path = DEFAULT_GSR,
+                     device: str | None = None) -> list[Path]:
+    """The appearance features (``tracking.appearance``, raw DINOv2) of
+    every cached person detection, beside each clip's cache. A clip
+    already done is skipped."""
+    from ..tracking.appearance import AppearanceSettings, Embedder, crop_people
+    from .detection_benchmark import _read_rgb
+
+    embedder = Embedder(AppearanceSettings(device=device))
+    person = np.array([c in PERSON_CLASSES for c in DETECTION_CLASSES])
+    written = []
+    cached = load_split(cache, split, clips)
+    for k, clip in enumerate(cached):
+        path = embeddings_path(cache, split, clip.name)
+        if path.is_file():
+            written.append(path)
+            continue
+        folder = data / split / clip.name
+        sequence = read_sequence(folder)
+        start = time.perf_counter()
+        out = np.zeros((len(clip.det_box), 768), np.float16)
+        rows = np.searchsorted(clip.det_frame, np.arange(len(clip.frames) + 1))
+        for position in range(len(clip.frames)):
+            r = np.arange(rows[position], rows[position + 1])
+            r = r[person[clip.det_class[r]]]
+            if not len(r):
+                continue
+            image = _read_rgb(sequence[position].path)
+            out[r] = embedder.features(crop_people(image, clip.det_box[r], embedder.settings.margin))
+        np.savez_compressed(path, emb=out)
+        written.append(path)
+        seconds = time.perf_counter() - start
+        print(f"  {k + 1}/{len(cached)} {clip.name}: {seconds / max(len(clip.frames), 1) * 1000:.0f} ms/frame",
+              file=sys.stderr, flush=True)
+    return written
 
 
 def held_out_clips() -> list[str]:

@@ -5,7 +5,8 @@ and once made, ``calibration.json`` (with its debug image,
 ``calibration_debug.png``), ``camera_track.json``, ``detections.json``
 (with its debug image, ``detections_debug.png``), ``teams.json`` (the
 incident frame's teams), ``player_tracks.json`` and
-``player_track_teams.json``.
+``player_track_teams.json``, and ``selection.json`` (the user's
+corrections of the offside selection).
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
@@ -30,6 +31,7 @@ from .detection_models import DetectionRecord
 from .player_tracking_models import PlayerTrackRecord
 from .team_models import FrameTeamRecord, TrackTeamRecord
 from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
+from .selection_models import SelectionRecord
 from .incident_models import (
     AnnotationPoint,
     Annotations,
@@ -51,6 +53,7 @@ TRACK_TEAMS_NAME = "player_track_teams.json"
 GROUND_POSITIONS_NAME = "ground_positions.json"
 TRACK_POSES_NAME = "player_track_poses.json"
 TRACK_POSITIONS_NAME = "player_track_positions.json"
+SELECTION_NAME = "selection.json"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -253,6 +256,18 @@ class IncidentStore:
         """Replace the tracked people's ground positions atomically."""
         self._replace(record.incident_id, TRACK_POSITIONS_NAME, record.model_dump_json())
         return record
+
+    def get_selection(self, incident_id: str) -> SelectionRecord:
+        return SelectionRecord.model_validate(json.loads(self._read(incident_id, SELECTION_NAME)))
+
+    def save_selection(self, record: SelectionRecord) -> SelectionRecord:
+        """Replace the corrections of the incident's offside selection atomically."""
+        self._replace(record.incident_id, SELECTION_NAME, record.model_dump_json())
+        return record
+
+    def delete_selection(self, incident_id: str) -> None:
+        with self._lock:
+            (self._folder(incident_id) / SELECTION_NAME).unlink(missing_ok=True)
 
     def _read(self, incident_id: str, name: str) -> str:
         try:

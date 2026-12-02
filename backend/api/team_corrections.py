@@ -7,6 +7,14 @@ are carried over to the new detections whose boxes overlap the old ones by
 IoU 0.5 or more (best pairs first), or to the new tracks that follow the
 same person: the most frames in which the two tracks' boxes overlap by IoU
 0.5, at least 3 frames and 30% of the old track's.
+
+When the user moves detections between tracks by hand
+(``track_corrections``), the tracks' teams follow their detections
+(``rekey_tracks``): each frame keeps the automatic team it had, and a
+team set by hand stays with the track that kept most of its detections.
+The colours of single frames are not kept, so a changed track's margin is
+that of the one-team tracks it took detections from (or its team's
+typical margin), not measured again.
 """
 
 from __future__ import annotations
@@ -18,7 +26,9 @@ import numpy as np
 
 from backend.vision.detection import Detection
 from backend.vision.detection.masks import iou, match_greedy
-from backend.vision.teams import TeamClassification
+from backend.vision.teams import TeamClassification, TeamMember, TeamSegment, with_corrections
+from backend.vision.teams.assign import TEAM_ROLES
+from backend.vision.teams.classify import DEFAULT_TEAMS
 from backend.vision.tracking import PlayerTracking
 
 CARRY_OVER_IOU = 0.5
@@ -86,3 +96,92 @@ def carry_tracks(previous: TeamClassification, old: PlayerTracking, new: PlayerT
             corrections[str(target)] = m.team
     corrected = sum(1 for m in previous.members if m.source == "corrected")
     return corrections, teams, corrected - len(corrections)
+
+
+def _team_at(member: TeamMember | None, frame: int) -> int | None:
+    """``member``'s automatic team in ``frame``: its segment's there, else its overall one."""
+    if member is None or member.automatic_team is None:
+        return None
+    for segment in member.segments or ():
+        if segment.first_frame <= frame <= segment.last_frame:
+            return segment.team
+    return member.automatic_team
+
+
+def _segments(frames: list[int], teams: list[int]) -> list[TeamSegment]:
+    out: list[TeamSegment] = []
+    for f, t in zip(frames, teams):
+        if out and out[-1].team == t:
+            out[-1] = out[-1].model_copy(update={"last_frame": f})
+        else:
+            out.append(TeamSegment(first_frame=f, last_frame=f, team=t))
+    return out
+
+
+def rekey_tracks(previous: TeamClassification, old: PlayerTracking, new: PlayerTracking) -> TeamClassification:
+    """``previous`` (the teams of ``old``'s tracks) for ``new``'s tracks,
+    the same detections on other tracks after a correction by hand."""
+    members = {m.key: m for m in previous.members}
+    before = {(o.frame_index, o.detection.id): o.track_id for o in old.observations}
+    rows_of: dict[int, list] = {}
+    for o in old.observations:
+        rows_of.setdefault(o.track_id, []).append((o.frame_index, o.detection.id))
+    corrections: dict[str, int | None] = {
+        m.key: m.team for m in previous.members if m.source == "corrected"}
+    steady = [m for m in previous.members if m.margin is not None and m.automatic_team is not None
+              and len(m.segments or ()) == 1]
+    typical = {team: float(np.median([m.margin for m in steady if m.automatic_team == team]))
+               for team in {m.automatic_team for m in steady}}
+    out = []
+    for track in new.tracks:
+        key = str(track.track_id)
+        rows = [(o.frame_index, o.detection.id) for o in new.observations if o.track_id == track.track_id]
+        sources = Counter(before[r] for r in rows if r in before)
+        main, count = sources.most_common(1)[0] if sources else (None, 0)
+        base = members.get(str(main)) if main is not None else None
+        corrections.pop(key, None)
+        if base is not None and base.source == "corrected" and 2 * count >= len(rows):
+            corrections[key] = base.team
+        if base is not None and rows == rows_of.get(main) and base.class_name == track.class_name:
+            out.append(base.model_copy(update={"key": key}))  # unchanged but for its ID
+            continue
+        frames, teams = [], []
+        for frame, detection_id in rows:
+            source = before.get((frame, detection_id))
+            team = _team_at(members.get(str(source)) if source is not None else None, frame)
+            if team is not None:
+                frames.append(frame)
+                teams.append(team)
+        reason = None
+        automatic = None
+        segments = None
+        if track.class_name == "goalkeeper":
+            reason = "goalkeeper"
+        elif track.class_name not in TEAM_ROLES:
+            reason = "not_player"
+        elif not teams:
+            reason = "no_colour"
+        else:
+            automatic = Counter(teams).most_common(1)[0][0]
+            segments = _segments(frames, teams)
+        if base is None:
+            base = TeamMember(key=key, class_name=track.class_name, team=None)
+        share = count / max(len(rows_of.get(main, ())), 1) if main is not None else 0.0
+        margin = None
+        if automatic is not None:
+            known = [(members[str(t)].margin, n) for t, n in sources.items()
+                     if str(t) in members and members[str(t)].margin is not None
+                     and len(members[str(t)].segments or ()) == 1 and members[str(t)].automatic_team == automatic]
+            margin = (sum(m * n for m, n in known) / sum(n for _, n in known) if known
+                      else typical.get(automatic))
+        out.append(base.model_copy(update={
+            "key": key, "class_name": track.class_name, "team": automatic, "source": "automatic",
+            "automatic_team": automatic, "reason": reason, "segments": segments,
+            "observations": None if base.observations is None else int(round(base.observations * share)),
+            "uncertain": automatic is not None and (previous.one_kit or len(segments or ()) > 1 or (
+                margin or 0.0) < DEFAULT_TEAMS.uncertain_margin),
+            "margin": None if margin is None else round(margin, 4),
+            "distances": base.distances if automatic is not None else None}))
+    keys = {m.key for m in out}
+    corrections = {k: v for k, v in corrections.items() if k in keys}
+    return with_corrections(previous.model_copy(update={"members": out}), corrections)

@@ -204,7 +204,7 @@ A run on a 60 s Premier League broadcast clip (`leicester_60s.mkv`, 3 s from 28 
 
 ## Remaining problems
 
-- **Overlapping opponents.** Most remaining identity errors happen where an attacker and a defender overlap, and they swap the two (Experiment 3). Motion in the image cannot settle them, nor can colour from one shared box. Candidates:
+- **Overlapping opponents.** Most remaining identity errors happen where an attacker and a defender overlap, and they swap the two (Experiment 3). Followed up in [tracking-occlusion.md](tracking-occlusion.md): a second pass by trained appearance, and corrections by hand. Motion in the image cannot settle them, nor can colour from one shared box. Candidates:
   - re-checking identities once the two separate, by kit and by which side each comes out;
   - a motion model on the pitch (from the camera track) in place of image pixels.
 - **Players who leave and come back** get a new ID. Re-identification across gaps longer than 2 s would need appearance that tells teammates apart, such as shirt numbers.

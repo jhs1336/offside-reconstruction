@@ -765,6 +765,36 @@
   border-radius: 2px;
 }
 
+.track-correction__form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+
+.track-correction__form select {
+  max-width: 100%;
+}
+
+.track-correction__scope {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+}
+
+.track-correction__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .player-track__start {
   display: flex;
   flex-wrap: wrap;

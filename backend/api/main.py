@@ -17,9 +17,11 @@ from .ground_positions import router as ground_positions_router
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
 from .media import REPO_ROOT, default_media_roots
-from .player_tracking import PlayerTrackingService
+from .player_tracking import PlayerTrackingService, default_embedder
 from .player_tracking import router as player_tracking_router
+from .selection import router as selection_router
 from .teams import router as teams_router
+from .track_corrections import router as track_corrections_router
 from .video_registry import VideoRegistry
 from .videos import router as videos_router
 
@@ -43,8 +45,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.detection = DetectionService()
     # Loads the pose network on the first ground positions or tracking job.
     app.state.poses = PoseService()
-    # Loads its own detector (boxes only) on the first tracking job.
-    app.state.player_tracking = PlayerTrackingService(poses=app.state.poses)
+    # Loads its own detector (boxes only) and appearance embedder on the
+    # first tracking job.
+    app.state.player_tracking = PlayerTrackingService(poses=app.state.poses, embedder=default_embedder)
     try:
         yield
     finally:
@@ -65,8 +68,10 @@ app.include_router(calibration_router)
 app.include_router(camera_tracking_router)
 app.include_router(detection_router)
 app.include_router(player_tracking_router)
+app.include_router(track_corrections_router)
 app.include_router(teams_router)
 app.include_router(ground_positions_router)
+app.include_router(selection_router)
 
 
 @app.get("/health", tags=["meta"])

@@ -11,9 +11,14 @@ person, and gives each person one ID for as long as they can be followed.
 - ``pipeline``: detector and tracker over a run of video frames, giving a
   ``PlayerTracking`` (``models``): every observation's track ID, frame
   timestamp and detection;
+- ``appearance`` and ``reid_head``: appearance embeddings of people;
+  ``refine``: the second pass over finished tracks that joins the pieces of
+  one person by them;
+- ``corrections``: which track a detection is on, set by hand;
 - ``overlay``: tracks drawn over a frame.
 
-The comparison of the two trackers is in docs/experiments/player-tracking.md.
+The comparison of the two trackers is in docs/experiments/player-tracking.md,
+tracking through occlusion in docs/experiments/tracking-occlusion.md.
 
 Command line: ``python -m backend.vision.tracking VIDEO --start S --seconds S``.
 """

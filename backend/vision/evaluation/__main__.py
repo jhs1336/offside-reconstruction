@@ -58,7 +58,17 @@ ByteTrack, BoT-SORT and variants) on every frame of SoccerNet GSR clips,
 with HOTA, MOTA and IDF1, from detections cached once per frame
 (``--build``; see ``tracking_cache`` and ``player_tracking_benchmark``).
 Settings are chosen on the held-out ``valid`` clips and scored once on
-``test``.
+``test``. ``--embeddings`` adds appearance features of every cached person
+(``tracking.appearance``), ``--refine KEY=VALUE ...`` the offline second
+pass (``tracking.refine``) and ``--window N`` scores N-frame windows too;
+every run also scores the episodes where two people overlap
+(docs/experiments/tracking-occlusion.md).
+
+    uv run python -m backend.vision.evaluation reid-train [--build] [--steps N] [--out FILE]
+
+``reid-train`` trains the re-identification head (``tracking.reid_head``)
+on SoccerNet GSR ``train`` identities, from DINOv2 features of every
+annotated person cached once (``--build``; see ``reid_train``).
 
     uv run python -m backend.vision.evaluation teams [--split train|valid|test] [--boxes gt|detections]
         [--clips all|held-out|NAMES] [--variants hue,hue_value,...] [--step N] [--window N]
@@ -180,11 +190,19 @@ def main(argv: list[str] | None = None) -> int:
     from .team_benchmark import add_arguments as _team_arguments
 
     _team_arguments(tms)
+    rid = sub.add_parser("reid-train", help="Train the re-identification head on SoccerNet GSR identities.")
+    from .reid_train import add_arguments as _reid_arguments
+
+    _reid_arguments(rid)
     tst = sub.add_parser("track-start", help="Does starting a low-rated frame's calibration from the camera track help?")
     from .track_start_benchmark import add_arguments as _track_start_arguments
 
     _track_start_arguments(tst)
     args = parser.parse_args(argv)
+    if args.command == "reid-train":
+        from .reid_train import main as _reid_train
+
+        return _reid_train(args)
     if args.command == "track-start":
         from .track_start_benchmark import main as _track_start
 

@@ -97,8 +97,16 @@ export function useFrameTeams(incidentId: string, detections: DetectionRecord | 
   return { record, busy, error, setTeam, resetTeam };
 }
 
-/** The teams of an incident's tracks, made by the tracking job (`tracksCreatedAt`: the run shown). */
-export function useTrackTeams(incidentId: string | null, tracksCreatedAt: string | null): TeamsState<TrackTeamRecord> {
+/**
+ * The teams of an incident's tracks, made by the tracking job
+ * (`tracksCreatedAt`: the run shown). They are loaded again whenever
+ * `version` changes, e.g. after the tracks are corrected by hand.
+ */
+export function useTrackTeams(
+  incidentId: string | null,
+  tracksCreatedAt: string | null,
+  version: string | null = tracksCreatedAt,
+): TeamsState<TrackTeamRecord> {
   const [record, setRecord] = useState<TrackTeamRecord | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -118,7 +126,7 @@ export function useTrackTeams(incidentId: string | null, tracksCreatedAt: string
       },
     );
     return () => controller.abort();
-  }, [incidentId, tracksCreatedAt]);
+  }, [incidentId, tracksCreatedAt, version]);
 
   const save = useCallback(async (request: () => Promise<TrackTeamRecord>) => {
     setBusy(true);

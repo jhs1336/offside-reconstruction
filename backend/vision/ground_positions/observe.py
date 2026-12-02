@@ -3,7 +3,8 @@
 ``tracking.track_frames`` hands each frame's image and detected people to
 an observer while the image is at hand; :class:`TrackPoses` runs the pose
 network on them then, so the frames need not be read twice. At the end,
-:meth:`TrackPoses.of_tracks` gives each tracked observation its keypoints.
+:meth:`TrackPoses.of_tracks` gives each tracked observation its keypoints
+(and :meth:`TrackPoses.of_untracked` the people on no track theirs).
 """
 
 from __future__ import annotations
@@ -41,11 +42,24 @@ class TrackPoses:
     def of_tracks(self, tracking) -> list[tuple[int, int, np.ndarray]]:
         """``(track_id, frame_index, points)`` for every tracked observation
         that has keypoints (``tracking``: ``tracking.PlayerTracking``)."""
+        return [(t, f, p) for t, f, _, p in self.of_observations(tracking)]
+
+    def of_observations(self, tracking) -> list[tuple[int, int, str, np.ndarray]]:
+        """As ``of_tracks``, with each observation's detection ID."""
         out = []
         for o in tracking.observations:
             p = self._points.get((o.frame_index, o.detection.id))
             if p is not None:
-                out.append((o.track_id, o.frame_index, p))
+                out.append((o.track_id, o.frame_index, o.detection.id, p))
+        return out
+
+    def of_untracked(self, tracking) -> list[tuple[int, str, np.ndarray]]:
+        """``(frame_index, detection_id, points)`` for the people on no track."""
+        out = []
+        for u in getattr(tracking, "untracked", ()):
+            p = self._points.get((u.frame_index, u.detection.id))
+            if p is not None:
+                out.append((u.frame_index, u.detection.id, p))
         return out
 
 

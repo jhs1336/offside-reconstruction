@@ -52,9 +52,20 @@ class FrameGroundStatus(_Model):
     record: FrameGroundRecord | None = None
 
 
+class DetectionPose(_Model):
+    """Keypoints of a detected person on no track."""
+
+    frame_index: int
+    detection_id: str
+    points: list[tuple[float, float, float]]
+
+
 class TrackPose(_Model):
     track_id: int
     frame_index: int
+    #: The detection the keypoints are of, so they follow it when a track
+    #: is corrected (``None`` in records made before it was kept).
+    detection_id: str | None = None
     #: ``(u, v, confidence)`` per keypoint (``TrackPoseRecord.pose_model.keypoints``).
     points: list[tuple[float, float, float]]
 
@@ -69,6 +80,9 @@ class TrackPoseRecord(_Model):
     #: Every Nth tracked frame was given poses.
     every: int
     poses: list[TrackPose]
+    #: The keypoints of detected people on no track, in case one is put
+    #: on a track by hand.
+    untracked: list[DetectionPose] = []
 
 
 class TrackGroundRecord(_Model):

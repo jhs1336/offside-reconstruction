@@ -154,3 +154,80 @@ def test_cuts_come_from_the_camera_tracks_shot_boundaries() -> None:
 
     assert _cuts(Store(), "x", 0, 100) == [41, 61, 66]
     assert _cuts(Empty(), "x", 0, 100) is None
+
+
+class StrayDetector(WalkingDetector):
+    """The two walking players, and in one frame (the 11th) a third person
+    seen too briefly to be tracked."""
+
+    def detect(self, image_rgb: np.ndarray, pitch=None) -> FrameDetections:
+        stray = self.calls == 10
+        result = super().detect(image_rgb, pitch)
+        if not stray:
+            return result
+        extra = Detection(id="det_002", class_name="player", confidence=0.5, model_label="player",
+                          box=BoundingBox(x_min=250, y_min=20, x_max=265, y_max=60))
+        return result.model_copy(update={"detections": [*result.detections, extra]})
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_detections_are_put_on_tracks_by_hand_undone_and_carried_over(client: TestClient) -> None:
+    client.app.state.player_tracking = PlayerTrackingService(detector=StrayDetector)  # type: ignore[attr-defined]
+    incident, video_id = _incident(client)
+    url = f"/api/incidents/{incident['id']}/player-tracks"
+    body = {"video_id": video_id, "before_s": 0.4, "after_s": 0.4}
+    assert client.post(url, json=body).status_code == 202
+    record = _wait(client, url)["record"]
+    result = record["result"]
+    assert [(u["frame_index"], u["detection"]["id"]) for u in result["untracked"]] == [(15, "det_002")]
+    assert record["corrections"] == [] and record["tracker_assignment"] is None
+
+    def track_of(result: dict, frame: int, detection_id: str) -> int | None:
+        return next((o["track_id"] for o in result["observations"]
+                     if o["frame_index"] == frame and o["detection"]["id"] == detection_id), None)
+
+    a, b = track_of(result, 5, "det_000"), track_of(result, 5, "det_001")
+    corrections = f"{url}/corrections"
+    # Swap the two tracks from frame 12 on.
+    swapped = client.post(corrections, json={"frame_index": 12, "detection_id": "det_000", "action": "assign",
+                                             "track_id": b, "scope": "forward"})
+    assert swapped.status_code == 200, swapped.text
+    record = swapped.json()
+    assert [track_of(record["result"], f, "det_000") for f in (11, 12, 25)] == [a, b, b]
+    assert [track_of(record["result"], f, "det_001") for f in (11, 12, 25)] == [b, a, a]
+    assert len(record["corrections"]) == 1 and record["corrections"][0]["from_track_id"] == a
+    assert record["tracker_assignment"] is not None and record["corrected_at"] is not None
+    assert client.get(f"{url}/record").json()["corrections"] == record["corrections"]
+    teams = client.get(f"{url}/teams")
+    if teams.status_code == 200:  # teams follow the tracks' IDs
+        assert {m["key"] for m in teams.json()["result"]["members"]} == {str(a), str(b)}
+    # The stray person becomes a track of their own.
+    made = client.post(corrections, json={"frame_index": 15, "detection_id": "det_002", "action": "new",
+                                          "scope": "frame"})
+    assert made.status_code == 200, made.text
+    new_id = made.json()["corrections"][-1]["track_id"]
+    assert new_id not in (a, b) and len(made.json()["result"]["tracks"]) == 3
+    assert made.json()["result"]["untracked"] == []
+    # Nothing to change, unknown detection, unknown track.
+    assert client.post(corrections, json={"frame_index": 15, "detection_id": "det_002", "action": "assign",
+                                          "track_id": new_id}).status_code == 409
+    assert client.post(corrections, json={"frame_index": 15, "detection_id": "det_009",
+                                          "action": "remove"}).status_code == 404
+    assert client.post(corrections, json={"frame_index": 15, "detection_id": "det_000", "action": "assign",
+                                          "track_id": 999}).status_code == 409
+    # Undo the last, then tracking again makes the swap again.
+    undone = client.delete(f"{corrections}/last")
+    assert undone.status_code == 200 and len(undone.json()["corrections"]) == 1
+    assert len(undone.json()["result"]["tracks"]) == 2
+    client.app.state.player_tracking._detector.calls = 0  # type: ignore[attr-defined]  # the same boxes again
+    assert client.post(url, json=body).status_code == 202
+    again = _wait(client, url)["record"]
+    assert len(again["corrections"]) == 1 and not any("dropped" in w for w in again["result"]["warnings"])
+    a2, b2 = track_of(again["result"], 5, "det_000"), track_of(again["result"], 5, "det_001")
+    assert track_of(again["result"], 20, "det_000") == b2 and track_of(again["result"], 20, "det_001") == a2
+    # Undo all: the tracker's own tracks.
+    cleared = client.delete(corrections)
+    assert cleared.status_code == 200 and cleared.json()["corrections"] == []
+    assert cleared.json()["tracker_assignment"] is None
+    assert track_of(cleared.json()["result"], 20, "det_000") == a2
+    assert client.delete(corrections).status_code == 409

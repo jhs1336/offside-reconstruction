@@ -1,0 +1,129 @@
+"""Offside selection: the system's suggestion (passer, direction, attacking
+team, relevant defenders, attackers) and the user's corrections on top."""
+
+from __future__ import annotations
+
+import pytest
+
+from backend.vision.calibration.models import PitchDimensions
+from backend.vision.selection import Corrections, Fixed, ScenePerson, compose, depth_of, suggest
+
+L = 105.0
+
+
+def person(key: str, x: float, z: float = 34.0, team=0, cls: str = "player") -> ScenePerson:
+    return ScenePerson(key=key, origin="detection", class_name=cls, team=team, image=(0.0, 0.0), pitch_m=(x, z),
+                       method="feet")
+
+
+#: Team 0 attacks the right goal; team 1 defends it with its keeper at x 103.
+PEOPLE = [
+    person("pass", 60.5, team=0),
+    person("a_ahead", 91.0, team=0),
+    person("a_close", 88.0, z=20, team=0),
+    person("a_far", 80.0, z=50, team=0),
+    person("a_own", 30.0, team=0),
+    person("keeper", 103.0, team=None, cls="goalkeeper"),
+    person("d_90", 90.0, z=30, team=1),
+    person("d_88", 88.0, z=40, team=1),
+    person("d_85", 85.0, z=10, team=1),
+    person("d_80", 80.0, z=60, team=1),
+    person("ref", 89.0, z=5, team=None, cls="referee"),
+]
+BALL = (61.0, 34.0)
+
+
+def roles(s) -> dict[str, str | None]:
+    return {k: r for k, (r, _) in s.roles.items()}
+
+
+def test_depth_is_measured_from_the_attacked_goal_line() -> None:
+    assert depth_of(10.0, "left", L) == 10.0
+    assert depth_of(10.0, "right", L) == 95.0
+
+
+def test_suggestion_from_the_keeper_the_passer_and_the_line() -> None:
+    s = suggest(PEOPLE, BALL, L)
+    assert s.direction == "right" and "goalkeeper keeper" in s.direction_reason
+    assert s.passer == "pass" and s.team == 0 and "passer" in s.team_reason
+    assert s.line is not None and s.line.by == "second_last_opponent" and s.line.key == "d_90"
+    assert s.line.depth_m == pytest.approx(15.0)
+    r = roles(s)
+    # Defenders: the keeper (last), the second-last, and one within 2 m of it.
+    assert [k for k, v in r.items() if v == "defender"] == ["keeper", "d_90", "d_88"]
+    assert r["d_85"] is None and r["d_80"] is None
+    # Attackers: ahead of the line, or less than 2 m behind it.
+    assert r["a_ahead"] == "attacker" and "1.0 m nearer" in s.roles["a_ahead"][1]
+    assert r["a_close"] == "attacker" and "2.0 m behind" in s.roles["a_close"][1]
+    assert r["a_far"] is None
+    assert r["a_own"] is None and s.roles["a_own"][1] == "in their own half"
+    assert r["pass"] == "passer"
+    assert "ref" not in r  # referees take no role
+
+
+def test_the_ball_is_the_line_when_it_is_nearer_the_goal() -> None:
+    people = [p for p in PEOPLE if p.key != "pass"] + [person("pass", 93.5, team=0)]
+    s = suggest(people, (94.0, 34.0), L)
+    assert s.passer == "pass" and s.line.by == "ball" and s.line.depth_m == pytest.approx(11.0)
+    assert roles(s)["a_ahead"] is None and s.roles["a_ahead"][1] == "3.0 m behind the ball"
+
+
+def test_what_the_user_fixed_comes_first() -> None:
+    s = suggest(PEOPLE, BALL, L, Fixed(direction="left"))
+    assert s.direction == "left" and s.direction_reason == "set by you"
+    # Attacking the left goal: team 1's last two are at x 80 and 85, the
+    # keeper at the far end is no opponent, and a_own (x 30) is beyond them.
+    assert roles(s)["d_80"] == "defender" and roles(s)["d_85"] == "defender" and "keeper" not in roles(s)
+    assert roles(s)["a_own"] == "attacker" and s.line.by == "ball"  # x 61 is nearer the left goal than d_85
+    s = suggest(PEOPLE, BALL, L, Fixed(passer="a_far"))
+    assert s.passer == "a_far" and roles(s)["a_far"] == "passer" and roles(s)["pass"] is None
+    s = suggest(PEOPLE, BALL, L, Fixed(not_passer=frozenset({"pass"})))
+    assert s.passer is None and any("passer" in w for w in s.warnings)
+
+
+def test_without_ball_or_keeper() -> None:
+    people = [p for p in PEOPLE if p.key != "keeper"]
+    s = suggest(people, None, L)
+    assert s.passer is None and any("No ball" in w for w in s.warnings)
+    assert s.direction == "right" and "half" in s.direction_reason
+    # Team 1 stands nearer the right goal on average, so team 0 attacks.
+    assert s.team == 0 and "Team B" in s.team_reason
+    assert [k for k, (v, _) in s.roles.items() if v == "defender"] == ["d_90", "d_88"]
+    alone = [p for p in people if p.team != 1 or p.key == "d_90"]
+    s = suggest(alone, BALL, L)
+    assert s.line.by == "only_opponent" and any("Only one opponent" in w for w in s.warnings)
+
+
+def test_no_suggestion_without_teams() -> None:
+    people = [p.model_copy(update={"team": None}) for p in PEOPLE if p.class_name == "player"]
+    s = suggest(people, BALL, L)
+    assert s.team is None and s.passer is None
+    assert any("attacking team" in w for w in s.warnings) and not s.roles
+
+
+def test_corrections_on_top_of_the_suggestion() -> None:
+    dims = PitchDimensions()
+    plain = compose(PEOPLE, dims)
+    # No ball, so no passer; the team comes from the depths instead.
+    assert plain.keys("passer") == [] and plain.attack.team == 0 and plain.attack.direction == "right"
+    assert plain.member("a_ahead").role == "attacker" and plain.member("a_ahead").source == "automatic"
+
+    corrected = compose(PEOPLE, dims, corrections=Corrections(roles={"a_far": "passer", "d_85": "defender",
+                                                                    "a_ahead": None}))
+    m = {x.key: x for x in corrected.members}
+    assert m["a_far"].role == "passer" and m["a_far"].source == "corrected"
+    assert m["a_ahead"].role is None and m["a_ahead"].automatic_role == "attacker"
+    assert m["d_85"].role == "defender" and m["d_85"].automatic_role is None
+    assert corrected.keys("passer") == ["a_far"]
+
+    flipped = compose(PEOPLE, dims, corrections=Corrections(team=1, direction="left"))
+    assert flipped.attack.team == 1 and flipped.attack.team_source == "corrected"
+    assert flipped.attack.automatic_team == 0 and flipped.attack.automatic_direction == "right"
+    assert "goalkeeper" in flipped.attack.direction_reason  # the system's reason, beside the user's choice
+    assert flipped.member("d_80").depth_m == pytest.approx(80.0)
+
+
+def test_role_against_team_is_warned() -> None:
+    s = compose(PEOPLE, PitchDimensions(), corrections=Corrections(roles={"d_80": "attacker", "a_far": "defender"}))
+    assert any("d_80 is an attacker but is in the defending team" in w for w in s.warnings)
+    assert any("a_far is a defender but is in the attacking team" in w for w in s.warnings)
