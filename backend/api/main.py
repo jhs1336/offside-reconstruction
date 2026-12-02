@@ -17,6 +17,8 @@ from .ground_positions import router as ground_positions_router
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
 from .media import REPO_ROOT, default_media_roots
+from .ball_tracking import BallTrackingService
+from .ball_tracking import router as ball_tracking_router
 from .player_tracking import PlayerTrackingService, default_embedder
 from .player_tracking import router as player_tracking_router
 from .selection import router as selection_router
@@ -48,11 +50,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Loads its own detector (boxes only) and appearance embedder on the
     # first tracking job.
     app.state.player_tracking = PlayerTrackingService(poses=app.state.poses, embedder=default_embedder)
+    app.state.ball_tracking = BallTrackingService()
     try:
         yield
     finally:
         app.state.camera_tracking.close()
         app.state.player_tracking.close()
+        app.state.ball_tracking.close()
         app.state.video_registry.close()
 
 
@@ -68,6 +72,7 @@ app.include_router(calibration_router)
 app.include_router(camera_tracking_router)
 app.include_router(detection_router)
 app.include_router(player_tracking_router)
+app.include_router(ball_tracking_router)
 app.include_router(track_corrections_router)
 app.include_router(teams_router)
 app.include_router(ground_positions_router)

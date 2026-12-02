@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { ballByFrame, trailOf } from './ball-track-api';
+import { BallTrackOverlay } from './BallTrackOverlay';
+import { BallTrackPanel } from './BallTrackPanel';
 import { trackedFrameAt } from './camera-track-api';
 import { CameraTrackOverlay } from './CameraTrackOverlay';
 import { CameraTrackPanel } from './CameraTrackPanel';
@@ -20,6 +23,7 @@ import { SequenceStatusMessage } from './SequenceStatusMessage';
 import { incidentFrameUrl, type IncidentRecord } from './incidents-api';
 import { isTyping } from './keys';
 import { clampPosition, formatClock } from './timeline';
+import { useBallTrack } from './use-ball-track';
 import { useCameraTrack } from './use-camera-track';
 import { useFrameBuffer } from './use-frame-buffer';
 import { useIncidentSequence } from './use-incident-sequence';
@@ -49,7 +53,8 @@ function offsetText(offset: number): string {
  * stored frame before the sequence is shown. Once the camera is tracked
  * through the incident's shot, each frame can show the pitch drawn through
  * its own camera; once the people are tracked, each frame shows every
- * tracked person with their track ID.
+ * tracked person with their track ID; once the ball is tracked, each frame
+ * shows the ball, marked as detected or only interpolated or predicted.
  */
 export function SequenceViewer({ active = true }: { readonly active?: boolean }) {
   const { incident, video, timeline, verification, status, error, open } = useIncidentSequence();
@@ -71,6 +76,9 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
   const teamResult = trackTeams.record?.result ?? null;
   const trackMembers = useMemo(() => membersByKey(teamResult), [teamResult]);
   const [showGround, setShowGround] = useState(true);
+  const ballTrack = useBallTrack(incident?.id ?? null);
+  const [showBall, setShowBall] = useState(true);
+  const [showBallCandidates, setShowBallCandidates] = useState(false);
 
   const loaded =
     status === 'ready' && incident !== null && video !== null && timeline !== null
@@ -152,6 +160,25 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
         positions={[...frameGround].map(([id, p]) => ({ key: String(id), position: p }))}
       />
     ) : undefined;
+  const ballResult = ballTrack.status?.record?.result ?? null;
+  const ballFrames = useMemo(() => (ballResult ? ballByFrame(ballResult) : null), [ballResult]);
+  const ballFrameIndex =
+    ballResult !== null && currentPts !== null
+      ? (ballResult.frames.find((f) => f.pts === currentPts)?.frame_index ?? null)
+      : null;
+  const ballPoint = ballFrames !== null && ballFrameIndex !== null ? (ballFrames.points.get(ballFrameIndex) ?? null) : null;
+  const ballCandidates =
+    ballFrames !== null && ballFrameIndex !== null ? (ballFrames.candidates.get(ballFrameIndex)?.detections ?? []) : null;
+  const ballOverlay =
+    (showBall || showBallCandidates) && ballFrames !== null && ballFrameIndex !== null && shown?.position === position && loaded ? (
+      <BallTrackOverlay
+        point={showBall ? ballPoint : null}
+        trail={showBall ? trailOf(ballFrames.points, ballFrameIndex) : []}
+        candidates={showBallCandidates ? (ballCandidates ?? []) : undefined}
+        width={loaded.video.details?.width ?? loaded.incident.frame_image.width}
+        height={loaded.video.details?.height ?? loaded.incident.frame_image.height}
+      />
+    ) : undefined;
   const pickedHere = picked !== null && picked.frameIndex === currentFrameIndex ? picked : null;
   const pickable = editingTracks && frameObservations !== null && shown?.position === position;
   const personAt = (point: { x: number; y: number }) =>
@@ -168,11 +195,12 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
       />
     ) : undefined;
   const overlay =
-    pitchOverlay || tracksOverlay || groundOverlay ? (
+    pitchOverlay || tracksOverlay || groundOverlay || ballOverlay ? (
       <>
         {pitchOverlay}
         {tracksOverlay}
         {groundOverlay}
+        {ballOverlay}
       </>
     ) : undefined;
 
@@ -372,6 +400,23 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
                 onShow: setShowGround,
                 here: frameGround ?? null,
               }}
+            />
+          ) : null}
+          {incident !== null ? (
+            <BallTrackPanel
+              status={ballTrack.status}
+              error={ballTrack.error}
+              canTrack={loaded !== null}
+              onTrack={() => {
+                if (loaded !== null) void ballTrack.start({ video_id: loaded.video.id });
+              }}
+              show={showBall}
+              onShow={setShowBall}
+              showCandidates={showBallCandidates}
+              onShowCandidates={setShowBallCandidates}
+              frameIndex={ballFrameIndex}
+              point={ballPoint}
+              candidates={ballCandidates?.length ?? null}
             />
           ) : null}
           {incident !== null ? (

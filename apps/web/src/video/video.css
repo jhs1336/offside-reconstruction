@@ -765,6 +765,17 @@
   border-radius: 2px;
 }
 
+.ball-track__swatch {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  margin-right: 4px;
+  border-width: 2px;
+  border-radius: 50%;
+  vertical-align: -1px;
+}
+
 .track-correction__form {
   display: flex;
   flex-direction: column;

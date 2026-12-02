@@ -378,7 +378,7 @@ Design, results and known failures are in [`docs/experiments/player-detection.md
 
 ## Player tracking
 
-[`backend/vision/tracking`](./backend/vision/tracking) follows every person through the frames around an incident. Detection finds the people in one frame; tracking decides which detections in successive frames are the same person, and gives each person one ID for as long as they can be followed. The ball is not tracked.
+[`backend/vision/tracking`](./backend/vision/tracking) follows every person through the frames around an incident. Detection finds the people in one frame; tracking decides which detections in successive frames are the same person, and gives each person one ID for as long as they can be followed. The ball is tracked separately ([Ball detection and tracking](#ball-detection-and-tracking)).
 
 Each frame, the tracker:
 
@@ -501,6 +501,41 @@ uv run --no-sync python -m backend.vision.evaluation ground-positions --split va
 ```
 
 The method, the measurements, the choices made from them and the limits are in [`docs/experiments/ground-positions.md`](./docs/experiments/ground-positions.md).
+
+## Ball detection and tracking
+
+[`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.
+
+**Detection.** The ball has its own detector: a small network (ResNet-18 with a CenterNet heatmap head) that looks for nothing but the ball, at the frame's full resolution. It also looks at the frames before and after, which helps with blurred, fast balls. Each detection is the ball's centre, its size, a confidence and the frame's timestamp. Several candidates per frame are kept, for the tracker to choose from. On three unseen SoccerNet GSR matches it finds the ball among its candidates in 90% of frames (AP 74.7), against 77% (AP 65.6) for the role detector's ball class and 67% (AP 41.2) for COCO RF-DETR. Its weights are `models/ball/ball-heatmap.pt` (trained with `backend.vision.ball.train`); without them the app falls back to the role detector's ball class, with a warning.
+
+**Tracking.** A Kalman filter follows the ball in the image with the camera's pan and zoom taken out. Each frame it associates the most likely candidate near the prediction, allows for kicks, and follows the ball by optical flow for a frame or two when it is missed. Otherwise it coasts on the prediction; at the end each segment is smoothed. Every point says how it was obtained:
+
+- **detected:** the ball was found in that frame;
+- **flow:** followed from the frame before;
+- **interpolated:** bridged between two detections;
+- **predicted:** extrapolated after the last detection.
+
+Each point carries an uncertainty in pixels and a reliability measured on validation clips. A predicted point is never as reliable as a detection: at best 0.54, against 0.73–0.99.
+
+**In the app.** In the **Frame sequence** view, press *Track the ball (±4 s)*. It runs in the background and is saved as `ball_track.json`. A detected ball is drawn as a solid amber ring; any other position as a dashed ring with a dotted circle of two standard deviations. Optionally every candidate is drawn with its score.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/incidents/{id}/ball-track` | Start: `{"video_id": ..., "before_s": 4, "after_s": 4}` |
+| `GET /api/incidents/{id}/ball-track` | Progress, then the saved track |
+| `GET /api/incidents/{id}/ball-track/record` | The saved track: every point and every frame's candidates |
+| `GET /api/incidents/{id}/ball-track/frames/{frame_index}` | One frame's point (with its source) and candidates |
+
+```powershell
+# Train the ball network (about an hour on an Arc 130V; --resume continues after a crash)
+uv run --no-sync python -m backend.vision.ball.train --frames 3 --iterations 8000 --workers 2 --out models/ball/ball-heatmap-f3.pt
+# Benchmark a ball detector on GSR frames (heatmap, or --detector rfdetr [--weights ...] [--tiles 2x2])
+uv run --no-sync python -m backend.vision.evaluation ball --detector heatmap --clips heldout
+# Score ball tracking on GSR clips (candidates cached first with --build)
+uv run --no-sync python -m backend.vision.evaluation ball-tracking --split valid --ball-cache data/reports/ball/cache-f3 --build
+```
+
+The comparison of detectors is in [`docs/experiments/ball-detection.md`](./docs/experiments/ball-detection.md), the tracker's design and measurements in [`docs/experiments/ball-tracking.md`](./docs/experiments/ball-tracking.md).
 
 ## Tests
 

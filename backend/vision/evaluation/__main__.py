@@ -70,6 +70,20 @@ every run also scores the episodes where two people overlap
 on SoccerNet GSR ``train`` identities, from DINOv2 features of every
 annotated person cached once (``--build``; see ``reid_train``).
 
+    uv run python -m backend.vision.evaluation ball [--split valid|test] [--clips heldout|NAMES]
+        [--detector heatmap|rfdetr] [--weights FILE] [--tiles 2x2] [--threshold-from REPORT] [--report FILE]
+
+``ball`` benchmarks a ball detector on SoccerNet GSR frames (one a second),
+by centre distance: AP, top-1 scores and misses by size, speed and
+whether the ball is at a person (``ball_benchmark``).
+
+    uv run python -m backend.vision.evaluation ball-tracking [--split valid|test] [--candidates heatmap|v2]
+        [--ball-cache DIR] [--build] [--settings K=V,...] [--sweep "K=A,B;K2=C,D"] [--report FILE]
+
+``ball-tracking`` scores the ball tracker on the player-tracking cache's
+clips, per source of the track's points (detected, flow, interpolated,
+predicted), against the detector alone (``ball_tracking_benchmark``).
+
     uv run python -m backend.vision.evaluation teams [--split train|valid|test] [--boxes gt|detections]
         [--clips all|held-out|NAMES] [--variants hue,hue_value,...] [--step N] [--window N]
         [--max-distance D] [--report FILE]
@@ -194,11 +208,27 @@ def main(argv: list[str] | None = None) -> int:
     from .reid_train import add_arguments as _reid_arguments
 
     _reid_arguments(rid)
+    bal = sub.add_parser("ball", help="Benchmark a ball detector on SoccerNet GSR frames.")
+    from .ball_benchmark import add_arguments as _ball_arguments
+
+    _ball_arguments(bal)
+    btr = sub.add_parser("ball-tracking", help="Score ball tracking on SoccerNet GSR clips.")
+    from .ball_tracking_benchmark import add_arguments as _ball_tracking_arguments
+
+    _ball_tracking_arguments(btr)
     tst = sub.add_parser("track-start", help="Does starting a low-rated frame's calibration from the camera track help?")
     from .track_start_benchmark import add_arguments as _track_start_arguments
 
     _track_start_arguments(tst)
     args = parser.parse_args(argv)
+    if args.command == "ball":
+        from .ball_benchmark import main as _ball
+
+        return _ball(args)
+    if args.command == "ball-tracking":
+        from .ball_tracking_benchmark import main as _ball_tracking
+
+        return _ball_tracking(args)
     if args.command == "reid-train":
         from .reid_train import main as _reid_train
 

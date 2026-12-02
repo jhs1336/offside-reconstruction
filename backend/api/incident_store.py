@@ -5,8 +5,8 @@ and once made, ``calibration.json`` (with its debug image,
 ``calibration_debug.png``), ``camera_track.json``, ``detections.json``
 (with its debug image, ``detections_debug.png``), ``teams.json`` (the
 incident frame's teams), ``player_tracks.json`` and
-``player_track_teams.json``, and ``selection.json`` (the user's
-corrections of the offside selection).
+``player_track_teams.json``, ``ball_track.json``, and ``selection.json``
+(the user's corrections of the offside selection).
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .calibration_models import CalibrationRecord
+from .ball_tracking_models import BallTrackRecord
 from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
 from .player_tracking_models import PlayerTrackRecord
@@ -54,6 +55,7 @@ GROUND_POSITIONS_NAME = "ground_positions.json"
 TRACK_POSES_NAME = "player_track_poses.json"
 TRACK_POSITIONS_NAME = "player_track_positions.json"
 SELECTION_NAME = "selection.json"
+BALL_TRACK_NAME = "ball_track.json"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -215,6 +217,14 @@ class IncidentStore:
     def save_player_tracks(self, record: PlayerTrackRecord) -> PlayerTrackRecord:
         """Replace the incident's player tracks atomically."""
         self._replace(record.incident_id, PLAYER_TRACKS_NAME, record.model_dump_json())
+        return record
+
+    def get_ball_track(self, incident_id: str) -> BallTrackRecord:
+        return BallTrackRecord.model_validate(json.loads(self._read(incident_id, BALL_TRACK_NAME)))
+
+    def save_ball_track(self, record: BallTrackRecord) -> BallTrackRecord:
+        """Replace the incident's ball track atomically."""
+        self._replace(record.incident_id, BALL_TRACK_NAME, record.model_dump_json())
         return record
 
     def get_frame_teams(self, incident_id: str) -> FrameTeamRecord:
