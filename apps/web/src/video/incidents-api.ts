@@ -70,7 +70,9 @@ export interface IncidentRecord {
   readonly schema_version: 1;
   readonly id: string;
   readonly created_at: string;
-  readonly selection_method: 'manual_frame_selection';
+  readonly selection_method: 'manual_frame_selection' | 'automatic_candidate_confirmed';
+  /** The scan's suggested touch the frame was chosen from. */
+  readonly candidate?: IncidentCandidate | null;
   readonly video: IncidentVideo;
   readonly timing: IncidentTiming;
   readonly frame_image: {
@@ -101,12 +103,28 @@ export interface IncidentVerification {
   readonly messages: readonly string[];
 }
 
+export interface IncidentCandidate {
+  readonly scan_id: string;
+  readonly touch_id: string;
+  readonly suggested_frame_index: number;
+  readonly suggested_pts: number | null;
+  readonly confidence: number;
+  readonly kind: string;
+  readonly part: string | null;
+  /** The frame chosen minus the one suggested. */
+  readonly offset_frames: number;
+}
+
 export function createIncident(
   videoId: string,
   pts: number,
   annotations: AnnotationsInput,
+  candidate: { readonly scan_id: string; readonly touch_id: string } | null = null,
 ): Promise<IncidentRecord> {
-  return requestJson<IncidentRecord>(BASE, jsonInit('POST', { video_id: videoId, pts, annotations }));
+  return requestJson<IncidentRecord>(
+    BASE,
+    jsonInit('POST', { video_id: videoId, pts, annotations, ...(candidate !== null ? { candidate } : {}) }),
+  );
 }
 
 export function listIncidents(signal?: AbortSignal): Promise<IncidentSummary[]> {

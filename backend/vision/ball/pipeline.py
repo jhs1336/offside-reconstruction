@@ -102,7 +102,9 @@ def track_ball(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: BallDet
         times.append(when)
         found.append(BallFrameDetections(
             frame_index=when.frame_index, pts=when.pts, time_s=when.time_s, image_size=(image.shape[1], image.shape[0]),
-            detections=[_detection(c, when) for c in candidates], elapsed_s=round(elapsed, 4)))
+            detections=[_detection(c, when) for c in candidates], elapsed_s=round(elapsed, 4),
+            camera=None if warp is None else tuple(round(float(v), 6) for v in np.asarray(warp, float).ravel()),
+            cut=bool(cut)))
         done += 1
         if progress is not None:
             progress(done, total or 0)
@@ -140,7 +142,7 @@ def track_ball(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: BallDet
             size=None if p.size is None else round(p.size, 2),
             detection=_detection(cand, when) if cand is not None else None,
             frames_since_detection=p.frames_since_detection if p.source != "interpolated" else p.gap_distance,
-            segment=p.segment))
+            segment=p.segment, kick=p.kick))
     segments = []
     for index in sorted({p.segment for p in track_points}):
         rows = [p for p in track_points if p.segment == index]

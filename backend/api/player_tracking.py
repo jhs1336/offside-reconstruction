@@ -162,6 +162,11 @@ class PlayerTrackingService:
             self._embedder = embedder
         return self._embedder.embed, None
 
+    def detector(self) -> PlayerDetector:
+        """The people detector (loaded on first use); shared with the pass
+        scans."""
+        return self._load()
+
     def _load(self) -> PlayerDetector:
         if self._detector is None:
             try:

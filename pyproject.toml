@@ -2,6 +2,7 @@
 name = "offside-reconstruction"
 version = "0.1.0"
 requires-python = ">=3.11,<3.13"
+license = "AGPL-3.0-only"
 dependencies = [
     "av>=18.1.0",
     "fastapi[standard]>=0.162.2",
@@ -35,6 +36,9 @@ testpaths = ["tests"]
 cpu   = ["torch", "torchvision"]
 xpu   = ["torch", "torchvision"]
 cu128 = ["torch", "torchvision"]
+# The optional ball-action spotter (T-DEED, third_party/tdeed). Pinned: its
+# checkpoint's weights are named after this version's RegNet modules.
+spotter = ["timm==1.0.3"]
 
 [tool.uv]
 # Lock only for the platforms we actually target. PyTorch's XPU wheels declare

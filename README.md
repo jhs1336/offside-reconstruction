@@ -574,3 +574,9 @@ cd apps/web
 pnpm exec tsc --noEmit
 pnpm exec vitest --version
 ```
+
+## Licence
+
+This project is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You may use, study, change and share it. If you share a changed version, or run one as a service that other people use over a network, you must make its source available under the same licence.
+
+Third-party code and models used by the project, and their licences, are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

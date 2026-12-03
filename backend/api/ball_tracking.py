@@ -108,6 +108,11 @@ class BallTrackingService:
         self._executor.submit(self._run, job, store, incident, entry, body)
         return job
 
+    def detector(self) -> tuple[BallDetector, float | None, str | None]:
+        """The ball detector (loaded on first use), its display threshold
+        and a warning; shared with the pass scans."""
+        return self._load()
+
     def _load(self) -> tuple[BallDetector, float | None, str | None]:
         if self._detector is None:
             try:

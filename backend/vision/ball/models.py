@@ -84,6 +84,13 @@ class BallFrameDetections(_Model):
     #: Candidates, most confident first.
     detections: list[BallDetection]
     elapsed_s: float | None = None
+    #: The camera's motion from the previous frame to this one (a 2x3
+    #: affine ``M | t`` as six numbers, row by row; ``None``: unknown or a
+    #: cut), so that the ball's path can be followed with the camera's
+    #: motion taken out.
+    camera: tuple[float, float, float, float, float, float] | None = None
+    #: Whether this frame starts a new shot (a cut).
+    cut: bool = False
 
 
 BallSource = Literal["detected", "flow", "interpolated", "predicted"]
@@ -119,6 +126,9 @@ class BallTrackPoint(_Model):
     #: Which of the track's segments it is on (a segment ends where the
     #: ball was lost, or at a cut).
     segment: int = 0
+    #: Whether the tracker's kick rule took this detection: the ball left
+    #: its predicted path (kicked, deflected, or a wrong association).
+    kick: bool = False
 
 
 class BallTrackSegment(_Model):

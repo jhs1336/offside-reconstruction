@@ -1,0 +1,100 @@
+.pass-scan__range {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.pass-scan__range button {
+  min-width: 72px;
+}
+
+.pass-scan__status progress {
+  width: 100%;
+}
+
+.pass-scan__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 8px 0;
+}
+
+.pass-scan__list {
+  max-height: 360px;
+  overflow: auto;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.pass-scan__list li {
+  margin: 2px 0;
+}
+
+.pass-scan__list button {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: baseline;
+  text-align: left;
+}
+
+.pass-scan__list button[aria-pressed='true'] {
+  outline: 2px solid #ffe066;
+}
+
+.pass-scan__time {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.pass-scan__confidence {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.pass-scan__touch--low {
+  opacity: 0.55;
+}
+
+.touch-strip {
+  display: block;
+  width: 100%;
+  height: 18px;
+  margin: 4px 0 8px;
+}
+
+.touch-strip__bg {
+  fill: rgba(255, 255, 255, 0.05);
+}
+
+.touch-strip__scanned {
+  fill: rgba(255, 224, 102, 0.12);
+}
+
+.touch-strip__tick {
+  fill: #ffe066;
+  cursor: pointer;
+}
+
+.touch-strip__tick--low {
+  fill: rgba(255, 224, 102, 0.35);
+}
+
+.touch-strip__tick--chosen {
+  fill: #ff3b6b;
+}
+
+.touch-strip__now {
+  fill: #ffffff;
+}
+
+.touch-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}

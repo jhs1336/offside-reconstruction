@@ -6,16 +6,22 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from backend.vision.passes.spotter import shared_spotter
+
 from .automatic_calibration import AutomaticCalibrationService
 from .calibration import router as calibration_router
 from .camera_tracking import CameraTrackingService
 from .camera_tracking import router as camera_tracking_router
+from .contact_labels import ContactLabelSource
+from .contact_labels import router as contact_labels_router
 from .detection import router as detection_router
 from .detection_service import DetectionService
 from .ground_positions import PoseService
 from .ground_positions import router as ground_positions_router
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
+from .pass_scan import PassScanService
+from .pass_scan import router as pass_scan_router
 from .media import REPO_ROOT, default_media_roots
 from .ball_tracking import BallTrackingService
 from .ball_tracking import router as ball_tracking_router
@@ -25,14 +31,21 @@ from .selection import router as selection_router
 from .teams import router as teams_router
 from .track_corrections import router as track_corrections_router
 from .video_registry import VideoRegistry
+from .video_store import VideoStore
 from .videos import router as videos_router
 
 INCIDENTS_DIR_ENV = "OFFSIDE_INCIDENTS_DIR"
+VIDEOS_DIR_ENV = "OFFSIDE_VIDEOS_DIR"
 
 
 def default_incidents_dir() -> Path:
     raw = os.environ.get(INCIDENTS_DIR_ENV, "").strip()
     return Path(raw).expanduser().resolve() if raw else REPO_ROOT / "data" / "incidents"
+
+
+def default_videos_dir() -> Path:
+    raw = os.environ.get(VIDEOS_DIR_ENV, "").strip()
+    return Path(raw).expanduser().resolve() if raw else REPO_ROOT / "data" / "videos"
 
 
 @asynccontextmanager
@@ -51,12 +64,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # first tracking job.
     app.state.player_tracking = PlayerTrackingService(poses=app.state.poses, embedder=default_embedder)
     app.state.ball_tracking = BallTrackingService()
+    app.state.contact_labels = ContactLabelSource()
+    app.state.video_store = VideoStore(default_videos_dir())
+    # Shares the ball and people detectors and the pose network; the
+    # ball-action spotter is optional (used when it can load).
+    app.state.pass_scans = PassScanService(ball_detector=app.state.ball_tracking.detector,
+                                           player_detector=app.state.player_tracking.detector,
+                                           poses=app.state.poses, spotter=shared_spotter)
     try:
         yield
     finally:
         app.state.camera_tracking.close()
         app.state.player_tracking.close()
         app.state.ball_tracking.close()
+        app.state.pass_scans.close()
         app.state.video_registry.close()
 
 
@@ -77,6 +98,8 @@ app.include_router(track_corrections_router)
 app.include_router(teams_router)
 app.include_router(ground_positions_router)
 app.include_router(selection_router)
+app.include_router(contact_labels_router)
+app.include_router(pass_scan_router)
 
 
 @app.get("/health", tags=["meta"])

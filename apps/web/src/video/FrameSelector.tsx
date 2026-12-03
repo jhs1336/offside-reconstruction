@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { PassScanPanel } from '../passes/PassScanPanel';
+import type { TouchRecord } from '../passes/pass-scan-api';
+import { TouchOverlay } from '../passes/TouchOverlay';
+import { TouchStrip } from '../passes/TouchStrip';
+import { usePassScans } from '../passes/use-pass-scans';
 import { AnalysisFramePanel } from './AnalysisFramePanel';
 import { AnnotationEditor } from './AnnotationEditor';
 import { ContactStrip } from './ContactStrip';
@@ -25,6 +30,10 @@ import './video.css';
 
 /** Frames loaded ahead before the playback clock starts (~240 ms at 25 fps). */
 const START_BUFFER = 6;
+/** A frame confirmed this close to a suggested touch is recorded as chosen from it. */
+const CANDIDATE_RANGE = 25;
+/** The suggested touch is drawn this many frames either side of it. */
+const OVERLAY_RANGE = 3;
 
 /**
  * Load a video, find the moment of the pass, and confirm it as the analysis
@@ -52,6 +61,8 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
     video !== null && timeline !== null && details !== null ? { video, timeline, details } : null;
   const isLoaded = loaded !== null;
   const count = timeline?.pts.length ?? 0;
+  const scans = usePassScans(details !== null ? (video?.id ?? null) : null, active);
+  const [candidate, setCandidate] = useState<{ scanId: string; touch: TouchRecord } | null>(null);
 
   const { shown, error: imageError, bufferedAhead } = useFrameBuffer({
     videoId: video?.id ?? null,
@@ -139,7 +150,17 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
     setPlacing(false);
     setSaved(null);
     setSaveError(null);
+    setCandidate(null);
     void load(trimmed);
+  };
+
+  // A suggested touch: go to its frame, select it and show its neighbours.
+  const chooseTouch = (touch: TouchRecord) => {
+    if (loaded === null || scans.selectedId === null) return;
+    goTo(touch.frame_index);
+    setSelected(frameChoice(loaded.timeline, loaded.video, touch.frame_index));
+    setContactMode(true);
+    setCandidate({ scanId: scans.selectedId, touch });
   };
 
   const selectFrame = () => {
@@ -181,9 +202,13 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
     setSaveError(null);
     try {
       const input = draftToInput(draft);
+      const fromTouch =
+        candidate !== null && Math.abs(confirmed.position - candidate.touch.frame_index) <= CANDIDATE_RANGE
+          ? { scan_id: candidate.scanId, touch_id: candidate.touch.id }
+          : null;
       const record =
         saved === null
-          ? await createIncident(confirmed.videoId, confirmed.pts, input)
+          ? await createIncident(confirmed.videoId, confirmed.pts, input, fromTouch)
           : await updateAnnotations(saved.id, input);
       setSaved(record);
       setDraft(draftFrom(record.annotations));
@@ -276,6 +301,16 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
                   : undefined
               }
               onPick={placing && atConfirmed ? addPoint : undefined}
+              overlay={
+                candidate !== null && !playing && Math.abs(displayPosition - candidate.touch.frame_index) <= OVERLAY_RANGE ? (
+                  <TouchOverlay
+                    width={loaded.details.width}
+                    height={loaded.details.height}
+                    touch={candidate.touch}
+                    offset={displayPosition - candidate.touch.frame_index}
+                  />
+                ) : undefined
+              }
             />
             <p className="frame-tool__status" aria-live={playing ? 'off' : 'polite'}>
               {`Frame ${displayPosition + 1} of ${count} · ${formatClock(loaded.timeline.times[displayPosition])} · PTS ${loaded.timeline.pts[displayPosition]}`}
@@ -293,6 +328,23 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
               onSeek={goTo}
               onSpeedChange={setSpeed}
             />
+            {scans.status !== null ? (
+              <TouchStrip
+                count={count}
+                first={scans.status.scan.first_frame_index}
+                last={scans.status.scan.last_frame_index}
+                touches={scans.status.touches}
+                current={displayPosition}
+                chosenId={candidate?.touch.id ?? null}
+                onPick={chooseTouch}
+              />
+            ) : null}
+            {candidate !== null ? (
+              <p className="frame-tool__hint">
+                {`Suggested touch at frame ${candidate.touch.frame_index + 1} (${Math.round(candidate.touch.confidence * 100)}% likely). ` +
+                  'Step through its frames, select the contact frame and confirm it; the incident records that it came from this suggestion.'}
+              </p>
+            ) : null}
             <p className="frame-tool__hint">
               Space plays and pauses · ← → step one frame · scroll to zoom · drag to pan ·
               double-click resets zoom
@@ -336,6 +388,13 @@ export function FrameSelector({ active = true }: { readonly active?: boolean }) 
               }}
               onContactModeChange={setContactMode}
               onContactRadiusChange={setContactRadius}
+            />
+            <PassScanPanel
+              scans={scans}
+              timeline={loaded.timeline}
+              position={displayPosition}
+              chosenId={candidate?.touch.id ?? null}
+              onChoose={chooseTouch}
             />
             <VideoInfo fileName={loaded.video.file_name} details={loaded.details} />
           </aside>

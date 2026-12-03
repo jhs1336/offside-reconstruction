@@ -24,6 +24,7 @@ from backend.vision.video import (
 
 from .incident_models import (
     AnnotationsInput,
+    CandidateRecord,
     CreateIncidentRequest,
     FrameImageRecord,
     IncidentRecord,
@@ -76,6 +77,27 @@ def _ready_entry(request: Request, video_id: str) -> VideoEntry:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
 
+def _candidate(request: Request, body: CreateIncidentRequest, position: int) -> CandidateRecord | None:
+    """The scan's touch the frame was chosen from, as stored (not as the
+    client says)."""
+    if body.candidate is None:
+        return None
+    from .video_store import ScanNotFoundError
+
+    store = request.app.state.video_store
+    try:
+        chunks = store.chunks(body.video_id, body.candidate.scan_id)
+    except ScanNotFoundError:
+        chunks = []
+    touch = next((t for c in chunks for t in c.touches if t.id == body.candidate.touch_id), None)
+    if touch is None:
+        raise HTTPException(_UNPROCESSABLE, "That suggested touch is not in the video's scans.")
+    return CandidateRecord(scan_id=body.candidate.scan_id, touch_id=touch.id,
+                           suggested_frame_index=touch.frame_index, suggested_pts=touch.pts,
+                           confidence=touch.confidence, kind=touch.kind, part=touch.part,
+                           offset_frames=position - touch.frame_index)
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_incident(body: CreateIncidentRequest, request: Request) -> IncidentRecord:
     entry = _ready_entry(request, body.video_id)
@@ -106,10 +128,13 @@ def create_incident(body: CreateIncidentRequest, request: Request) -> IncidentRe
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
 
+    candidate = _candidate(request, body, frame.position)
     timing = probe.frame_timing
     record = IncidentRecord(
         id=new_incident_id(),
         created_at=now_utc(),
+        selection_method="automatic_candidate_confirmed" if candidate is not None else "manual_frame_selection",
+        candidate=candidate,
         video=VideoRecord(
             video_id=entry.id,
             source_path=str(entry.path),
