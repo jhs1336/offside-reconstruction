@@ -23,6 +23,8 @@ from .incidents import router as incidents_router
 from .pass_scan import PassScanService
 from .pose_landmarks import LandmarkService
 from .pose_landmarks import router as pose_landmarks_router
+from .pose_labels import PoseLabelSource
+from .pose_labels import router as pose_labels_router
 from .pass_scan import router as pass_scan_router
 from .media import REPO_ROOT, default_media_roots
 from .ball_tracking import BallTrackingService
@@ -69,6 +71,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.player_tracking = PlayerTrackingService(poses=app.state.poses, embedder=default_embedder)
     app.state.ball_tracking = BallTrackingService()
     app.state.contact_labels = ContactLabelSource()
+    app.state.pose_labels = PoseLabelSource()
     app.state.video_store = VideoStore(default_videos_dir())
     # Shares the ball and people detectors and the pose network; the
     # ball-action spotter is optional (used when it can load).
@@ -104,6 +107,7 @@ app.include_router(ground_positions_router)
 app.include_router(pose_landmarks_router)
 app.include_router(selection_router)
 app.include_router(contact_labels_router)
+app.include_router(pose_labels_router)
 app.include_router(pass_scan_router)
 
 

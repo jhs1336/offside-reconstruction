@@ -28,4 +28,4 @@ The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugg
 
 SoccerNet's videos and some of its datasets are provided under SoccerNet's own terms (some behind a non-disclosure agreement). Models trained on them, including the T-DEED checkpoint and this project's own trained models, may be subject to those terms.
 
-COCO-WholeBody's annotations (CC BY-NC 4.0, research only) are used locally to evaluate the pose models; they are not included or trained on.
+COCO-WholeBody's annotations (CC BY-NC 4.0, research only) are used locally to evaluate the pose models; they are not included or trained on. The [3D Shot Posture dataset](https://github.com/calvinyeungck/3D-Shot-Posture-Dataset) (3DSP, Apache-2.0; crops of SoccerNet broadcast footage) is likewise used locally to evaluate them, and is not included or trained on.

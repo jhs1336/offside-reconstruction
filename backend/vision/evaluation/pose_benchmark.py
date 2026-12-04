@@ -1,6 +1,7 @@
 """Compare 2D pose models on people the size of broadcast players.
 
-Two measurements, because no dataset has keypoints of broadcast footballers:
+Four measurements, because no one dataset has every keypoint of broadcast
+footballers:
 
 **COCO-WholeBody at broadcast size** (accuracy, with truth). The people of
 COCO-WholeBody ``val`` whose feet are annotated, at least 200 px tall,
@@ -39,6 +40,23 @@ boxes, so detection errors are not mixed in), every frame:
   cut-off landmarks counting as wrong);
 - **speed**: people per second, cropping and decoding included.
 
+**3DSP** (accuracy on real broadcast footage, with truth; Apache-2.0,
+``data/samples/3dsp``). 4,000 crops of shooters in SoccerNet broadcasts
+(720p, median 77 px tall), 20 frames of each of 200 shots, with 17
+hand-annotated Human3.6M joints. Scored as COCO-WholeBody is, on the 12
+limb joints and the pelvis, over the tracker box's height; also by height
+band, the share of left/right pairs swapped against the truth, the
+confidence threshold recalibrated on it, and again with each model's
+constant offset per landmark removed (``debiased``: 3DSP puts shoulders
+and hips 2-4% of the height higher than COCO does). No feet, no head top, few crowds,
+and the frames of one shot are alike, so it is about 200 people's worth.
+
+**Hand-labelled incident players** (``pose.labels``): about 100 people of
+the project's own incident frames, crowded ones included, labelled in the
+web app's "Pose labels" view with the head top, neck and feet. ``sample``
+draws them; ``labelled`` runs the models on them; the report scores the
+people marked done, also on visible and crowded landmarks alone.
+
 Predictions are cached (``data/reports/pose-cache``), so ``report`` can be
 rerun. COCO-WholeBody is CC BY-NC 4.0 (research only) and stays local under
 ``data/``.
@@ -61,6 +79,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 COCO_WB = REPO_ROOT / "data" / "samples" / "coco-wholebody"
 CACHE = REPO_ROOT / "data" / "reports" / "pose-cache"
 GSR = REPO_ROOT / "data" / "samples" / "soccernet-gsr"
+DSP = REPO_ROOT / "data" / "samples" / "3dsp" / "extracted" / "3dsp"
 SCALES = (60, 100, 150, 0)
 JPEG_QUALITY = 80
 #: GSR's foot names to the canonical ones, COCO-WholeBody's ``foot_kpts`` order.
@@ -175,13 +194,13 @@ def coco_scores(pred: np.ndarray, truth: np.ndarray, heights: np.ndarray) -> dic
 
 
 def confidence_threshold(pred: np.ndarray, truth: np.ndarray, heights: np.ndarray, precision: float = 0.9,
-                         within: float = 0.05) -> float:
+                         within: float = 0.05, names: tuple[str, ...] = (*COCO17_NAMES, *FOOT_ORDER)) -> float:
     """The lowest confidence above which ``precision`` of the landmarks are
     within ``within`` of the height. Landmarks COCO-WholeBody leaves
     unlabelled (cut off by the frame, or hidden) count as wrong: a seen
     landmark must be both there and in the right place. Only landmarks the
-    dataset can label (COCO's 17 and the feet) and the model predicts count."""
-    scored = [INDEX[n] for n in (*COCO17_NAMES, *FOOT_ORDER) if np.isfinite(pred[:, INDEX[n], 0]).all()]
+    dataset can label (``names``) and the model predicts count."""
+    scored = [INDEX[n] for n in names if np.isfinite(pred[:, INDEX[n], 0]).all()]
     err = np.linalg.norm(pred[:, scored, :2] - truth[:, scored, :2], axis=-1) / heights[:, None]
     good = (truth[:, scored, 2] > 0) & (np.nan_to_num(err, nan=np.inf) < within)
     c = pred[:, scored, 2].ravel()
@@ -189,6 +208,175 @@ def confidence_threshold(pred: np.ndarray, truth: np.ndarray, heights: np.ndarra
     cum = np.cumsum(good.ravel()[order]) / np.arange(1, len(order) + 1)
     ok = np.nonzero(cum >= precision)[0]
     return float(c[order][ok[-1]]) if len(ok) else float("inf")
+
+
+# --------------------------------------------------------------------- 3DSP
+
+#: 3DSP's 2D joints (Human3.6M's 17, named) that mean the same as a canonical
+#: landmark. Its "Head", "Neck", "Center of Shoulder" and "Center of Body"
+#: are Human3.6M's head centre, neck, thorax and spine, not Halpe-26's
+#: head top and neck, so they are not scored.
+DSP_NAMES = {"Left Shoulder": "left_shoulder", "Right Shoulder": "right_shoulder",
+             "Left Elbow": "left_elbow", "Right Elbow": "right_elbow",
+             "Left Wrist": "left_wrist", "Right Wrist": "right_wrist",
+             "Left Hip": "left_hip", "Right Hip": "right_hip", "Center of Hips": "pelvis",
+             "Left Knee": "left_knee", "Right Knee": "right_knee",
+             "Left Ankle": "left_ankle", "Right Ankle": "right_ankle"}
+DSP_SCORED = tuple(DSP_NAMES.values())
+
+
+def dsp_people(root: Path = DSP) -> list[dict]:
+    """Every 2D-annotated 3DSP image: the shooter's box in the crop, the
+    truth ``(len(LANDMARKS), 3)`` and where the image is.
+
+    Each image is a crop of a 720p SoccerNet frame centred on the shooter's
+    tracker box. The posture file's ``bbox`` gives the crop's top in ``x``
+    and its left in ``y`` (the README's ``t, l`` order), so the tracker box
+    (``gt/gt.txt``, MOT format, frame = image number) is moved by those."""
+    people = []
+    for shot in sorted((root / "train").iterdir()):
+        info = (shot / "info.ini").read_text(encoding="utf-8")
+        shooter = int(next(l.split("=")[1] for l in info.splitlines() if l.startswith("shooter_tracklet_id")))
+        boxes = {}
+        for line in (shot / "gt" / "gt.txt").read_text(encoding="utf-8").splitlines():
+            f, i, x, y, w, h = (float(v) for v in line.split(",")[:6])
+            if int(i) == shooter:
+                boxes[int(f)] = (x, y, w, h)
+        for posture in sorted((shot / "posture").glob("*.json")):
+            frame = int(posture.stem)
+            d = json.loads(posture.read_text(encoding="utf-8"))
+            if frame not in boxes:
+                continue
+            x, y, w, h = boxes[frame]
+            top, left = d["bbox"]["x"], d["bbox"]["y"]
+            truth = np.zeros((len(LANDMARKS), 3))
+            truth[:, :2] = np.nan
+            for joint in d["keypoint_2d"].values():
+                if joint["name"] in DSP_NAMES:
+                    truth[INDEX[DSP_NAMES[joint["name"]]]] = (joint["x"], joint["y"], 1.0)
+            people.append({"id": f"{shot.name}/{frame:03d}", "image": shot / "img" / f"{frame:03d}.jpg",
+                           "box": np.array([x - left, y - top, x - left + w, y - top + h]), "truth": truth})
+    return people
+
+
+def run_dsp(model_name: str, flip: bool = False, cache: Path = CACHE) -> Path:
+    people = dsp_people()
+    model = load_model(model_name, flip=flip)
+    out = np.zeros((len(people), len(LANDMARKS), 3))
+    seconds = 0.0
+    for p, person in enumerate(people):
+        rgb = cv2.imread(str(person["image"]))[..., ::-1].copy()
+        pts, dt = model.timed(rgb, person["box"][None])
+        seconds += dt
+        lm, sources = to_landmarks(pts, model.spec.keypoints)
+        out[p] = lm[0]
+    path = cache / "3dsp" / f"{model_name}{'-flip' if flip else ''}.npz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(path, pred=out, ids=np.array([p["id"] for p in people]), seconds=seconds,
+                        sources=np.array(sources))
+    return path
+
+
+def dsp_swaps(pred: np.ndarray, truth: np.ndarray) -> float:
+    """The share of left/right pairs (shoulders, hips, knees, ankles) that
+    sit closer to the truth exchanged than as predicted, by half."""
+    swaps = trials = 0
+    for a, b in SWAP_PAIRS:
+        L, R, tl, tr = pred[:, INDEX[a], :2], pred[:, INDEX[b], :2], truth[:, INDEX[a], :2], truth[:, INDEX[b], :2]
+        same = np.linalg.norm(L - tl, axis=1) + np.linalg.norm(R - tr, axis=1)
+        cross = np.linalg.norm(L - tr, axis=1) + np.linalg.norm(R - tl, axis=1)
+        ok = np.isfinite(same) & np.isfinite(cross)
+        trials += int(ok.sum())
+        swaps += int((ok & (cross < 0.5 * same)).sum())
+    return swaps / max(trials, 1)
+
+
+def dsp_scores(pred: np.ndarray, people: list[dict]) -> dict:
+    truth = np.array([p["truth"] for p in people])
+    heights = np.array([p["box"][3] - p["box"][1] for p in people], np.float64)
+    out = coco_scores(pred, truth, heights)
+    bands = {}
+    for name, lo, hi in (("under 65 px", 0, 65), ("65-90 px", 65, 90), ("over 90 px", 90, np.inf)):
+        m = (heights >= lo) & (heights < hi)
+        if m.sum() >= 50:
+            bands[name] = coco_scores(pred[m], truth[m], heights[m])["all"] | {"people": int(m.sum())}
+    out["heights"] = bands
+    # 3DSP's annotators put the shoulders and hips higher than COCO and
+    # Halpe do (every model's median error there is 2-4% of the height,
+    # downwards). Removing each model's constant offset per landmark (the
+    # median, over the height) separates that difference of definition
+    # from the model's own scatter.
+    offset = np.nanmedian((pred[..., :2] - truth[..., :2]) / heights[:, None, None], axis=0)
+    offset = np.nan_to_num(offset)
+    debiased = pred.copy()
+    debiased[..., :2] -= offset[None] * heights[:, None, None]
+    out["debiased"] = coco_scores(debiased, truth, heights)["all"]
+    out["offsets"] = {n: [round(float(v), 4) for v in offset[INDEX[n]]] for n in DSP_SCORED}
+    out["swap_rate"] = dsp_swaps(pred, truth)
+    out["threshold"] = confidence_threshold(pred, truth, heights, names=DSP_SCORED)
+    return out
+
+
+# ----------------------------------------------------------------- labelled
+
+def run_labelled(model_name: str, flip: bool = False, cache: Path = CACHE) -> Path:
+    """Every person of the hand-label sample (labelled yet or not), on their
+    incident frame and sample box."""
+    from ..pose.labels import INCIDENTS, load_sample
+
+    sample = load_sample()
+    if sample is None:
+        raise FileNotFoundError("no pose-label sample yet: open the Pose labels view, or run `pose sample`")
+    model = load_model(model_name, flip=flip)
+    out = np.zeros((len(sample.tasks), len(LANDMARKS), 3))
+    seconds = 0.0
+    frames: dict[str, np.ndarray] = {}
+    for p, task in enumerate(sample.tasks):
+        if task.incident_id not in frames:
+            frames = {task.incident_id: cv2.imread(str(INCIDENTS / task.incident_id / "frame.png"))[..., ::-1].copy()}
+        pts, dt = model.timed(frames[task.incident_id], np.array([task.box]))
+        seconds += dt
+        lm, sources = to_landmarks(pts, model.spec.keypoints)
+        out[p] = lm[0]
+    path = cache / "labelled" / f"{model_name}{'-flip' if flip else ''}.npz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(path, pred=out, ids=np.array([t.id for t in sample.tasks]), seconds=seconds,
+                        sources=np.array(sources))
+    return path
+
+
+def labelled_scores(pred: np.ndarray, ids: list[str]) -> dict | None:
+    """Scores against the people labelled ``done``: all labelled landmarks,
+    visible ones only, crowded people only, the left/right swap rate, and
+    the confidence threshold recalibrated on them (90% within 5% of the
+    height, landmarks left out counting as wrong)."""
+    from ..pose.labels import LABELLED, all_labels, load_sample, truth_array
+
+    sample = load_sample()
+    if sample is None:
+        return None
+    tasks, truth = truth_array(sample, all_labels(), LANDMARKS)
+    if not tasks:
+        return None
+    row = {t: i for i, t in enumerate(ids)}
+    pred = pred[[row[t.id] for t in tasks]]
+    heights = np.array([t.box[3] - t.box[1] for t in tasks], np.float64)
+    out = coco_scores(pred, truth[..., :3], heights)
+    visible = truth[..., :3].copy()
+    visible[..., 2] *= truth[..., 3]
+    out["visible"] = coco_scores(pred, visible, heights)["all"]
+    hidden = truth[..., :3].copy()
+    hidden[..., 2] *= 1 - truth[..., 3]
+    if hidden[..., 2].sum() >= 20:
+        out["hidden"] = coco_scores(pred, hidden, heights)["all"]
+    crowded = np.array([t.crowded for t in tasks])
+    if crowded.sum() >= 5:
+        out["crowded"] = coco_scores(pred[crowded], truth[crowded, :, :3], heights[crowded])["all"] | {
+            "people": int(crowded.sum())}
+    out["people"] = len(tasks)
+    out["swap_rate"] = dsp_swaps(pred, truth[..., :3])
+    out["threshold"] = confidence_threshold(pred, truth[..., :3], heights, names=LABELLED)
+    return out
 
 
 # ---------------------------------------------------------------------- GSR
@@ -328,7 +516,7 @@ def report(models: list[str], split: str = "valid", clips: list[str] | None = No
 
     people, _ = coco_people()
     by_id = {a["id"]: a for a in people}
-    result: dict = {"coco": {}, "gsr": {}}
+    result: dict = {"coco": {}, "gsr": {}, "3dsp": {}, "labelled": {}}
     thresholds: dict[str, float] = {}
     for name in models:
         path = cache / "coco" / f"{name}.npz"
@@ -364,10 +552,36 @@ def report(models: list[str], split: str = "valid", clips: list[str] | None = No
         entry["people"] = n
         entry["people_per_second"] = n / secs
         result["gsr"][name] = entry
+    dsp = None
+    for name in models:
+        path = cache / "3dsp" / f"{name}.npz"
+        if path.exists():
+            dsp = dsp or dsp_people()
+            z = np.load(path)
+            assert [p["id"] for p in dsp] == [str(i) for i in z["ids"]], "3DSP cache is from another dataset version"
+            result["3dsp"][name] = dsp_scores(z["pred"], dsp) | {"people_per_second": len(dsp) / float(z["seconds"])}
+        path = cache / "labelled" / f"{name}.npz"
+        if path.exists():
+            z = np.load(path)
+            scores = labelled_scores(z["pred"], [str(i) for i in z["ids"]])
+            if scores:
+                result["labelled"][name] = scores
     return result
 
 
 def print_report(result: dict) -> None:
+    for title, key in (("3DSP (SoccerNet broadcast shooters)", "3dsp"), ("hand-labelled incident players", "labelled")):
+        for name, e in result.get(key, {}).items():
+            extra = f", {e['people']} people" if "people" in e else ""
+            print(f"\n{name}  ({title}{extra}, seen at {e['threshold']:.2f}, swaps {100 * e['swap_rate']:.1f}%)")
+            row = "  ".join(f"{g} {v['pck10']:.2f}/{v['pck5']:.2f}" for g, v in e["groups"].items())
+            print(f"  all {e['all']['pck10']:.3f}/{e['all']['pck5']:.3f} median {e['all']['median']:.3f} "
+                  f"auc {e['all']['auc']:.2f} | {row}")
+            for band, v in e.get("heights", {}).items():
+                print(f"  {band:>12}: {v['pck10']:.3f}/{v['pck5']:.3f} ({v['people']})")
+            for part in ("debiased", "visible", "hidden", "crowded"):
+                if part in e:
+                    print(f"  {part:>12}: {e[part]['pck10']:.3f}/{e[part]['pck5']:.3f}")
     for name, entry in result["coco"].items():
         print(f"\n{name}  (COCO-WholeBody, {entry['people']} people, seen at {entry['threshold']:.2f})")
         for scale, s in entry["scales"].items():
@@ -476,6 +690,22 @@ def main(args) -> int:
             start = time.perf_counter()
             print(f"coco: {m}", flush=True)
             print(f"  wrote {run_coco(m, scales, args.limit, args.flip)} in {time.perf_counter() - start:.0f}s")
+    if args.action in ("3dsp", "all"):
+        for m in models:
+            print(f"3dsp: {m}", flush=True)
+            print(f"  wrote {run_dsp(m, args.flip)}")
+    if args.action == "sample":
+        from ..pose.labels import make_sample
+
+        sample = make_sample()
+        print(f"drew {len(sample.tasks)} people from {len(sample.frames)} incidents")
+        return 0
+    if args.action in ("labelled", "all"):
+        from ..pose.labels import load_sample
+
+        for m in models if args.action == "labelled" or load_sample() is not None else []:
+            print(f"labelled: {m}", flush=True)
+            print(f"  wrote {run_labelled(m, args.flip)}")
     if args.action in ("gsr", "all"):
         for m in models:
             print(f"gsr: {m}", flush=True)
@@ -493,8 +723,9 @@ def main(args) -> int:
 
 
 def add_parser(sub) -> None:
-    p = sub.add_parser("pose", help="Compare 2D pose models on broadcast-sized people (COCO-WholeBody, GSR tracks).")
-    p.add_argument("action", choices=("coco", "gsr", "all", "report", "sheet"))
+    p = sub.add_parser("pose", help="Compare 2D pose models on broadcast players (COCO-WholeBody shrunk, "
+                       "3DSP, hand-labelled incident players, GSR tracks).")
+    p.add_argument("action", choices=("coco", "3dsp", "labelled", "gsr", "all", "report", "sheet", "sample"))
     p.add_argument("--models", help=f"Comma-separated, from: {', '.join(MODELS)} (default all).")
     p.add_argument("--scales", default=",".join(str(s) for s in SCALES), help="Heights in px; 0 = original.")
     p.add_argument("--limit", type=int, help="First N COCO people only (a quick check).")

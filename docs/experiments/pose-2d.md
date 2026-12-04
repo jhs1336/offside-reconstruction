@@ -8,7 +8,8 @@
   - `estimators.py`: the models (`MODELS`), top-down on each box: heatmap models through `transformers`, SimCC models (RTMPose, RTMW) through ONNX Runtime (DirectML on any Windows GPU);
   - `association.py`: whether each person's landmarks lie on them (mask or box) or on someone else;
   - `frame.py`, `models.py`: one frame's people, and the stored result.
-- [`backend/vision/evaluation/pose_benchmark.py`](../../backend/vision/evaluation/pose_benchmark.py): the `pose` command (`coco`, `gsr`, `report`, `sheet`).
+- [`backend/vision/evaluation/pose_benchmark.py`](../../backend/vision/evaluation/pose_benchmark.py): the `pose` command (`coco`, `3dsp`, `sample`, `labelled`, `gsr`, `report`, `sheet`).
+- [`backend/vision/pose/labels.py`](../../backend/vision/pose/labels.py), [`backend/api/pose_labels.py`](../../backend/api/pose_labels.py) and `apps/web/src/labels/PoseLabelView.tsx`: the hand-labelled incident players and the **Pose labels** view.
 - API: [`backend/api/pose_landmarks.py`](../../backend/api/pose_landmarks.py) (`/api/pose/models`, `/api/incidents/{id}/pose-landmarks`), saved as `pose_landmarks.json`.
 - UI: `apps/web/src/pose/`, the **Body landmarks** section and overlay of the **Player detection** view.
 
@@ -18,6 +19,7 @@
 - **At 60 px** (GSR's 10th percentile) everything drops 6 to 10 points; ViTPose++-H holds best (88%), the RTMPose models 84-85%, SynthPose-B 74%.
 - **On broadcast tracks** (SoccerNet GSR, no truth), the RTMPose models and ViTPose++-H swap left and right about half as often as SynthPose-B (6.3-6.6 against 11.3 per 1,000 frame pairs) and see more landmarks at the same precision.
 - **Every model borrows limbs in crowds**: the landmarks of a half-hidden player can land on the player in front. Each person is therefore checked against their mask.
+- **On real broadcast footage** (3DSP, 4,000 hand-annotated SoccerNet shooters, median 77 px), the gap widens. ViTPose++-H puts **73%** of joints within 5%, RTMPose-l **61%**, SynthPose-B 58%. ViTPose++-H also swaps left and right least (4.5% against 6.9%). Part of every model's error is a difference in where 3DSP puts shoulders and hips; ViTPose++-H still leads by 9 points without it. The default may change once the hand-labelled players (feet, crowds) are scored.
 - **Confidence does not transfer**: thresholds set on COCO are too strict on the app's 720p, motion-blurred incident frames (below). Positions there look right by eye; there is no truth to measure them.
 
 ## Question
@@ -140,6 +142,37 @@ Jitter (median, % of the height, all landmarks):
 - **Borrowed limbs:** a player half hidden behind another gets the front player's leg as his own, drawn confidently by ViTPose++-H and RTMPose-x; RTMPose-l left it unseen. This is the failure that matters most for reconstruction, and no model is free of it.
 - **The feet:** on a blurred 720p incident frame, RTMPose-x tangled a running player's two feet, and RTMPose-l placed them cleanly.
 
+## Experiment 3: real broadcast footage (3DSP)
+
+[3DSP](https://github.com/calvinyeungck/3D-Shot-Posture-Dataset) (Yeung et al., CVPRW 2024, Apache-2.0) has 4,000 crops of shooters from SoccerNet broadcasts, 720p, 20 frames of each of 200 shots, with 17 hand-annotated Human3.6M joints. The shooters are 55-104 px tall (5th-95th percentile, median 77 px), the size of the app's players. The models run on the tracker's box moved into the crop. Twelve limb joints and the pelvis are scored; 3DSP's head and neck mean something else. These numbers are on real blur and compression, not shrunk photos.
+
+| Model | Within 5% | Offset removed | Within 10% | Knees / ankles, 5% | Under 65 px, 5% | Left/right swapped |
+|---|---|---|---|---|---|---|
+| SynthPose-B | 0.58 | 0.62 | 0.78 | 0.66 / 0.64 | 0.45 | 7.2% |
+| SynthPose-H | 0.64 | 0.68 | 0.82 | 0.70 / 0.70 | 0.50 | 7.3% |
+| **ViTPose++-H** | **0.73** | **0.77** | **0.89** | **0.79 / 0.80** | **0.61** | **4.5%** |
+| RTMPose-l Halpe-26 | 0.61 | 0.68 | 0.84 | 0.71 / 0.68 | 0.49 | 6.9% |
+| RTMPose-x Halpe-26 | 0.63 | 0.69 | 0.85 | 0.72 / 0.72 | 0.51 | 5.9% |
+| RTMW-x | 0.60 | 0.68 | 0.83 | 0.72 / 0.70 | 0.50 | 6.6% |
+
+- **Shoulders and hips are defined differently.** Every model puts 3DSP's shoulders 2.7-3.8% of the height lower than its annotators do, and the hips about 2% lower: the annotators clicked higher than COCO and Halpe do. "Offset removed" subtracts each model's constant offset per joint (its median error over the height), to separate that from the model's own scatter. Knees and ankles have no such offset (under 1%).
+- **ViTPose++-H is clearly best on real footage**: 9 points ahead of RTMPose-l within 5% with offsets removed, 8-12 points on knees and ankles, and two thirds of the swaps. On COCO shrunk to 100 px the gap was 2.5 points. Shrinking sharp photos does not reproduce broadcast blur and motion, and that hurt RTMPose more.
+- **Absolute numbers are a floor.** Hand labels on a 77 px player are themselves a few pixels off, 5% of the height is 3.9 px, and shooters' poses are extreme. The ranking is the useful part.
+- **3DSP's confidence thresholds are not usable**: with the shoulder and hip offsets counted as errors, 90% within 5% needs 0.8-0.9 confidence, or is never reached (SynthPose-B).
+- **Not covered**: feet, the top of the head, the neck, and crowds. The shooters are mostly alone, and 20 frames of one shot are alike, so this is about 200 people's worth.
+
+This weakens the case for RTMPose-l as the default. It keeps the feet; ViTPose++-H has none. The hand-labelled incident players (below) cover feet and crowds and should decide. The likely outcome is a combination: ViTPose++-H's body with RTMPose's feet, neck and head top.
+
+## Hand-labelled incident players
+
+`backend/vision/pose/labels.py` drew 100 people from 18 of the project's incident frames (`data/labels/pose/sample.json`, frozen once drawn). It took all 32 people whose box is at least a fifth covered by another person's. The rest were spread over three height bands, with at most 8 people from one incident. They are 40-145 px tall, median 100 px; close-ups over 250 px are left out. The web app's **Pose labels** view shows each person enlarged, with no model's landmarks, so the labels lean towards no model. The labeller clicks 19 landmarks: head top, nose, neck, shoulders, elbows, wrists, hips, knees, ankles, heels and boot tips. Each is marked visible or hidden (placed by judgement); one that cannot be placed is left out. `pose labelled` runs the models on the sample (cached), and `pose report` then scores the people marked done:
+
+- all labelled landmarks, visible ones only, hidden ones only, and crowded people only;
+- the left/right swap rate;
+- a confidence threshold recalibrated on broadcast frames: 90% within 5%, with left-out landmarks counting as wrong. This replaces COCO's thresholds, which are too strict here (see above).
+
+Not yet labelled.
+
 ## Association: do a person's landmarks belong to them?
 
 The models are top-down: each detection's box is cropped and one person found in it, so every landmark is tied to a detection by construction. In a crowd the crop holds several people. Each person's seen landmarks are checked (`association.py`):
@@ -182,16 +215,18 @@ Ground positions keep SynthPose-B, as measured in [ground-positions.md](ground-p
 
 ## Not measured, next steps
 
-- **No truth on broadcast footballers.** A hundred hand-labelled players from incident frames would measure the models where they are used and set their thresholds. WorldPose would do it with 3D truth.
+- **The hand-labelled players** are still to be labelled. They decide the default model, set the thresholds and measure the association check. [WorldPose](https://eth-ait.github.io/WorldPoseDataset) (ETH Zurich, World Cup footage with 3D poses, academic use) can be requested separately from FIFA's competition; it would add 3D truth.
 - **Flip testing** (`--flip`, heatmap models only) and **temporal smoothing along tracks** were not tried.
-- **An ensemble** was not tried: ViTPose++-H's body with RTMPose's feet and head.
+- **An ensemble** was not tried: ViTPose++-H's body with RTMPose's feet and head. After 3DSP, it is the leading candidate.
 - The association thresholds are unmeasured starting points.
 
 ## Reproduce
 
 ```
 python -m backend.vision.evaluation pose all --clips SNGS-021,SNGS-025,SNGS-029,SNGS-039,SNGS-045,SNGS-054,SNGS-078,SNGS-087,SNGS-093 --report data/reports/pose-2d-valid.json
+python -m backend.vision.evaluation pose 3dsp
+python -m backend.vision.evaluation pose labelled      # after `pose sample` (or opening the Pose labels view)
 python -m backend.vision.evaluation pose sheet --models synthpose-b,vitpose++-h,rtmpose-l-halpe26,rtmpose-x-halpe26,rtmw-x --clips SNGS-021,SNGS-039,SNGS-087 --people 8 --crowded --seed 3
 ```
 
-COCO-WholeBody's `val` annotations go in `data/samples/coco-wholebody/` (from the [COCO-WholeBody](https://github.com/jin-s13/COCO-WholeBody) repository), with the COCO `val2017` images in `val2017/` beside them. Run with `uv run --no-sync` (or the venv's Python with `PYTHONPATH=.`).
+COCO-WholeBody's `val` annotations go in `data/samples/coco-wholebody/` (from the [COCO-WholeBody](https://github.com/jin-s13/COCO-WholeBody) repository), with the COCO `val2017` images in `val2017/` beside them. 3DSP: clone its repository into `data/samples/3dsp/repo` and unzip its `3dsp.zip` into `data/samples/3dsp/extracted/`. Run with `uv run --no-sync` (or the venv's Python with `PYTHONPATH=.`).

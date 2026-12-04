@@ -510,12 +510,15 @@ The method, the measurements, the choices made from them and the limits are in [
 - **Comparison.** On COCO-WholeBody people shrunk to broadcast size (100 px tall), RTMPose-l puts 91% of landmarks within 5% of the person's height, 90% of the foot points among them. SynthPose-B (used for ground positions) manages 84%, and ViTPose++-H 94% (without feet). On SoccerNet GSR tracks, RTMPose-l swaps left and right half as often as SynthPose-B.
 - **Each person is checked.** In a crowd, a model can put a neighbour's leg on the person whose box it was given. Each person's confident landmarks are checked against their segmentation mask, and the person is marked `clear`, `crowded`, `sparse` (too few landmarks seen to tell) or `doubtful` (landmarks off the person).
 - **Player detection view.** The **Body landmarks** section runs the chosen model and draws each person's stick figure (left side orange, right side blue, doubtful people dashed red), with landmarks the model is unsure of on request.
+- **Pose labels view.** About 100 incident players, with crowded ones included, are labelled by hand (head top, nose, neck, joints, heels and boot tips, each visible or hidden). No model's landmarks are shown while labelling. The labels are the truth the models are scored on, along with [3DSP](https://github.com/calvinyeungck/3D-Shot-Posture-Dataset)'s 4,000 annotated broadcast shooters. On 3DSP, ViTPose++-H is clearly the most accurate body model (73% of joints within 5% of the height, against 61% for RTMPose-l). Labels are saved under `data/labels/pose/`.
 
 | Endpoint | What it does |
 |---|---|
 | `GET /api/pose/models` | The models that can be chosen, the default first, with the landmarks each cannot give |
 | `POST /api/incidents/{id}/pose-landmarks[?model=NAME]` | Find the incident frame's people's landmarks (needs detections) |
 | `GET /api/incidents/{id}/pose-landmarks` | `none`, `current` or `stale`, with the result |
+| `GET /api/labels/pose` | The people to label by hand and how far each is labelled |
+| `GET`/`PUT /api/labels/pose/{task_id}` | One person's box and hand labels; replace them |
 
 ```powershell
 # Compare the pose models: COCO-WholeBody at broadcast size, then GSR tracks (jitter, swaps, coverage, speed)

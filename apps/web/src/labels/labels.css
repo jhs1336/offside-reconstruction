@@ -72,3 +72,47 @@
 .contact-labels__suggestion--low {
   fill-opacity: 0.4;
 }
+.pose-labels__canvas {
+  display: block;
+  width: 100%;
+  max-height: 72vh;
+  background: #111;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.pose-labels__hint {
+  margin: 4px 0;
+}
+
+.pose-labels__list {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.pose-labels__landmark {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 1px 4px;
+  text-align: left;
+  font-size: 0.85rem;
+}
+
+.pose-labels__landmark[aria-pressed='true'] {
+  outline: 2px solid #00ff88;
+}
+
+.pose-labels__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.pose-labels__state {
+  margin-left: auto;
+  opacity: 0.7;
+}
