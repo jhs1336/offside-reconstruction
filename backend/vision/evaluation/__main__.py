@@ -53,6 +53,13 @@ match, with the errors that break an offside decision (see
         [--trackers bytetrack,botsort,...] [--set KEY=VALUE ...] [--reset-on-cut] [--build [--frames N]]
         [--report FILE]
 
+    uv run python -m backend.vision.evaluation pose coco|gsr|all|report [--models A,B] [--scales 60,100,150,0]
+        [--split valid] [--clips NAMES] [--report FILE]
+
+``pose`` compares 2D pose models on COCO-WholeBody people shrunk to broadcast
+size (accuracy against truth) and on SoccerNet GSR tracks (jitter, left/right
+swaps, coverage, speed); see ``pose_benchmark``.
+
 ``player-tracking`` compares the multi-object trackers (``tracking``:
 ByteTrack, BoT-SORT and variants) on every frame of SoccerNet GSR clips,
 with HOTA, MOTA and IDF1, from detections cached once per frame
@@ -233,7 +240,12 @@ def main(argv: list[str] | None = None) -> int:
     from .track_start_benchmark import add_arguments as _track_start_arguments
 
     _track_start_arguments(tst)
+    from .pose_benchmark import add_parser as _pose_parser
+
+    _pose_parser(sub)
     args = parser.parse_args(argv)
+    if args.command == "pose":
+        return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball
 

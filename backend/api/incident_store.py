@@ -32,6 +32,7 @@ from .detection_models import DetectionRecord
 from .player_tracking_models import PlayerTrackRecord
 from .team_models import FrameTeamRecord, TrackTeamRecord
 from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
+from .pose_landmark_models import FrameLandmarkRecord
 from .selection_models import SelectionRecord
 from .incident_models import (
     AnnotationPoint,
@@ -52,6 +53,7 @@ PLAYER_TRACKS_NAME = "player_tracks.json"
 TEAMS_NAME = "teams.json"
 TRACK_TEAMS_NAME = "player_track_teams.json"
 GROUND_POSITIONS_NAME = "ground_positions.json"
+POSE_LANDMARKS_NAME = "pose_landmarks.json"
 TRACK_POSES_NAME = "player_track_poses.json"
 TRACK_POSITIONS_NAME = "player_track_positions.json"
 SELECTION_NAME = "selection.json"
@@ -249,6 +251,14 @@ class IncidentStore:
     def save_ground_positions(self, record: FrameGroundRecord) -> FrameGroundRecord:
         """Replace the incident frame's ground positions atomically."""
         self._replace(record.incident_id, GROUND_POSITIONS_NAME, record.model_dump_json())
+        return record
+
+    def get_pose_landmarks(self, incident_id: str) -> FrameLandmarkRecord:
+        return FrameLandmarkRecord.model_validate(json.loads(self._read(incident_id, POSE_LANDMARKS_NAME)))
+
+    def save_pose_landmarks(self, record: FrameLandmarkRecord) -> FrameLandmarkRecord:
+        """Replace the incident frame's body landmarks atomically."""
+        self._replace(record.incident_id, POSE_LANDMARKS_NAME, record.model_dump_json())
         return record
 
     def get_track_poses(self, incident_id: str) -> TrackPoseRecord:

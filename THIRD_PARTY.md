@@ -12,16 +12,20 @@ T-DEED is optional: without it, or without its checkpoint, the pass scan runs on
 
 ## Libraries (installed, not included)
 
-The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugging Face transformers (Apache-2.0), timm (Apache-2.0, needed only for the T-DEED spotter), OpenCV (Apache-2.0), PyAV (BSD-3-Clause), FastAPI (MIT), NumPy and SciPy (BSD-3-Clause), and on the web side React and three.js (MIT). See each package's metadata for its exact terms.
+The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugging Face transformers (Apache-2.0), timm (Apache-2.0, needed only for the T-DEED spotter), OpenCV (Apache-2.0), ONNX Runtime with DirectML (MIT), PyAV (BSD-3-Clause), FastAPI (MIT), NumPy and SciPy (BSD-3-Clause), and on the web side React and three.js (MIT). See each package's metadata for its exact terms.
 
 ## Models
 
 | Model | Used for | Licence | Notes |
 |---|---|---|---|
 | RF-DETR Medium, COCO weights (Roboflow) | People detection; base of the role detectors | Apache-2.0 | |
-| SynthPose ViTPose-B (`stanfordmimi/synthpose-vitpose-base-hf`) | Body keypoints | Apache-2.0 | |
+| SynthPose ViTPose-B (`stanfordmimi/synthpose-vitpose-base-hf`) | Body keypoints for ground positions | Apache-2.0 | |
+| RTMPose-l and RTMPose-x, Halpe-26 (OpenMMLab, ONNX exports) | Body landmarks (default: RTMPose-l) | Apache-2.0 | Downloaded on first use from the `Tau-J/RTMPose` mirror of OpenMMLab's releases |
+| RTMW-x, SynthPose ViTPose-H, ViTPose++-H (`usyd-community/vitpose-plus-huge`) | Body landmarks, selectable; compared in docs/experiments/pose-2d.md | Apache-2.0 | |
 | DINOv2-small (`facebook/dinov2-small`) | Appearance features for tracking | Apache-2.0 | |
 | T-DEED `SoccerNetBall_challenge1` | Ball-action spotting in the pass scan | Not stated by the authors | Published by the T-DEED authors; trained on SoccerNet Ball Action Spotting data |
 | Role detector, ball detector, ReID head, pitch-marking network | Trained by this project | | Trained on SoccerNet data (Game State Reconstruction, camera calibration) |
 
 SoccerNet's videos and some of its datasets are provided under SoccerNet's own terms (some behind a non-disclosure agreement). Models trained on them, including the T-DEED checkpoint and this project's own trained models, may be subject to those terms.
+
+COCO-WholeBody's annotations (CC BY-NC 4.0, research only) are used locally to evaluate the pose models; they are not included or trained on.

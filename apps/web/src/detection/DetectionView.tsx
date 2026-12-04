@@ -39,6 +39,10 @@ import { GroundOverlay } from '../ground/GroundOverlay';
 import { GroundSummary } from '../ground/GroundSummary';
 import { useFrameGround } from '../ground/use-ground-positions';
 import '../ground/ground.css';
+import { PoseOverlay } from '../pose/PoseOverlay';
+import { countByStatus, STATUS_LABEL } from '../pose/pose-api';
+import { useFrameLandmarks } from '../pose/use-pose-landmarks';
+import '../pose/pose.css';
 import '../video/video.css';
 import './detection.css';
 
@@ -76,6 +80,10 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
   const teams = useFrameTeams(incident.id, record);
   const ground = useFrameGround(incident.id, record === null ? null : `${record.created_at}|${record.corrected_at ?? ''}`);
   const [showGround, setShowGround] = useState(true);
+  const pose = useFrameLandmarks(incident.id, record === null ? null : `${record.created_at}|${record.corrected_at ?? ''}`);
+  const [showPose, setShowPose] = useState(true);
+  const [showUnseen, setShowUnseen] = useState(false);
+  const [poseModel, setPoseModel] = useState<string>('');
 
   const run = useCallback(async () => {
     setRunning(true);
@@ -159,6 +167,12 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
     () => (groundRecord?.result.positions ?? []).filter((p) => shownIds.has(p.id)).map((p) => ({ key: p.id, label: p.id, position: p })),
     [groundRecord, shownIds],
   );
+  const poseRecord = pose.status?.record ?? null;
+  const posePeople = useMemo(
+    () => (poseRecord?.result.people ?? []).filter((p) => shownIds.has(p.id)),
+    [poseRecord, shownIds],
+  );
+  const poseCounts = countByStatus(posePeople);
 
   return (
     <div className="detection">
@@ -199,6 +213,17 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   suffixOf={teamResult !== null ? teamSuffix : undefined}
                   dashed={byTeam ? uncertainIds : undefined}
                 />
+                {showPose && poseRecord !== null && posePeople.length > 0 ? (
+                  <PoseOverlay
+                    width={width}
+                    height={height}
+                    landmarks={poseRecord.result.model.landmarks}
+                    people={posePeople}
+                    threshold={poseRecord.result.model.confidence_threshold}
+                    showUnseen={showUnseen}
+                    selected={selectedId}
+                  />
+                ) : null}
                 {showGround && groundPositions.length > 0 ? (
                   <GroundOverlay width={width} height={height} positions={groundPositions} selected={selectedId} />
                 ) : null}
@@ -347,6 +372,59 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                 </>
               )}
             </section>
+            <section className="detection__teams" aria-label="Body landmarks">
+              <div className="frame-panel__row">
+                <h3>Body landmarks</h3>
+                <button type="button" onClick={() => void pose.run(poseModel || undefined)} disabled={pose.busy}>
+                  {pose.busy ? 'Finding landmarks…' : poseRecord === null ? 'Find landmarks' : 'Find again'}
+                </button>
+              </div>
+              {pose.models.length > 0 ? (
+                <label className="frame-panel__note">
+                  Model{' '}
+                  <select value={poseModel} onChange={(e) => setPoseModel(e.target.value)} aria-label="Pose model">
+                    {pose.models.map((m) => (
+                      <option key={m.name} value={m.default ? '' : m.name}>
+                        {m.name}
+                        {m.default ? ' (default)' : ''}
+                        {m.missing.length > 0 ? ` – no ${m.missing.join(', ')}` : ''}
+                        {m.installed ? '' : ' – downloads first'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {pose.error ? (
+                <p className="frame-tool__error" role="alert">
+                  {pose.error}
+                </p>
+              ) : null}
+              {poseRecord === null ? (
+                <p className="frame-panel__note">
+                  Head, neck, shoulders, elbows, wrists, hips, knees, ankles and feet of every detected person,
+                  each checked against the person’s mask. A 3D reconstruction must project back onto them.
+                </p>
+              ) : (
+                <>
+                  {pose.status?.state === 'stale' ? (
+                    <p className="detection__warning" role="note">
+                      The detections changed since; find the landmarks again.
+                    </p>
+                  ) : null}
+                  <ul className="pose-summary__counts" aria-label="Landmark checks">
+                    {(['clear', 'crowded', 'sparse', 'doubtful'] as const).map((s) => (
+                      <li key={s}>
+                        {poseCounts[s]} {STATUS_LABEL[s]}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="frame-panel__note">
+                    {poseRecord.result.model.name} on {poseRecord.result.model.device}, {poseRecord.result.elapsed_s.toFixed(2)} s.
+                    Seen: confidence ≥ {poseRecord.result.model.confidence_threshold.toFixed(2)}.
+                  </p>
+                </>
+              )}
+            </section>
             <fieldset className="detection__options">
               <legend>Show</legend>
               {(['boxes', 'masks', 'labels'] as const).map((key) => (
@@ -380,6 +458,24 @@ export function DetectionEditor({ incident, stored, status }: DetectionEditorPro
                   onChange={(e) => setShowGround(e.target.checked)}
                 />{' '}
                 Ground positions
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={showPose}
+                  disabled={poseRecord === null}
+                  onChange={(e) => setShowPose(e.target.checked)}
+                />{' '}
+                Body landmarks
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={showUnseen}
+                  disabled={poseRecord === null}
+                  onChange={(e) => setShowUnseen(e.target.checked)}
+                />{' '}
+                Unsure landmarks (faint)
               </label>
             </fieldset>
             <fieldset className="detection__options">
