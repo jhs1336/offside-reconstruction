@@ -47,6 +47,19 @@ class LandmarkService:
         self._models: dict[str, PoseModel] = {}
         self.lock = threading.Lock()
 
+    def release_models(self) -> list[str]:
+        """Drop the loaded 2D landmark models when none is running, so another model can use
+        the GPU memory; it is loaded again on next use. Returns what was
+        dropped."""
+        if not self.lock.acquire(blocking=False):
+            return []
+        try:
+            names = [f"2D landmark model {n}" for n in self._models]
+            self._models.clear()
+            return names
+        finally:
+            self.lock.release()
+
     def model(self, name: str) -> PoseModel:
         if name not in MODELS:
             raise KeyError(name)

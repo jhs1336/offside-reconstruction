@@ -93,6 +93,16 @@ class BallTrackingService:
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
+    def release_models(self) -> list[str]:
+        """Drop the loaded ball detector when no ball-tracking job is running, so another model can use
+        the GPU memory; it is loaded again on next use. Returns what was
+        dropped."""
+        with self._lock:
+            if self._detector is None or any(j.running for j in self._jobs.values()):
+                return []
+            self._detector = None
+            return ["ball detector"]
+
     def job(self, incident_id: str) -> _Job | None:
         with self._lock:
             return self._jobs.get(incident_id)

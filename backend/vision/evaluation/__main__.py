@@ -60,6 +60,13 @@ match, with the errors that break an offside decision (see
 size (accuracy against truth) and on SoccerNet GSR tracks (jitter, left/right
 swaps, coverage, speed); see ``pose_benchmark``.
 
+    uv run python -m backend.vision.evaluation body labelled|report [--model NAME] [--prompts none,worst]
+        [--landmarks rtmpose-l-halpe26] [--min-people 30] [--report FILE]
+
+``body`` scores 3D body reconstructions, projected into the frame, on the
+hand-labelled incident players, beside the 2D pose models; see
+``body_benchmark``.
+
 ``player-tracking`` compares the multi-object trackers (``tracking``:
 ByteTrack, BoT-SORT and variants) on every frame of SoccerNet GSR clips,
 with HOTA, MOTA and IDF1, from detections cached once per frame
@@ -243,8 +250,11 @@ def main(argv: list[str] | None = None) -> int:
     from .pose_benchmark import add_parser as _pose_parser
 
     _pose_parser(sub)
+    from .body_benchmark import add_parser as _body_parser
+
+    _body_parser(sub)
     args = parser.parse_args(argv)
-    if args.command == "pose":
+    if args.command in ("pose", "body"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

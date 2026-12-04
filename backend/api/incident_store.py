@@ -5,8 +5,10 @@ and once made, ``calibration.json`` (with its debug image,
 ``calibration_debug.png``), ``camera_track.json``, ``detections.json``
 (with its debug image, ``detections_debug.png``), ``teams.json`` (the
 incident frame's teams), ``player_tracks.json`` and
-``player_track_teams.json``, ``ball_track.json``, and ``selection.json``
-(the user's corrections of the offside selection).
+``player_track_teams.json``, ``ball_track.json``, ``selection.json``
+(the user's corrections of the offside selection), and each 3D body
+reconstruction's ``bodies_{approach}.json`` with its meshes,
+``bodies_{approach}.glb``.
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
@@ -27,6 +29,7 @@ from pathlib import Path
 
 from .calibration_models import CalibrationRecord
 from .ball_tracking_models import BallTrackRecord
+from .body_models import BodyRecord
 from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
 from .player_tracking_models import PlayerTrackRecord
@@ -58,6 +61,8 @@ TRACK_POSES_NAME = "player_track_poses.json"
 TRACK_POSITIONS_NAME = "player_track_positions.json"
 SELECTION_NAME = "selection.json"
 BALL_TRACK_NAME = "ball_track.json"
+BODIES_NAME = "bodies_{approach}.json"
+BODIES_MESH_NAME = "bodies_{approach}.glb"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -288,6 +293,30 @@ class IncidentStore:
     def delete_selection(self, incident_id: str) -> None:
         with self._lock:
             (self._folder(incident_id) / SELECTION_NAME).unlink(missing_ok=True)
+
+    def get_bodies(self, incident_id: str, approach: str) -> BodyRecord:
+        return BodyRecord.model_validate(json.loads(self._read(incident_id, BODIES_NAME.format(approach=approach))))
+
+    def save_bodies(self, record: BodyRecord, meshes_glb: bytes) -> BodyRecord:
+        """Replace one approach's body reconstruction: the meshes first, then
+        the record that describes them, each atomically."""
+        approach = record.result.approach
+        with self._lock:
+            folder = self._folder(record.incident_id)
+            if not (folder / RECORD_NAME).is_file():
+                raise IncidentNotFoundError(record.incident_id)
+            path = folder / BODIES_MESH_NAME.format(approach=approach)
+            temp = path.with_suffix(".glb.tmp")
+            temp.write_bytes(meshes_glb)
+            os.replace(temp, path)
+        self._replace(record.incident_id, BODIES_NAME.format(approach=approach), record.model_dump_json())
+        return record
+
+    def bodies_mesh_path(self, incident_id: str, approach: str) -> Path:
+        path = self._folder(incident_id) / BODIES_MESH_NAME.format(approach=approach)
+        if not path.is_file():
+            raise IncidentNotFoundError(incident_id)
+        return path
 
     def _read(self, incident_id: str, name: str) -> str:
         try:

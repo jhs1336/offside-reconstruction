@@ -7,8 +7,11 @@ The project itself is licensed under the AGPL-3.0 ([LICENSE](LICENSE)). It inclu
 | Component | Where | Licence | Source |
 |---|---|---|---|
 | T-DEED (inference code for the ball-action spotter) | `third_party/tdeed/` | GPL-3.0; parts derived from E2E-Spot are BSD-3-Clause (both licence texts are in that folder) | [arturxe2/T-DEED](https://github.com/arturxe2/T-DEED) at commit `d953b4de8a2ad941c565e1683c5b07255cbe644e`, changed to run on any device (each change is marked in the file) |
+| SAM 3D Body (inference code for the appearance-first body reconstruction) | `third_party/sam_3d_body/` | SAM License (in that folder; covers the code and the checkpoints) | [facebookresearch/sam-3d-body](https://github.com/facebookresearch/sam-3d-body) at commit `b5c765a0d89d789985e186d396315e7590887b94`, changed to run on any device and without PyTorch Lightning (each change is marked in the file) |
 
 T-DEED is optional: without it, or without its checkpoint, the pass scan runs on the ball path and the players' keypoints alone.
+
+SAM 3D Body is optional too: without it, or without access to its gated checkpoints, the 3D scene keeps its simple figures.
 
 ## Libraries (installed, not included)
 
@@ -23,6 +26,7 @@ The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugg
 | RTMPose-l and RTMPose-x, Halpe-26 (OpenMMLab, ONNX exports) | Body landmarks (default: RTMPose-l) | Apache-2.0 | Downloaded on first use from the `Tau-J/RTMPose` mirror of OpenMMLab's releases |
 | RTMW-x, SynthPose ViTPose-H, ViTPose++-H (`usyd-community/vitpose-plus-huge`) | Body landmarks, selectable; compared in docs/experiments/pose-2d.md | Apache-2.0 | |
 | DINOv2-small (`facebook/dinov2-small`) | Appearance features for tracking | Apache-2.0 | |
+| SAM 3D Body, DINOv3-H+ and ViT-H (`facebook/sam-3d-body-dinov3`, `facebook/sam-3d-body-vith`), with the Momentum Human Rig (MHR) body model | 3D body meshes (appearance-first reconstruction) | SAM License | Gated on Hugging Face; downloaded on first use. Custom licence, not OSI-approved: redistribution must carry it, and some uses are forbidden. The DINOv3 backbone's code is fetched from `facebookresearch/dinov3` (DINOv3 License) through `torch.hub` |
 | T-DEED `SoccerNetBall_challenge1` | Ball-action spotting in the pass scan | Not stated by the authors | Published by the T-DEED authors; trained on SoccerNet Ball Action Spotting data |
 | Role detector, ball detector, ReID head, pitch-marking network | Trained by this project | | Trained on SoccerNet data (Game State Reconstruction, camera calibration) |
 

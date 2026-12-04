@@ -5,6 +5,7 @@ import { Pitch } from './Pitch';
 import { Goal } from './Goal';
 import { Player, DEFAULT_PLAYER_HEIGHT } from './Player';
 import { Ball } from './Ball';
+import { BodyMesh } from '../bodies/BodyMesh';
 import { cameraPresetFor } from './camera-presets';
 import type { PitchDimensions } from './pitch-dimensions';
 import {
@@ -15,6 +16,7 @@ import {
   VIEW_LABEL,
   type CameraView,
   type IncidentView,
+  type SceneBody,
   type SceneFigure,
 } from './incident-scene';
 import type { OffsideSelection } from '../selection/selection-api';
@@ -28,6 +30,8 @@ interface IncidentSceneProps {
   /** Width over height of the video frame: the scene is drawn the same shape. */
   readonly aspect: number;
   readonly active?: boolean;
+  /** Reconstructed bodies by person key, drawn instead of the simple figures. */
+  readonly bodies?: ReadonlyMap<string, SceneBody> | null;
 }
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
@@ -138,7 +142,11 @@ function Figure({
       }}
       onPointerOut={() => onHover(null)}
     >
-      <Player position={[...figure.position]} rotation={[...figure.rotation]} teamColor={figure.colour} />
+      {figure.body !== null ? (
+        <BodyMesh geometry={figure.body} colour={figure.colour} />
+      ) : (
+        <Player position={[...figure.position]} rotation={[...figure.rotation]} teamColor={figure.colour} />
+      )}
       {/* An invisible, easier target than the thin limbs. */}
       <mesh position={[x, DEFAULT_PLAYER_HEIGHT / 2, z]}>
         <cylinderGeometry args={[0.5, 0.5, DEFAULT_PLAYER_HEIGHT, 12]} />
@@ -169,13 +177,14 @@ function Figure({
 
 /**
  * The incident in 3D: the calibration's pitch, every person of the
- * selection at their pitch position in their team's colour, a ring in
+ * selection at their pitch position in their team's colour (their
+ * reconstructed body when there is one, else a simple figure), a ring in
  * their role's colour under each selected one, and the ball. Clicking a
  * person or the ball picks the same object as clicking it on the frame.
  */
-export function IncidentScene({ selection, selectedKey, onPick, aspect, active = true }: IncidentSceneProps) {
+export function IncidentScene({ selection, selectedKey, onPick, aspect, active = true, bodies = null }: IncidentSceneProps) {
   const pitch = useMemo(() => scenePitch(selection.dimensions), [selection.dimensions]);
-  const figures = useMemo(() => sceneFigures(selection, selectedKey), [selection, selectedKey]);
+  const figures = useMemo(() => sceneFigures(selection, selectedKey, bodies), [selection, selectedKey, bodies]);
   const ball = useMemo(() => sceneBall(selection, selectedKey), [selection, selectedKey]);
   const source = useMemo(() => (selection.camera ? sourceCameraView(selection.camera) : null), [selection.camera]);
   const [view, setView] = useState<{ view: IncidentView; nonce: number }>(() => ({

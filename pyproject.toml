@@ -40,6 +40,16 @@ cu128 = ["torch", "torchvision"]
 # The optional ball-action spotter (T-DEED, third_party/tdeed). Pinned: its
 # checkpoint's weights are named after this version's RegNet modules.
 spotter = ["timm==1.0.3"]
+# The optional SAM 3D Body reconstruction (third_party/sam_3d_body): its
+# inference code's own needs. timm is pinned as for the spotter, so both
+# extras can be installed together.
+body3d = [
+    "einops>=0.8.2",
+    "omegaconf>=2.4.0",
+    "roma>=1.8.0",
+    "timm==1.0.3",
+    "yacs>=0.1.8",
+]
 
 [tool.uv]
 # Lock only for the platforms we actually target. PyTorch's XPU wheels declare

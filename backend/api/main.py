@@ -29,6 +29,8 @@ from .pass_scan import router as pass_scan_router
 from .media import REPO_ROOT, default_media_roots
 from .ball_tracking import BallTrackingService
 from .ball_tracking import router as ball_tracking_router
+from .bodies import BodyService
+from .bodies import router as bodies_router
 from .player_tracking import PlayerTrackingService, default_embedder
 from .player_tracking import router as player_tracking_router
 from .selection import router as selection_router
@@ -66,6 +68,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.poses = PoseService()
     # Loads each 2D landmark model on its first use.
     app.state.pose_landmarks = LandmarkService()
+    # Loads each 3D body model on its first reconstruction.
+    app.state.bodies = BodyService()
     # Loads its own detector (boxes only) and appearance embedder on the
     # first tracking job.
     app.state.player_tracking = PlayerTrackingService(poses=app.state.poses, embedder=default_embedder)
@@ -106,6 +110,7 @@ app.include_router(teams_router)
 app.include_router(ground_positions_router)
 app.include_router(pose_landmarks_router)
 app.include_router(selection_router)
+app.include_router(bodies_router)
 app.include_router(contact_labels_router)
 app.include_router(pose_labels_router)
 app.include_router(pass_scan_router)

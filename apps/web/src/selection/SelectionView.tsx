@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BodyOverlay, BodyPanel } from '../bodies/BodyPanel';
+import { sceneBodies } from '../bodies/scene-bodies';
+import { useBodies } from '../bodies/use-bodies';
 import { useLoadedImage } from '../calibration/use-loaded-image';
 import { IncidentScene } from '../scene/IncidentScene';
 import { teamLetter, type TeamId } from '../teams/teams-api';
@@ -14,6 +17,7 @@ import '../detection/detection.css';
 import '../teams/teams.css';
 import '../video/video.css';
 import './selection.css';
+import '../bodies/bodies.css';
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -29,6 +33,9 @@ const ELIGIBLE = new Set(['player', 'goalkeeper', 'person']);
 /** One incident's offside selection: the frame and the 3D scene side by side, and the panel. */
 export function SelectionEditor({ incident, active = true }: { readonly incident: IncidentRecord; readonly active?: boolean }) {
   const state = useSelection(incident.id);
+  const bodyState = useBodies(incident.id);
+  const [showBodies, setShowBodies] = useState(true);
+  const [showBodyOverlay, setShowBodyOverlay] = useState(false);
   const [chosen, setSelectedKey] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [addTeam, setAddTeam] = useState<TeamId | null>(null);
@@ -39,6 +46,11 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
   const selection = status?.selection ?? null;
   const people = useMemo(() => peopleByKey(selection), [selection]);
   const members = useMemo(() => membersByKey(selection), [selection]);
+  const bodyRecord = bodyState.status?.record ?? null;
+  const bodies = useMemo(
+    () => (showBodies ? sceneBodies(bodyRecord, bodyState.meshes) : null),
+    [showBodies, bodyRecord, bodyState.meshes],
+  );
   // A chosen object that is gone (removed, detected again) is not selected.
   const selectedKey =
     chosen !== null && selection !== null && (chosen === BALL_KEY ? selection.ball !== null : people.has(chosen))
@@ -165,7 +177,12 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
             }
             overlay={
               selection !== null ? (
-                <SelectionOverlay width={width} height={height} selection={selection} selectedKey={selectedKey} />
+                <>
+                  <SelectionOverlay width={width} height={height} selection={selection} selectedKey={selectedKey} />
+                  {showBodyOverlay && bodyRecord !== null ? (
+                    <BodyOverlay record={bodyRecord} width={width} height={height} selectedKey={selectedKey} />
+                  ) : null}
+                </>
               ) : undefined
             }
           />
@@ -181,6 +198,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               onPick={choose}
               aspect={width / height}
               active={active}
+              bodies={bodies}
             />
           ) : (
             <p className="frame-panel__note">{state.busy ? 'Placing the people…' : ''}</p>
@@ -286,6 +304,14 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
                 ) : null}
               </div>
             </section>
+            <BodyPanel
+              state={bodyState}
+              selectedKey={selectedKey}
+              showBodies={showBodies}
+              onShowBodies={setShowBodies}
+              showOverlay={showBodyOverlay}
+              onShowOverlay={setShowBodyOverlay}
+            />
           </>
         )}
       </aside>

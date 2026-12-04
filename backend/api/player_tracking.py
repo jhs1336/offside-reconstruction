@@ -123,6 +123,19 @@ class PlayerTrackingService:
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
+    def release_models(self) -> list[str]:
+        """Drop the loaded detector and appearance embedder when no tracking job is running, so another model can use
+        the GPU memory; it is loaded again on next use. Returns what was
+        dropped."""
+        with self._lock:
+            if any(j.running for j in self._jobs.values()):
+                return []
+            out = [n for n, m in (("tracking detector", self._detector), ("appearance embedder", self._embedder))
+                   if m is not None]
+            self._detector = None
+            self._embedder = None
+            return out
+
     def job(self, incident_id: str) -> _Job | None:
         with self._lock:
             return self._jobs.get(incident_id)

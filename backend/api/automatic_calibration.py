@@ -70,6 +70,20 @@ class AutomaticCalibrationService:
         self._lock = threading.Lock()
         self._warming = False
 
+    def release_models(self) -> list[str]:
+        """Drop the loaded pitch-marking network when it is not calibrating, so another model can use
+        the GPU memory; it is loaded again on next use. Returns what was
+        dropped."""
+        if self._warming or not self._lock.acquire(blocking=False):
+            return []
+        try:
+            if self._calibrator is None:
+                return []
+            self._calibrator = None
+            return ["pitch-marking network"]
+        finally:
+            self._lock.release()
+
     def status(self) -> AutomaticCalibrationStatus:
         if self.checkpoint.is_file():
             return AutomaticCalibrationStatus(available=True, model=self.checkpoint.name)

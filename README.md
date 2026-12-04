@@ -529,6 +529,37 @@ uv run --no-sync python -m backend.vision.evaluation pose sheet --people 8 --cro
 
 The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`](./docs/experiments/pose-2d.md).
 
+## 3D bodies
+
+[`backend/vision/reconstruction`](./backend/vision/reconstruction) builds a 3D body for each person of the incident frame and puts it on the calibrated pitch. Two aims pull apart here: a body that looks like a real person in the right pose, and a body that agrees exactly with the footage. Several reconstruction styles are to be kept side by side and compared; the first is built.
+
+**Approach A, appearance first** (`appearance`). [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (Meta, SAM License) recovers a full mesh of the Momentum Human Rig body from the person's crop:
+
+- **Inputs.** The frame is resampled without the calibration's lens distortion. Each person's detector mask is refined (the pixels of anyone nearer the camera removed), and the model gets their box, mask and the calibrated camera's intrinsics.
+- **Prompts.** The person's 2D landmarks are given as keypoint clicks, one at a time where the model's estimate misses most, as the model was trained. Confident landmarks on the person's mask are used; doubtful people get none.
+- **Placement.** The mesh comes back in the camera's frame at a depth the model guessed from body size, which is **not** a pitch position. It is turned into pitch axes by the calibration and then moved along the camera's rays (which keeps every pixel) until the feet touch the pitch (`contact`). Its height follows from that. Or it keeps the model's own size and stands on the person's ground position (`anchored`). An implausible height (below 1.45 m or above 2.15 m) falls back to the ground position.
+- **Checks.** Each body's keypoints are projected back into the frame against the 2D landmarks, and its silhouette is compared with the mask (IoU, nearer people left out). The model's own depth is compared with the image-consistent one.
+- **Offside selection view.** The **3D bodies** section reconstructs everyone, or the selected roles only. The bodies replace the simple figures in the 3D scene (in team colours), and their projected skeletons can be drawn on the frame. Each body's placement and checks are shown when it is selected.
+- **Output.** `bodies_appearance.json` (placement, checks, the model's parameters) and `bodies_appearance.glb` (glTF 2.0 in pitch metres, one mesh per person named by key; it opens in Blender).
+
+**Setup.** The model code is vendored in `third_party/sam_3d_body` (changed to run on any device and without PyTorch Lightning) and needs the `body3d` extra (`uv sync --extra xpu --extra body3d`). The checkpoints (`facebook/sam-3d-body-dinov3`, the default, and `facebook/sam-3d-body-vith`) are gated on Hugging Face. Request access with your account, log in (`hf auth login`), and the first reconstruction downloads them (about 3 GB). The model takes about 2.5 GB of GPU memory (2.9 GB at its peak). When the GPU is full, the backend's other idle models (detector, pose networks) are released and reload on their next use.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/body/models` | The body models, the default first, and whether each can run here |
+| `POST /api/incidents/{id}/bodies[?approach=appearance&model=&prompts=worst\|all\|none&placement=contact\|anchored&people=all\|roles&mask=true]` | Reconstruct the people (needs detections and a calibration with a full camera) |
+| `GET /api/incidents/{id}/bodies[?approach=appearance]` | `none`, `current` or `stale`, with the result |
+| `GET /api/incidents/{id}/bodies/{approach}.glb` | The meshes |
+
+```powershell
+# Score the bodies, projected into the frame, on the hand-labelled players (beside the 2D models)
+uv run --no-sync python -m backend.vision.evaluation pose labelled --models rtmpose-l-halpe26
+uv run --no-sync python -m backend.vision.evaluation body labelled --prompts none,worst
+uv run --no-sync python -m backend.vision.evaluation body report
+```
+
+The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md).
+
 ## Ball detection and tracking
 
 [`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.

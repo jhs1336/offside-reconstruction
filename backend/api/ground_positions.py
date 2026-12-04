@@ -74,6 +74,20 @@ class PoseService:
         self._estimator: PoseEstimator | None = None
         self.lock = threading.Lock()
 
+    def release_models(self) -> list[str]:
+        """Drop the loaded pose network when it is not estimating, so another model can use
+        the GPU memory; it is loaded again on next use. Returns what was
+        dropped."""
+        if not self.lock.acquire(blocking=False):
+            return []
+        try:
+            if self._estimator is None:
+                return []
+            self._estimator = None
+            return ["ground-position pose network"]
+        finally:
+            self.lock.release()
+
     def available(self) -> str | None:
         """``None`` when it can run, else why not."""
         if self._factory is PoseEstimator and importlib.util.find_spec("transformers") is None:

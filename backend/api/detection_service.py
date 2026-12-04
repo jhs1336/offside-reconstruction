@@ -68,6 +68,20 @@ class DetectionService:
         self._lock = threading.Lock()
         self._warming = False
 
+    def release_models(self) -> list[str]:
+        """Drop the loaded detector when no detection is running, so another model can use
+        the GPU memory; it is loaded again on next use. Returns what was
+        dropped."""
+        if self._warming or not self._lock.acquire(blocking=False):
+            return []
+        try:
+            if self._detector is None:
+                return []
+            self._detector = None
+            return ["people detector"]
+        finally:
+            self._lock.release()
+
     def status(self) -> DetectionStatus:
         if importlib.util.find_spec("rfdetr") is None and self._factory is _default_factory:
             return DetectionStatus(available=False, model=None, roles=False, loaded=False,

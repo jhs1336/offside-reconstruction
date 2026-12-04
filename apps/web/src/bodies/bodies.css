@@ -1,0 +1,41 @@
+.bodies__options {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.5rem 0;
+}
+
+.bodies__options label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.bodies__options select {
+  max-width: 16rem;
+}
+
+.bodies__person h4 {
+  margin: 0.5rem 0 0.25rem;
+}
+
+.bodies__facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.15rem 0.75rem;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.bodies__facts dt {
+  opacity: 0.75;
+}
+
+.bodies__facts dd {
+  margin: 0;
+}
+
+.bodies__options label:has(input[type='checkbox']) {
+  justify-content: flex-start;
+}
