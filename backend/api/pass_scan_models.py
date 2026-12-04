@@ -1,0 +1,99 @@
+"""Request and stored-record models for scanning a video for touches
+(``backend.vision.passes``): every moment a player touches the ball in the
+whole video or a stretch of it, before any incident exists.
+
+A scan belongs to a video (by its content ID), is computed in the
+background chunk by chunk, and is stored under
+``data/videos/<video_id>/pass_scans/<scan_id>/``: ``scan.json`` (what was
+asked, how far it got) and one ``chunks/<first frame>.json`` per chunk
+done (``ScanChunk``).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.vision.passes.models import TouchRecord
+
+PASS_SCAN_SCHEMA_VERSION = 1
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PassScanRequest(_Model):
+    #: The stretch to scan, by PTS (both included); both ``None``: the
+    #: whole video.
+    start_pts: int | None = None
+    end_pts: int | None = None
+    #: Also look at the players around each break (slower, better).
+    players: bool = True
+
+
+class PassScanRecord(_Model):
+    schema_version: Literal[1] = PASS_SCAN_SCHEMA_VERSION
+    id: str
+    video_id: str
+    file_name: str
+    created_at: datetime
+    request: PassScanRequest
+    first_frame_index: int
+    last_frame_index: int
+    chunk_frames: int
+    #: The settings, detectors and touch model, for provenance.
+    settings: dict = {}
+    #: First frames of the chunks done, in order.
+    done: list[int] = []
+    finished_at: datetime | None = None
+    warnings: list[str] = []
+
+
+class PassScanProgress(_Model):
+    #: Frames of the scan's range done (whole chunks), and in all.
+    done_frames: int
+    total_frames: int
+    #: What the current chunk is doing: ``ball`` or ``people``, and how far.
+    stage: str | None = None
+    stage_done: int = 0
+    stage_total: int = 0
+    #: Estimated seconds left, from the chunks done in this run.
+    remaining_s: float | None = None
+
+
+ScanState = Literal["running", "stopping", "stopped", "done", "failed"]
+
+
+class PassScanSummary(_Model):
+    id: str
+    state: ScanState
+    created_at: datetime
+    first_frame_index: int
+    last_frame_index: int
+    first_time_s: float | None = None
+    last_time_s: float | None = None
+    whole_video: bool
+    progress: PassScanProgress
+    touches: int
+    shown: int
+    error: str | None = None
+
+
+class PassScanStatus(_Model):
+    scan: PassScanSummary
+    record: PassScanRecord
+    #: Every touch found so far, in time order.
+    touches: list[TouchRecord]
+    #: First frames of new shots found so far.
+    cuts: list[int] = []
+
+
+class PassScanList(_Model):
+    scans: list[PassScanSummary]
+
+
+class DeleteScanResult(_Model):
+    deleted: Annotated[str, Field(min_length=1)]

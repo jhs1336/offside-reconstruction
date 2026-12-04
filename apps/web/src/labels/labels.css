@@ -1,0 +1,74 @@
+.contact-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.contact-labels__timeline {
+  width: 100%;
+  margin: 4px 0 0;
+}
+
+.contact-labels__ticks {
+  display: block;
+  width: 100%;
+  height: 14px;
+  margin: 2px 0 8px;
+}
+
+.contact-labels__ticks-bg {
+  fill: rgba(255, 255, 255, 0.06);
+}
+
+.contact-labels__tick {
+  fill: #ff3b6b;
+  cursor: pointer;
+}
+
+.contact-labels__tick--unsure {
+  fill: #ffb000;
+}
+
+.contact-labels__now {
+  fill: #ffffff;
+}
+
+.contact-labels__kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.contact-labels__kinds button[aria-pressed='true'],
+.contact-labels__list button[aria-pressed='true'] {
+  outline: 2px solid #ff3b6b;
+}
+
+.contact-labels__list {
+  max-height: 320px;
+  overflow: auto;
+  margin: 0 0 8px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.contact-labels__list li {
+  margin: 2px 0;
+}
+
+.contact-labels__list button {
+  width: 100%;
+  text-align: left;
+}
+
+.contact-labels__suggestion {
+  fill: #36c2ff;
+  cursor: pointer;
+}
+
+.contact-labels__suggestion--low {
+  fill-opacity: 0.4;
+}

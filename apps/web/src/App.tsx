@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { CalibrationView } from './calibration/CalibrationView';
 import { DetectionView } from './detection/DetectionView';
+import { ContactLabelView } from './labels/ContactLabelView';
 import { Viewer } from './scene/Viewer';
 import { SelectionView } from './selection/SelectionView';
 import { FrameSelector } from './video/FrameSelector';
 import { SequenceViewer } from './video/SequenceViewer';
 import './App.css';
 
-type AppView = 'frames' | 'sequence' | 'calibration' | 'detection' | 'selection' | 'scene';
+type AppView = 'frames' | 'sequence' | 'calibration' | 'detection' | 'selection' | 'scene' | 'labels';
 
 /**
  * Both views stay mounted so switching keeps their state (the loaded video,
@@ -60,6 +61,13 @@ function App() {
         >
           3D viewer
         </button>
+        <button
+          type="button"
+          aria-pressed={view === 'labels'}
+          onClick={() => setView('labels')}
+        >
+          Contact labels
+        </button>
       </nav>
       <div hidden={view !== 'frames'}>
         <FrameSelector active={view === 'frames'} />
@@ -78,6 +86,9 @@ function App() {
       </div>
       <div hidden={view !== 'scene'}>
         <Viewer active={view === 'scene'} />
+      </div>
+      <div hidden={view !== 'labels'}>
+        <ContactLabelView active={view === 'labels'} />
       </div>
     </>
   );

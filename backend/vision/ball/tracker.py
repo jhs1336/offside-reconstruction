@@ -114,6 +114,9 @@ class TrackedPoint:
     #: Frames to the nearest detection on either side (interpolated points).
     gap_distance: int = 0
     confidence: float = 0.0
+    #: Whether the kick rule took this frame's detection (see the module
+    #: doc): the ball left the constant-velocity gate, kicked or deflected.
+    kick: bool = False
 
 
 @dataclass
@@ -174,9 +177,11 @@ class BallTracker:
         last = seg.filtered[-1]
         prior, f = self.kf.predict(last, warp)
         chosen = self._associate(prior, candidates)
+        kicked = False
         if chosen is None:
             chosen = self._kick(prior, candidates)
             if chosen is not None:
+                kicked = True
                 prior = Gaussian(prior.mean.copy(), prior.cov.copy())
                 prior.cov[2, 2] += s.kick_velocity_std ** 2
                 prior.cov[3, 3] += s.kick_velocity_std ** 2
@@ -187,7 +192,7 @@ class BallTracker:
             self._last_confidence = float(c[4])
             self._coast = 0
             self._flow_run = 0
-            return self._add(seg, k, "detected", prior, post, f, candidate=c)
+            return self._add(seg, k, "detected", prior, post, f, candidate=c, kick=kicked)
 
         # No detection: try to restart elsewhere, then flow, then coast.
         strong = candidates[candidates[:, 4] >= s.restart_threshold] if len(candidates) else candidates
@@ -272,13 +277,14 @@ class BallTracker:
         return self._add(seg, k, "detected", g, g, np.eye(4), candidate=c)
 
     def _add(self, seg: _Segment, k: int, source: str, prior: Gaussian, post: Gaussian, f: np.ndarray,
-             candidate: np.ndarray | None = None) -> TrackedPoint:
+             candidate: np.ndarray | None = None, kick: bool = False) -> TrackedPoint:
         seg.predicted.append(prior)
         seg.filtered.append(post)
         seg.transitions.append(f)
         point = TrackedPoint(k=k, segment=seg.index, source=source, state=post, candidate=candidate,
                              size=self._size, frames_since_detection=self._coast,
-                             confidence=float(candidate[4]) if candidate is not None else self._last_confidence)
+                             confidence=float(candidate[4]) if candidate is not None else self._last_confidence,
+                             kick=kick)
         seg.points.append(point)
         return point
 

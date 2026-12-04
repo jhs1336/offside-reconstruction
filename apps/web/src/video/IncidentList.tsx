@@ -64,7 +64,8 @@ export function IncidentList({ active, selectedId, onOpen }: IncidentListProps) 
                 ) : null}
                 <span className="incident-list__meta">
                   {new Date(item.created_at).toLocaleString()} · {item.point_count} point
-                  {item.point_count === 1 ? '' : 's'}
+                  {item.point_count === 1 ? '' : 's'} ·{' '}
+                  {item.selection_method === 'automatic_candidate_confirmed' ? 'automatic detection' : 'manual selection'}
                 </span>
               </button>
             </li>

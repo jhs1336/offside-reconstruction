@@ -317,6 +317,7 @@ class IncidentStore:
                     frame_index=record.timing.frame_index,
                     note_preview=note[:120],
                     point_count=len(record.annotations.points),
+                    selection_method=record.selection_method,
                 )
             )
         summaries.sort(key=lambda s: s.created_at, reverse=True)

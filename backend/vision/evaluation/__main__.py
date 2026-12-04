@@ -84,6 +84,15 @@ whether the ball is at a person (``ball_benchmark``).
 clips, per source of the track's points (detected, flow, interpolated,
 predicted), against the detector alone (``ball_tracking_benchmark``).
 
+    uv run python -m backend.vision.evaluation pass-detection [--split valid|test] [--ball tracker|truth]
+        [--stage a|ab] [--rule trajectory|interaction|combined] [--tolerance N] [--settings K=V,...]
+        [--sweep "K=A,B;K2=C,D"] [--fit] [--build-poses] [--dump FILE] [--report FILE]
+
+``pass-detection`` scores touch detection (``passes``: breaks in the
+ball's path, and the players' feet and heads at them) against the
+contacts labelled by hand in the "Contact labels" view, on our ball track
+or the annotated ball (``pass_detection_benchmark``).
+
     uv run python -m backend.vision.evaluation teams [--split train|valid|test] [--boxes gt|detections]
         [--clips all|held-out|NAMES] [--variants hue,hue_value,...] [--step N] [--window N]
         [--max-distance D] [--report FILE]
@@ -216,6 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     from .ball_tracking_benchmark import add_arguments as _ball_tracking_arguments
 
     _ball_tracking_arguments(btr)
+    pdt = sub.add_parser("pass-detection", help="Score pass / touch detection on hand-labelled GSR clips.")
+    from .pass_detection_benchmark import add_arguments as _pass_arguments
+
+    _pass_arguments(pdt)
     tst = sub.add_parser("track-start", help="Does starting a low-rated frame's calibration from the camera track help?")
     from .track_start_benchmark import add_arguments as _track_start_arguments
 
@@ -229,6 +242,10 @@ def main(argv: list[str] | None = None) -> int:
         from .ball_tracking_benchmark import main as _ball_tracking
 
         return _ball_tracking(args)
+    if args.command == "pass-detection":
+        from .pass_detection_benchmark import main as _pass_detection
+
+        return _pass_detection(args)
     if args.command == "reid-train":
         from .reid_train import main as _reid_train
 

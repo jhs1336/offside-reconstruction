@@ -1,4 +1,5 @@
 import type { IncidentRecord, IncidentVerification } from './incidents-api';
+import { describeIncidentMethod } from './selection-method';
 import { formatClock } from './timeline';
 
 /** Stored timing, annotations and the reopen check for one incident. */
@@ -40,6 +41,8 @@ export function IncidentDetails({
           {t.measured_frame_rate === null ? 'unknown' : `${t.measured_frame_rate.toFixed(3)} fps`}
           {t.is_variable_frame_rate ? ' · variable' : ''}
         </dd>
+        <dt>Chosen by</dt>
+        <dd>{describeIncidentMethod(incident)}</dd>
         <dt>Saved</dt>
         <dd>{new Date(incident.created_at).toLocaleString()}</dd>
       </dl>

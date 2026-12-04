@@ -93,11 +93,42 @@ class Annotations(_Model):
     coordinate_frame: Literal["source_pixels_top_left"] = "source_pixels_top_left"
 
 
+class CandidateRecord(_Model):
+    """The touch an incident was made from (a pass scan's suggestion,
+    ``backend.vision.passes``), as it was when the user confirmed it."""
+
+    scan_id: str
+    touch_id: str
+    #: The frame the scan suggested, and how sure it was.
+    suggested_frame_index: int
+    suggested_pts: int | None = None
+    confidence: float
+    kind: str
+    part: str | None = None
+    #: The frame chosen minus the one suggested (frames): 0 when the user
+    #: kept the suggestion.
+    offset_frames: int = 0
+    #: Stage 2 (``passes.refine``), when the touch was refined: stage 1's
+    #: frame, the frames it listed (most likely first), and the
+    #: probability it gave the frame chosen (``None``: outside its window).
+    stage1_frame_index: int | None = None
+    candidate_frames: list[int] = []
+    chosen_probability: float | None = None
+
+
+class CandidateInput(_Model):
+    scan_id: Annotated[str, Field(min_length=1, max_length=64)]
+    touch_id: Annotated[str, Field(min_length=1, max_length=64)]
+
+
 class IncidentRecord(_Model):
     schema_version: Literal[1] = SCHEMA_VERSION
     id: str
     created_at: datetime
-    selection_method: Literal["manual_frame_selection"] = "manual_frame_selection"
+    #: ``automatic_candidate_confirmed``: the user chose the frame from a
+    #: touch the pass scan found (``candidate``).
+    selection_method: Literal["manual_frame_selection", "automatic_candidate_confirmed"] = "manual_frame_selection"
+    candidate: CandidateRecord | None = None
     video: VideoRecord
     timing: TimingRecord
     frame_image: FrameImageRecord
@@ -108,6 +139,8 @@ class CreateIncidentRequest(_Model):
     video_id: Annotated[str, Field(min_length=1, max_length=64)]
     pts: int
     annotations: AnnotationsInput = AnnotationsInput()
+    #: The scan's touch the frame was chosen from, if any.
+    candidate: CandidateInput | None = None
 
 
 class IncidentSummary(_Model):
@@ -119,6 +152,7 @@ class IncidentSummary(_Model):
     frame_index: int
     note_preview: str
     point_count: int
+    selection_method: Literal["manual_frame_selection", "automatic_candidate_confirmed"] = "manual_frame_selection"
 
 
 class IncidentVerification(_Model):
