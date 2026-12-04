@@ -20,15 +20,59 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class RefinedFrame(_Model):
+    """One frame of a candidate's window (``passes.refine``)."""
+
+    frame_index: int
+    #: How likely this is the contact frame (the window's sum to 1).
+    probability: float
+    #: The ball's centre and how it was found: ``detected`` (the
+    #: tracker's), ``weak`` (a weak candidate on the fitted path) or
+    #: ``path`` (where the fitted path puts it; not seen).
+    ball: tuple[float, float] | None = None
+    ball_source: Literal["detected", "weak", "path"] | None = None
+    #: The toucher in this frame, their part nearest the ball, that part's
+    #: nearest keypoint, and its distance from the ball (body heights).
+    toucher_box: Box | None = None
+    part: str | None = None
+    part_point: tuple[float, float] | None = None
+    distance: float | None = None
+    #: How likely the ball's path breaks in this frame (``None``: unknown).
+    break_probability: float | None = None
+    #: The ball-action spotter's "any action" score here.
+    spotter: float | None = None
+
+
+class RefinementRecord(_Model):
+    """Stage 2: every frame of the window around a candidate, ranked."""
+
+    first_frame_index: int
+    last_frame_index: int
+    frames: list[RefinedFrame]
+    #: The frames to step through, most likely first (together at least
+    #: the coverage, at most a few).
+    candidates: list[int]
+    #: The most likely moment of the ball's break (frames, continuous).
+    contact_time: float | None = None
+    #: Weak candidates taken as the ball.
+    weak_detections: int = 0
+    #: Where the frame model's weights come from.
+    model: str = ""
+
+
 class TouchRecord(_Model):
-    #: ``t<frame_index>``: unique within a scan.
+    #: ``t<frame_index>`` (stage 1's frame): unique within a scan.
     id: str
-    #: The contact frame (``frame_source`` says which estimate gave it).
+    #: The contact frame (``frame_source`` says which estimate gave it;
+    #: ``refined``: stage 2's most likely frame).
     frame_index: int
     pts: int | None = None
     time_s: float | None = None
     contact_time: float
-    frame_source: Literal["trajectory", "interaction", "spotter"]
+    frame_source: Literal["trajectory", "interaction", "spotter", "refined"]
+    #: Stage 1's frame, when stage 2 moved it (or kept it).
+    stage1_frame_index: int | None = None
+    refinement: RefinementRecord | None = None
     #: The trajectory's own contact frame (where the ball's paths meet);
     #: ``None`` for a touch the ball-action spotter found alone.
     trajectory_frame_index: int | None = None

@@ -1,6 +1,6 @@
 # Pass detection: every touch of the ball, and the frame it happened
 
-**Date:** 2026-12-02
+**Date:** 2026-12-02; two stages 2026-12-03
 **Scope:** find every moment a player touches the ball in a whole video, or a stretch of it the user picks, before any incident exists. List the touches in time order, each with its contact frame, how likely it is a real touch, and who touched it with what. The user steps through the frames around one and creates an incident at the frame they choose. The system suggests; the user decides the frame.
 **Code:**
 - [`backend/vision/passes`](../../backend/vision/passes):
@@ -8,7 +8,8 @@
   - `interaction.py`: the players' feet and heads at a break (Approach B);
   - `spotter.py`: the ball-action spotter, T-DEED (Approach C), vendored in [`third_party/tdeed`](../../third_party/tdeed) (GPL-3.0);
   - `scoring.py`: the touch model, pass or touch, the contact-frame rule;
-  - `touches.py`: A, B, C and scoring together (`find_touches`);
+  - `touches.py`: A, B, C and scoring together (`find_touches`, stage 1), and stage 2 over its touches (`refine_touches`);
+  - `refine.py`: stage 2, each candidate's window ranked frame by frame (the frame model in `frame_model.json`);
   - `pipeline.py`: the chunked scan of a stretch of video;
   - `labels.py`: the hand-labelled contacts (ground truth);
   - `models.py`: `TouchRecord`, `ScanChunk`.
@@ -21,19 +22,68 @@
   - `backend/api/contact_labels.py`: the labelling tool's routes;
   - `incident_models.py`: `CandidateRecord`, the touch an incident was made from.
 - UI:
-  - **Frame selection** tab: the "Find passes" panel (`apps/web/src/passes/`), the touch strip under the timeline, the suggested contact drawn on the frame;
+  - **Frame selection** tab, **Automatic detection** mode: the "Find passes" panel and the suggested touch's review (`apps/web/src/passes/`), the touch strip under the timeline, the suggested contact drawn on the frame;
   - **Contact labels** tab: `apps/web/src/labels/`.
+
+**Two stages** (since 2026-12-03, [below](#two-stages-candidates-then-the-contact-frame)): stage 1 finds the candidates in the whole stretch from all three approaches together; stage 2 ranks every frame around each candidate, and lists the few most likely for the user to check and confirm.
 
 **Status:** implemented and tested. **First measurements (2026-12-03)** on the first three labelled `valid` clips (32 contacts) are below ("Results on the first labels"). The touch models are now fitted on those three clips. Three clips is little: the numbers will move as more are labelled, and `test` is not yet scored.
 
 ## What the user sees
 
-1. In **Frame selection**, load a video. In **Find passes**, set a start and end on the frames (or tick "The whole video") and press **Scan for passes**. The scan runs in the background in chunks of 30 s. Touches appear as each chunk finishes, and the scan can be stopped and resumed.
+**Frame selection** offers two ways to choose an incident's analysis frame, picked at the top once a video is loaded:
+
+- **Manual selection**: the user pauses the video on the exact frame, selects it, checks the frames either side and confirms it.
+- **Automatic detection**: the steps below. The system finds candidate passes and recommends the contact frame; the user confirms it or a frame beside it.
+
+Each mode shows only its own tools. The confirmed frame is annotated and saved the same way in both, and the "Analysis frame" panel, the stored incident and the incident list say which way it was chosen. Switching modes starts the choice again; when a confirmed frame is not saved yet, the user is asked first.
+
+1. In **Frame selection**, load a video and choose **Automatic detection**. In **Find passes**, set a start and end on the frames (or tick "The whole video") and press **Scan for passes**. The scan runs in the background in chunks of 30 s. Touches appear as each chunk finishes, and the scan can be stopped and resumed.
 2. Every touch found is listed **in time order**, not ranked: a stretch holds many passes, and each one is a result of its own. Each shows its time, whether it looks like a **pass** (the ball left fast) or a **touch** (a dribble, a first touch), the body part and the confidence. The less likely ones (below 30%) are hidden until "Show less likely" is ticked: missing the touch that matters is worse than showing one too many. "Passes only" hides the other touches.
-3. Clicking a touch (in the list or on the strip under the timeline) goes to its contact frame and selects it. The contact strip shows the frames either side. The frame shows where the ball's paths meet (a ring) and the player who most likely touched it (a box), for three frames either side.
-4. The user steps to the contact frame they judge right, selects it and confirms it, then saves. The new incident records that it came from this suggestion: `selection_method: "automatic_candidate_confirmed"`, and `candidate` holds the scan, the touch, the frame suggested, its confidence and `offset_frames` (chosen minus suggested). The backend fills these from the stored scan, not from the client. This is recorded only when the frame confirmed is within 25 frames of the touch.
+3. Clicking a touch (in the list or on the strip under the timeline) goes to its recommended (most likely) contact frame. Under the timeline, the **suggested touch** panel names it, and **Contact frame candidates** shows a bar per frame of its window (how likely each is the contact frame) and lists the two to four most likely with what each shows ("right foot 0.03 body heights from the ball · ball seen · path breaks here"). The contact strip's thumbnails carry the same percentages. Over the frame, within the window: the ball in every frame (filled where detected, dashed where seen faintly, hollow where only its path puts it), the toucher's box, and a line from their nearest foot or head to the ball.
+4. The user steps through the listed frames (**Show**) and those either side, and presses **Use this frame** on the right one, or **Use the frame on screen** for any other frame of the window, then saves. A frame outside the window is not this suggestion's: the panel says so and points to Manual selection. The new incident records that it came from this suggestion: `selection_method: "automatic_candidate_confirmed"`, and `candidate` holds the scan, the touch, the frame suggested, its confidence and `offset_frames` (chosen minus suggested), and from stage 2 stage 1's frame, the frames listed and the probability given to the frame chosen. Confirmed incidents are therefore labels too: the frame model can later be checked on them. The backend fills these from the stored scan, not from the client. The confirmed frame keeps the touch it was confirmed from, so choosing another touch before saving cannot credit the wrong one.
 
 Picking out *the* pass the offside question is about is not attempted. That needs the offside reconstruction at every touch: for example, a forward pass with a team-mate beyond the second-last defender. It is a next step.
+
+## Two stages: candidates, then the contact frame
+
+**Stage 1, candidates** (`touches.find_touches`): the whole stretch, with all three approaches together rather than one chosen. The ball is detected and tracked in every frame (A), and its path's breaks are candidates. The people's feet and heads are looked at around each (B), and T-DEED's score is taken at each (C). T-DEED's own peaks with no break near them are candidates too. The touch model weighs all of it into a confidence. Stage 1's frame comes from the ball's path alone.
+
+**Stage 2, the contact frame** (`refine.py`), for every candidate: a window of 4 frames either side of stage 1's frame.
+
+1. **The ball at the video's frame rate, weak detections included.** The detector already ran on every frame, but the tracker drops weak candidates, and around a kick the ball is often weak: blurred, at the feet, half hidden. Stage 1's two fitted paths (before and after the touch) predict the ball in each frame within 8 of the contact. A candidate down to score 0.1 within 2.5 ball sizes of the prediction (at least 12 px, plus 1.5 px per frame from the contact) is taken as the ball. A ball at rest before a kick is found this way too: its path before is the contact point.
+2. **Where the path breaks, as a distribution.** On one fixed set of detections (4 each side, plus the window), straight broken paths are fitted at every moment on a tenth-of-a-frame grid. Each fit's squared error, in units of the detection noise, is a likelihood, so every frame gets the probability that the break falls in it. With fewer than two detections on a side it is unknown.
+3. **The toucher's foot, frame by frame.** The person whose foot, head or body comes nearest the ball anywhere in the window is followed through it by box overlap. In each frame the distance from their nearest part to the ball is measured, in body heights; where the ball was not seen, its fitted path is used.
+4. **The spotter's score** in the frame and the next (it peaks a frame late).
+
+A **frame model** (`FrameModel`, a softmax over the window's frames) turns seven numbers per frame into probabilities:
+
+- the log of the break's probability;
+- the distance above the window's nearest (capped at 0.5 body heights);
+- whether it is the nearest frame;
+- whether the ball was seen;
+- the spotter's score here and in the next frame;
+- the distance from stage 1's frame.
+
+It is fitted on the labelled `valid` clips (`--fit-frames`, L2 penalty 5) and saved in `backend/vision/passes/frame_model.json`. The most likely frame becomes the touch's frame (`frame_source: "refined"`, stage 1's kept as `stage1_frame_index`). The frames that together hold 90% of the probability, at most four, are listed.
+
+**Which frame of the contact** (decided 2026-12-03): the **middle** one. A contact usually shows in about three frames: the foot arriving at the ball, the main contact, and the ball leaving. The main contact, the middle frame, is the one wanted; with two frames, the earlier; with one, that one. This is the labels' rule, and the frame model learns it from them. Features meant to pick the *first* frame of contact (the first frame with a foot within 0.08 body heights of the ball) made the model worse on these labels (results below), as they should for this rule.
+
+**Cost:** nothing much. Stage 2's window is the frames whose people stage 1 already detects (now 5 either side of each candidate, was 4). The weak detections come from the detector's stored candidates, with no network run again. The ranking takes milliseconds.
+
+### Why stage 1 keeps the ball at the full frame rate
+
+Stage 1 could run the ball detector on every second frame, or let the spotter choose where to look. On the three labelled clips (32 contacts), matched within 3 frames:
+
+| Stage 1 signal | Candidates | Contacts found |
+|---|---|---|
+| T-DEED's peaks (≥ 0.1) | 73 | 23 |
+| Ball path, every frame | 97–115 | 30–31 |
+| Ball path, every 2nd frame | 141–157 | 29 |
+| Ball path, every 3rd frame | 155–162 | 21 |
+| Every 2nd frame + T-DEED's peaks | 207–223 | 29 |
+
+The ball at half rate loses contacts and adds noise breaks. T-DEED's scores stay above 0.1 for 64–79% of these clips' frames (with 6 frames either side), so it cannot narrow the search much: GSR clips are busy. It could on a whole match with its dead time, which is not measured. So the ball stays at full rate, and stage 2 looks harder only around candidates.
 
 ## Design
 
@@ -103,8 +153,9 @@ A scan runs in chunks of 750 frames (30 s at 25 fps), each with 50 frames of ove
 2. **Ball:** detection and tracking on every frame. This is the expensive part, about 0.2 s per frame.
 3. **Spotter:** the same decoded frames go to the ball-action spotter, when it can load (about 0.07 s per frame). Its scores are stored with the chunk.
 4. **Breaks:** found in the ball's path.
-5. **People and keypoints:** only in the frames within 4 of each break and each strong spotter peak (6 more back for an onset). There are about 30 breaks per 30 s, so roughly 270 frames at about 0.5 s each (detector and pose).
-6. **Scoring:** each break becomes a touch, and each lone spotter peak.
+5. **People and keypoints:** only in the frames within 5 of each break and each strong spotter peak (6 more back for an onset): stage 1's interaction and stage 2's window. There are about 30 breaks per 30 s, so roughly 270 frames at about 0.5 s each (detector and pose).
+6. **Scoring:** each break becomes a touch, and each lone spotter peak (stage 1).
+7. **Stage 2:** each touch's window ranked (`ScanSettings.stage2`, on by default). The weak candidates come from the chunk's stored ball detections.
 
 The scan reads frames through its own reader and a 96 MiB cache, so it does not push out the frames being viewed. It shares the ball detector, the people detector and the pose network with the other jobs.
 
@@ -122,7 +173,7 @@ Labels are stored in `data/labels/contacts/gsr/<split>/<clip>.json`.
 **Convention** (`labels.py`):
 
 - **A contact** is every time a player plays or touches the ball: a pass, shot, cross, dribbling touch, first touch, header, block or deflection off the body, a keeper's save or catch, or a throw-in. A bounce off the ground or post is not a contact.
-- **Which frame ("frame 2"):** the frame the offside line would be drawn on: the one where the foot or head is on the ball, between the frame before the kick (foot arriving) and the frame after (ball gone). If several frames show it on the ball (a push, a trap), the middle one (of two, the earlier). If none shows it (the touch fell between frames, or was hidden), the frame nearest the moment of contact; then "seen" is unticked. This replaced an earlier "first frame showing contact" rule before any clip was labelled; for a kick, which lasts about 10 ms against 40 ms between frames, the two are usually the same frame.
+- **Which frame ("frame 2"):** the frame the offside line would be drawn on: the one where the foot or head is on the ball, between the frame before the kick (foot arriving) and the frame after (ball gone). If several frames show it on the ball, the middle one (of two, the earlier): a contact usually shows in about three (foot arriving, main contact, ball leaving), and the main one is wanted (confirmed by the user 2026-12-03). If none shows it (the touch fell between frames, or was hidden), the frame nearest the moment of contact; then "seen" is unticked. This replaced an earlier "first frame showing contact" rule before any clip was labelled.
 - **Body part:** foot, head, body, hand or unknown.
 - **Unsure:** tick it when unsure it was a touch, or unsure of the frame to within one. Unsure contacts are left out of the scores; a detection there is neither right nor wrong.
 - **Toucher:** click the player who touched the ball, giving their GSR track ID.
@@ -136,7 +187,7 @@ The tab shows GSR's own boxes and ball, and the annotated ball's path over the 1
 uv run --no-sync python -m backend.vision.evaluation pass-detection --split valid --suggest
 ```
 
-into `data/labels/contacts/gsr-suggestions/<split>/<clip>.json` (they are not labels). Suggestions are often a frame or two off, so the labeller steps to frame 2 and marks it there; a label within 3 frames takes the suggestion up. X dismisses one that is not a touch, and the dismissal is saved. They start hidden on `test` clips, so that the clips the detector is scored on are labelled without its hints; on `valid` they are shown, and a box hides them.
+into `data/labels/contacts/gsr-suggestions/<split>/<clip>.json` (they are not labels). With `--refine` their frames are stage 2's most likely (the `valid` suggestions were made so on 2026-12-03). Suggestions are often a frame or two off, so the labeller steps to frame 2 and marks it there; a label within 3 frames takes the suggestion up. X dismisses one that is not a touch, and the dismissal is saved. They start hidden on `test` clips, so that the clips the detector is scored on are labelled without its hints; on `valid` they are shown, and a box hides them.
 
 **Frames looked at** are recorded (`seen`), and the clip list shows the share. Ticking "complete" with frames never looked at shows a warning, because a touch there would count as missed or invented.
 
@@ -158,7 +209,7 @@ into `data/labels/contacts/gsr-suggestions/<split>/<clip>.json` (they are not la
 uv run --no-sync python -m backend.vision.evaluation.pass_cache --split valid    # keypoints, ~0.26 s/frame
 uv run --no-sync python -m backend.vision.evaluation pass-detection --split valid [--ball tracker|truth]
     [--stage a|ab|s] [--spotter] [--rule trajectory|interaction|combined|spotter] [--tolerance 2] [--settings K=V,...]
-    [--sweep "min_gain=4,6,8;noise_px=2,3"] [--fit] [--dump FILE] [--report FILE]
+    [--sweep "min_gain=4,6,8;noise_px=2,3"] [--fit] [--refine] [--fit-frames] [--dump FILE] [--report FILE]
 ```
 
 **Inputs:**
@@ -221,6 +272,42 @@ So the spotter earns its place as evidence for the touch model. All four models 
 
 **The app, re-scanning `leicester_60s.mkv` frames 196–360** with every model: 14 touches, **4 shown** (before: 13, nearly all shown). These are passes at 245 and 326, and touches at 281 and 346. The rest, including the doubtful "body" touches, are hidden under "Show less likely". The spotter is quiet on this video (0.1–0.2 near the touches).
 
+## Results of the two stages (2026-12-03)
+
+The same three labelled clips. Stage 1 is `ab` with the spotter (the app's). The frame model is fitted on the touches whose stage 1 frame is within 3 frames of a label: 31 of the 32 contacts. Reports in `data/reports/passes/round4/`.
+
+**Leaving one clip out** (`--fit-frames`: fitted on two clips, scored on the third):
+
+| | Exact | Within 1 | Label among the frames listed | Frames listed |
+|---|---|---|---|---|
+| Stage 1's frame (same windows) | 61% | 90% | – | 1 |
+| Stage 2's most likely | 65% | 97% | 97% | 3.2 |
+
+**Feature sets tried** (same protocol, 31 windows, exact / within 1 / listed):
+
+| Features | L2 1 | L2 5 |
+|---|---|---|
+| The seven above | 19 / 30 / 25 | 20 / 30 / 30 |
+| Break and stage 1's frame only | 19 / 29 / 28 | – |
+| Without the break | 18 / 28 / 27 | – |
+| "First touching", local minimum and distance instead of nearest and gap | 16 / 29 / 26 | 17 / 30 / 30 |
+| Every feature | 15 / 30 / 25 | 16 / 30 / 29 |
+
+Without weak detections the seven gave 21 / 29 / 26. That is within the noise of 31 windows, and on Leicester (below) the weak detections were on the ball, so they stay.
+
+**What each signal says alone**, its most likely frame against the label (31 windows):
+
+- the break: 18 exact, 28 within 1;
+- the toucher's nearest frame: 17 exact, 24 within 1. It fails when the ball stays at the feet (dribbles), where the distance is flat;
+- the spotter's peak: 5 exact; mostly 1 to 4 frames late.
+
+**So:** on 31 contacts, stage 2's top frame is hardly more often exact than stage 1's. It is exact for one more (20 against 19) and within one frame more often (97% against 90%), and its list of about three frames holds the labelled frame 97% of the time. That list is what the user steps through. The frame model has 7 weights fitted on 31 windows; refit it as more clips are labelled (`--fit-frames`).
+
+**The app, `leicester_60s.mkv` frames 196–360** (real models, 107 s including loading them): the same 4 likely touches as before, each with its frames ranked.
+
+- **The pass at 245:** the tracker had missed 7 frames of the ball, and stage 2's weak detections were all on the ball (checked by eye). By eye the left foot reaches the ball at 246–247. Stage 2 lists 245 (45%), 246 (36%), 247 (6%): the right frame is listed, but second.
+- **The first touch at 346–347:** by eye the ball reaches the receiver's foot at 347. Stage 2 lists 347 (48%), then 346 (41%).
+
 ## Approach C: action recognition
 
 **What exists:**
@@ -273,6 +360,7 @@ By eye, Leicester frames 304–328 are one player dribbling with the camera foll
 
 ## Next steps
 
+0. **Stage 2's frame model:** refit with `--fit-frames` after each batch of labels.
 1. **Label** 5 `valid` clips in the Contact labels tab, with the suggestions; then the other 10, then about 16 `test` clips (suggestions hidden). Optionally relabel one clip later with suggestions hidden, to measure the labeller's own ±1-frame consistency: the floor for the detector.
 2. **Tune on `valid`:**
    - the frame bias first: sweep `frame_offset` (0.5–1.5) and the rule (`--rule`), reading the signed error by source;

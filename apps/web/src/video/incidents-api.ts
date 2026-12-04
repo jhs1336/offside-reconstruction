@@ -92,6 +92,7 @@ export interface IncidentSummary {
   readonly frame_index: number;
   readonly note_preview: string;
   readonly point_count: number;
+  readonly selection_method?: IncidentRecord['selection_method'];
 }
 
 export interface IncidentVerification {
@@ -113,6 +114,10 @@ export interface IncidentCandidate {
   readonly part: string | null;
   /** The frame chosen minus the one suggested. */
   readonly offset_frames: number;
+  /** Stage 2, when the touch's frames were ranked: stage 1's frame, the frames listed and the chosen one's probability. */
+  readonly stage1_frame_index?: number | null;
+  readonly candidate_frames?: readonly number[];
+  readonly chosen_probability?: number | null;
 }
 
 export function createIncident(

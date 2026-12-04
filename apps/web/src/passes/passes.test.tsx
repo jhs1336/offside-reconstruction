@@ -1,7 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { formatDuration, visibleTouches, type PassScanStatus, type TouchRecord } from './pass-scan-api';
+import {
+  evidenceLabel,
+  formatDuration,
+  recommendedFrame,
+  refinedFrame,
+  touchWindow,
+  visibleTouches,
+  type PassScanStatus,
+  type RefinedFrame,
+  type TouchRecord,
+} from './pass-scan-api';
+import { CandidateReview } from './CandidateReview';
 import { PassScanPanel } from './PassScanPanel';
+import { RefinementPanel } from './RefinementPanel';
 import { TouchOverlay } from './TouchOverlay';
 import { TouchStrip } from './TouchStrip';
 import type { PassScans } from './use-pass-scans';
@@ -140,9 +152,9 @@ describe('TouchStrip and TouchOverlay', () => {
   });
 
   it('labels the suggested contact and its neighbours', () => {
-    const { rerender } = render(<TouchOverlay width={1920} height={1080} touch={TOUCHES[0]} offset={0} />);
+    const { rerender } = render(<TouchOverlay width={1920} height={1080} touch={TOUCHES[0]} frame={50} />);
     expect(screen.getByText('Suggested contact · right foot')).toBeTruthy();
-    rerender(<TouchOverlay width={1920} height={1080} touch={TOUCHES[0]} offset={-2} />);
+    rerender(<TouchOverlay width={1920} height={1080} touch={TOUCHES[0]} frame={48} />);
     expect(screen.getByText('-2 from suggestion · right foot')).toBeTruthy();
   });
 
@@ -154,7 +166,7 @@ describe('TouchStrip and TouchOverlay', () => {
       action: 'HIGH PASS',
       spotter_score: 0.81,
     });
-    render(<TouchOverlay width={1920} height={1080} touch={alone} offset={0} />);
+    render(<TouchOverlay width={1920} height={1080} touch={alone} frame={70} />);
     expect(screen.getByText('Suggested contact · High pass · right foot')).toBeTruthy();
     expect(screen.queryByTestId('touch-point')).toBeNull();
   });
@@ -171,5 +183,114 @@ describe('TouchStrip and TouchOverlay', () => {
       />,
     );
     expect(screen.getByText(/Cross · right foot/)).toBeTruthy();
+  });
+});
+
+const refined = (frame: number, probability: number, change: Partial<RefinedFrame> = {}): RefinedFrame => ({
+  frame_index: frame,
+  probability,
+  ball: [100 + frame, 200],
+  ball_source: 'detected',
+  toucher_box: [80, 100, 120, 220],
+  part: 'right_foot',
+  part_point: [98 + frame, 205],
+  distance: 0.05,
+  break_probability: 0.1,
+  spotter: 0.2,
+  ...change,
+});
+
+const RANKED = touch(50, {
+  frame_source: 'refined',
+  stage1_frame_index: 51,
+  refinement: {
+    first_frame_index: 48,
+    last_frame_index: 52,
+    frames: [
+      refined(48, 0.02),
+      refined(49, 0.18, { ball_source: 'weak' }),
+      refined(50, 0.7, { break_probability: 0.8, distance: 0.01 }),
+      refined(51, 0.08, { ball_source: 'path' }),
+      refined(52, 0.02, { part: null, part_point: null, distance: null, toucher_box: null }),
+    ],
+    candidates: [50, 49, 51],
+    contact_time: 49.8,
+    weak_detections: 1,
+    model: 'fitted',
+  },
+});
+
+describe('Stage 2: ranked contact frames', () => {
+  it('lists the most likely frames with what each shows, and shows or confirms one', () => {
+    const onShow = vi.fn();
+    const onUse = vi.fn();
+    render(<RefinementPanel touch={RANKED} current={50} confirmed={null} onShow={onShow} onUse={onUse} />);
+    expect(screen.getByText('Frame 51 · 70%')).toBeTruthy();
+    expect(screen.getByText('Frame 50 · 18%')).toBeTruthy();
+    expect(screen.getByText(/right foot 0.01 body heights from the ball · ball seen · path breaks here \(80%\)/)).toBeTruthy();
+    expect(screen.getByText(/ball seen faintly/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^Frame \d+: \d+%$/ })).toHaveLength(5);
+    fireEvent.click(screen.getByRole('button', { name: 'Frame 49: 2%' }));
+    expect(onShow).toHaveBeenCalledWith(48);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Use this frame' })[1]);
+    expect(onUse).toHaveBeenCalledWith(49);
+    expect(screen.getByText(/Found first at frame 52; 1 faint ball detections used/)).toBeTruthy();
+  });
+
+  it('marks the confirmed frame, and says when a touch has no ranked frames', () => {
+    const { rerender } = render(
+      <RefinementPanel touch={RANKED} current={49} confirmed={50} onShow={vi.fn()} onUse={vi.fn()} />,
+    );
+    expect(screen.getByRole('button', { name: 'Confirmed' })).toBeTruthy();
+    rerender(<RefinementPanel touch={TOUCHES[0]} current={50} confirmed={null} onShow={vi.fn()} onUse={vi.fn()} />);
+    expect(screen.getByText(/one suggested frame only/)).toBeTruthy();
+  });
+
+  it("draws the window's ball, the toucher's part and the line between them", () => {
+    render(<TouchOverlay width={1920} height={1080} touch={RANKED} frame={49} />);
+    expect(screen.getByText('-1 from the most likely · 18% · right foot')).toBeTruthy();
+    const balls = screen.getAllByTestId('window-ball');
+    expect(balls.map((b) => b.getAttribute('data-source'))).toEqual(['detected', 'weak', 'detected', 'path', 'detected']);
+    expect(screen.getByTestId('contact-line')).toBeTruthy();
+  });
+
+  it('finds a frame of the window and describes it', () => {
+    expect(refinedFrame(RANKED, 47)).toBeNull();
+    expect(refinedFrame(RANKED, 51)?.ball_source).toBe('path');
+    expect(refinedFrame(TOUCHES[0], 50)).toBeNull();
+    expect(evidenceLabel(refined(52, 0.1, { part: null, distance: null, ball_source: null }))).toBe(
+      'toucher not seen · no ball',
+    );
+  });
+});
+
+describe('Automatic detection: reviewing a suggested touch', () => {
+  it("confirms the frame on screen within the touch's frames, and points elsewhere to manual selection", () => {
+    const onUse = vi.fn();
+    const onShow = vi.fn();
+    const { rerender } = render(
+      <CandidateReview touch={RANKED} timeline={timeline} current={52} confirmed={null} onShow={onShow} onUse={onUse} />,
+    );
+    expect(screen.getByText('Suggested pass at 00:02.000')).toBeTruthy();
+    expect(screen.getByText('On screen: frame 53, +2 from the recommended')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Use the frame on screen' }));
+    expect(onUse).toHaveBeenCalledWith(52);
+    rerender(
+      <CandidateReview touch={RANKED} timeline={timeline} current={60} confirmed={null} onShow={onShow} onUse={onUse} />,
+    );
+    expect(screen.getByText(/Frame 61 is outside this suggestion's frames \(49–53\)\. For a frame elsewhere, use Manual selection\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Use the frame on screen' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the recommended frame' }));
+    expect(onShow).toHaveBeenCalledWith(50);
+  });
+
+  it('recommends the frame of a touch whose frames were not ranked', () => {
+    const onUse = vi.fn();
+    render(<CandidateReview touch={TOUCHES[0]} timeline={timeline} current={50} confirmed={null} onShow={vi.fn()} onUse={onUse} />);
+    expect(screen.getByText('Recommended contact frame: frame 51')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Use this frame' }));
+    expect(onUse).toHaveBeenCalledWith(50);
+    expect(touchWindow(TOUCHES[0])).toEqual({ first: 47, last: 53 });
+    expect(recommendedFrame(RANKED)).toBe(50);
   });
 });

@@ -109,7 +109,16 @@ def test_scan_finds_the_kick_and_makes_an_incident(client: TestClient) -> None:
     assert len(kicks) == 1, touches
     kick = kicks[0]
     assert abs(kick["frame_index"] - KICK) <= 1 and kick["pts"] == pts[kick["frame_index"]]
-    assert kick["frame_source"] == "trajectory" and kick["part"] is None
+    assert kick["frame_source"] == "refined" and kick["part"] is None
+    # Stage 2: the window's frames ranked, the most likely made the touch's frame.
+    refined = kick["refinement"]
+    assert kick["stage1_frame_index"] is not None and kick["id"] == f"t{kick['stage1_frame_index']}"
+    frames = [f["frame_index"] for f in refined["frames"]]
+    assert frames == list(range(refined["first_frame_index"], refined["last_frame_index"] + 1))
+    assert sum(f["probability"] for f in refined["frames"]) == pytest.approx(1.0, abs=1e-3)
+    assert refined["candidates"][0] == kick["frame_index"] and all(f in frames for f in refined["candidates"])
+    assert all(f["ball_source"] == "detected" for f in refined["frames"])
+    assert body["record"]["settings"]["frame_model"]
     assert [s["id"] for s in client.get(base).json()["scans"]] == [scan_id]
 
     # Confirm a frame next to the suggestion: a new incident records where it came from.
@@ -120,11 +129,17 @@ def test_scan_finds_the_kick_and_makes_an_incident(client: TestClient) -> None:
     incident = made.json()
     assert incident["selection_method"] == "automatic_candidate_confirmed"
     assert incident["candidate"]["touch_id"] == kick["id"] and incident["candidate"]["offset_frames"] == 1
+    assert incident["candidate"]["stage1_frame_index"] == kick["stage1_frame_index"]
+    assert incident["candidate"]["candidate_frames"] == refined["candidates"]
+    by_frame = {f["frame_index"]: f["probability"] for f in refined["frames"]}
+    assert incident["candidate"]["chosen_probability"] == by_frame.get(chosen)
     bad = client.post("/api/incidents", json={"video_id": video_id, "pts": pts[5],
                                               "candidate": {"scan_id": scan_id, "touch_id": "t999"}})
     assert bad.status_code == 422
     plain = client.post("/api/incidents", json={"video_id": video_id, "pts": pts[5]}).json()
     assert plain["selection_method"] == "manual_frame_selection" and plain["candidate"] is None
+    methods = {item["id"]: item["selection_method"] for item in client.get("/api/incidents").json()}
+    assert methods == {incident["id"]: "automatic_candidate_confirmed", plain["id"]: "manual_frame_selection"}
 
     assert client.delete(f"{base}/{scan_id}").json() == {"deleted": scan_id}
     assert client.get(f"{base}/{scan_id}").status_code == 404
@@ -169,7 +184,7 @@ def test_the_spotter_gives_the_frame_and_the_action(client: TestClient) -> None:
     spotter = Spotter(_spotter_network, {"model": "stub"}, clip=8, step=2, size=(W, H))
     client.app.state.pass_scans = PassScanService(  # type: ignore[attr-defined]
         ball_detector=lambda: (detector, 0.5, None),
-        settings=ScanSettings(chunk_frames=25, overlap=10, rule="spotter"), spotter=lambda: spotter)
+        settings=ScanSettings(chunk_frames=25, overlap=10, rule="spotter", stage2=False), spotter=lambda: spotter)
     video_id, _ = _video(client)
     base = f"/api/videos/{video_id}/pass-scans"
     scan_id = client.post(base, json={"players": False}).json()["scan"]["id"]

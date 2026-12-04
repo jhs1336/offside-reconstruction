@@ -1,8 +1,16 @@
-"""Touches in a run of frames: trajectory breaks, checked against the
-players' feet and heads and the ball-action spotter, scored
+"""Touches in a run of frames, in two stages.
+
+**Stage 1, candidates** (``find_touches``): trajectory breaks, checked
+against the players' feet and heads and the ball-action spotter, scored
 (``trajectory``, ``interaction``, ``spotter``, ``scoring``); and the
-spotter's peaks with no break near them. The app's scan and the
-benchmark both call ``find_touches``.
+spotter's peaks with no break near them.
+
+**Stage 2, the contact frame** (``refine_touches``): each candidate's
+window looked at frame by frame (``refine``), its frames ranked by how
+likely each is the contact frame; the most likely becomes the touch's
+frame.
+
+The app's scan and the benchmark both call these.
 """
 
 from __future__ import annotations
@@ -12,6 +20,7 @@ from collections.abc import Callable
 import numpy as np
 
 from .interaction import InteractionSettings, PersonPose, interact
+from .refine import FrameModel, RefineSettings, refine
 from .scoring import SPOTTER_RADIUS, FrameRule, Touch, TouchModel, score, spotter_touch
 from .spotter import SpotterScores
 from .trajectory import BallObservations, TrajectoryEvent, TrajectorySettings, detect_events
@@ -96,4 +105,26 @@ def find_touches(observations: BallObservations, people: People = None,
             if people is not None and not callable(people) and point is not None:
                 found = interact(float(p), point, (0.0, 0.0), people, warps, ball, interaction)
             touches.append(spotter_touch(p, spotter.evidence(p, 0), point, found))
+    return sorted(touches, key=lambda t: t.frame)
+
+
+def refine_touches(touches: list[Touch], observations: BallObservations, people: People = None, candidates=None,
+                   spotter: SpotterScores | None = None, settings: RefineSettings | None = None,
+                   model: FrameModel | None = None, trajectory: TrajectorySettings | None = None,
+                   interaction: InteractionSettings | None = None, min_confidence: float = 0.0) -> list[Touch]:
+    """Stage 2 for every touch at least ``min_confidence``: its window's
+    frames ranked (``refine.refine``), and the most likely one made its
+    frame (``frame_source`` "refined"; stage 1's kept in
+    ``stage1_frame``). ``candidates``: every ball candidate per frame,
+    indexed like ``observations``. In time order."""
+    for t in touches:
+        if t.confidence < min_confidence:
+            continue
+        around = (people(t.event) if t.event is not None else None) if callable(people) else people
+        r = refine(t.frame, t.event, observations, around, candidates, spotter, settings, model, trajectory,
+                   interaction)
+        if r is None:
+            continue
+        t.refinement, t.stage1_frame = r, t.frame
+        t.frame, t.frame_source = r.best, "refined"
     return sorted(touches, key=lambda t: t.frame)

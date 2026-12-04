@@ -10,6 +10,8 @@ interface ContactStripProps {
   readonly current: number;
   readonly radius: number;
   readonly onPick: (position: number) => void;
+  /** How likely each position is the contact frame (a suggested touch's ranked frames), shown on its thumbnail. */
+  readonly probabilities?: ReadonlyMap<number, number>;
 }
 
 function offsetLabel(offset: number): string {
@@ -29,6 +31,7 @@ export function ContactStrip({
   current,
   radius,
   onPick,
+  probabilities,
 }: ContactStripProps) {
   const positions = contactWindow(centre, radius, timeline.pts.length);
   const centreTime = timeline.times[centre];
@@ -42,6 +45,7 @@ export function ContactStrip({
           const classes = ['contact-strip__frame'];
           if (offset === 0) classes.push('contact-strip__frame--selected');
           if (p === current) classes.push('contact-strip__frame--current');
+          const probability = probabilities?.get(p);
           return (
             <li key={p}>
               <button
@@ -58,6 +62,9 @@ export function ContactStrip({
                   draggable={false}
                 />
                 <span className="contact-strip__offset">{offsetLabel(offset)}</span>
+                {probability !== undefined ? (
+                  <span className="contact-strip__probability">{`${Math.round(probability * 100)}%`}</span>
+                ) : null}
                 <span className="contact-strip__time">{formatClock(timeline.times[p])}</span>
                 <span className="contact-strip__delta">
                   {offset === 0 ? 'PTS ' + timeline.pts[p] : `${deltaMs > 0 ? '+' : ''}${deltaMs} ms`}

@@ -22,8 +22,14 @@ For each chunk:
    frames around each break and each strong spotter peak
    (``people_frames`` either side; further back for an onset): the
    expensive part runs where it matters.
-5. Each break is scored as a **touch**, and each spotter peak with no
-   break near it becomes one (``touches.find_touches``).
+5. **Stage 1**: each break is scored as a **touch** (a candidate), and
+   each spotter peak with no break near it becomes one
+   (``touches.find_touches``).
+6. **Stage 2**: each candidate's window (``refine.radius`` frames either
+   side, the same frames whose people were detected) is looked at frame
+   by frame: the ball at the video's frame rate, weak detections on its
+   fitted paths included, and the toucher's foot; every frame is given a
+   probability of being the contact frame (``touches.refine_touches``).
 """
 
 from __future__ import annotations
@@ -39,10 +45,11 @@ from ..ball.pipeline import track_ball
 from ..detection import PERSON_CLASSES
 from ..tracking import source_frames
 from .interaction import InteractionSettings, PersonPose
-from .models import ScanChunk, SpotterRecord, TouchRecord
+from .models import RefinedFrame, RefinementRecord, ScanChunk, SpotterRecord, TouchRecord
+from .refine import FrameModel, RefineSettings
 from .scoring import DEFAULT_THRESHOLD, FrameRule, Touch, TouchModel
 from .spotter import Spotter, SpotterScores
-from .touches import ONSET_BACK_FRAMES, SPOTTER_ALONE_MIN, find_touches
+from .touches import ONSET_BACK_FRAMES, SPOTTER_ALONE_MIN, find_touches, refine_touches
 from .trajectory import BallObservations, TrajectorySettings, detect_events
 
 Progress = Callable[[str, int, int], None]
@@ -63,6 +70,11 @@ class ScanSettings:
     spotter_alone_min: float = SPOTTER_ALONE_MIN
     trajectory: TrajectorySettings = field(default_factory=TrajectorySettings)
     interaction: InteractionSettings = field(default_factory=InteractionSettings)
+    #: Stage 2 (off: stage 1's frames are kept), for every candidate at
+    #: least ``refine_min_confidence``.
+    stage2: bool = True
+    refine: RefineSettings = field(default_factory=RefineSettings)
+    refine_min_confidence: float = 0.0
 
 
 def chunks(first: int, last: int, size: int) -> list[tuple[int, int]]:
@@ -103,15 +115,29 @@ def observations_of(track: BallTrack, first: int, last: int, fps: float) -> Ball
     return out
 
 
+def ball_candidates(track: BallTrack, first: int, last: int) -> list[np.ndarray]:
+    """Every ball candidate the detector gave in frames ``first..last``,
+    ``(N, 5)`` ``x, y, width, height, score`` each (stage 2 takes weak
+    ones on the ball's fitted path)."""
+    out = [np.zeros((0, 5)) for _ in range(last - first + 1)]
+    for f in track.frames:
+        k = f.frame_index - first
+        if 0 <= k < len(out) and f.detections:
+            out[k] = np.array([[d.x, d.y, d.width, d.height, d.confidence] for d in f.detections], float)
+    return out
+
+
 def people_frames_for(events, first: int, last: int, settings: ScanSettings,
                       peaks: list[int] = ()) -> list[int]:
     """Frames (offsets from ``first``) whose people are needed: around
-    each break, and each spotter peak (offsets too)."""
+    each break, and each spotter peak (offsets too), for stage 1 and for
+    stage 2's window."""
     wanted = set()
     centres = [(int(np.floor(e.time + 0.5)), ONSET_BACK_FRAMES if e.onset else 0) for e in events]
     centres += [(p, 0) for p in peaks]
+    reach = max(settings.people_frames, settings.refine.radius + 1)
     for centre, back in centres:
-        for k in range(centre - settings.people_frames - back, centre + settings.people_frames + 1):
+        for k in range(centre - reach - back, centre + reach + 1):
             if 0 <= k <= last - first:
                 wanted.add(k)
     return sorted(wanted)
@@ -126,14 +152,35 @@ def detect_people(image: np.ndarray, detector, estimator) -> list[PersonPose]:
     return [PersonPose(None, b, p) for b, p in zip(boxes, poses)]
 
 
+def refinement_record(t: Touch, first: int) -> RefinementRecord | None:
+    r = t.refinement
+    if r is None:
+        return None
+
+    def finite(v: float, digits: int = 3) -> float | None:
+        return round(float(v), digits) if v is not None and np.isfinite(v) else None
+
+    frames = [RefinedFrame(frame_index=first + f.frame, probability=f.probability, ball=f.ball,
+                           ball_source=f.ball_source, toucher_box=f.box, part=f.part, part_point=f.part_point,
+                           distance=finite(f.distance), break_probability=finite(f.break_mass),
+                           spotter=finite(f.spotter) if f.spotter is not None else None)
+              for f in r.frames]
+    return RefinementRecord(first_frame_index=frames[0].frame_index, last_frame_index=frames[-1].frame_index,
+                      frames=frames, candidates=[first + f for f in r.candidates],
+                      contact_time=round(first + r.contact_time, 2) if r.contact_time is not None else None,
+                      weak_detections=r.weak, model=str(r.model.get("source") or r.model.get("fitted_at") or ""))
+
+
 def touch_record(t: Touch, first: int, source, threshold: float) -> TouchRecord:
     frame = first + t.frame
+    stage1 = first + (t.stage1_frame if t.stage1_frame is not None else t.frame)
     i = t.interaction
     found = i is not None and np.isfinite(i.distance)
     e = t.event
     return TouchRecord(
-        id=f"t{frame}", frame_index=frame, pts=source.pts(frame), time_s=round(source.time_s(frame), 4),
+        id=f"t{stage1}", frame_index=frame, pts=source.pts(frame), time_s=round(source.time_s(frame), 4),
         contact_time=round(first + t.time, 2), frame_source=t.frame_source,
+        stage1_frame_index=stage1 if t.refinement is not None else None, refinement=refinement_record(t, first),
         trajectory_frame_index=first + e.frame if e is not None else None, point=t.point,
         confidence=t.confidence, shown=t.confidence >= threshold, kind=t.kind,
         onset=e.onset if e is not None else False, part=t.part, toucher_box=t.box,
@@ -153,7 +200,7 @@ def _feeding(frames, stream):
 def scan_chunk(source, first: int, last: int, bounds: tuple[int, int], ball_detector, player_detector, estimator,
                settings: ScanSettings = ScanSettings(), fps: float = 25.0, ball_threshold: float | None = None,
                model: TouchModel | None = None, progress: Progress | None = None,
-               lock=None, spotter: Spotter | None = None) -> ScanChunk:
+               lock=None, spotter: Spotter | None = None, frame_model: FrameModel | None = None) -> ScanChunk:
     """The touches in frames ``first..last`` of ``source`` (a
     ``camera_tracking.FrameSource``), scanned with ``settings.overlap``
     frames either side within ``bounds`` (the whole scan's range).
@@ -199,7 +246,14 @@ def scan_chunk(source, first: int, last: int, bounds: tuple[int, int], ball_dete
         warnings.append("The players were not looked at: touches come from the ball's path alone.")
     touches = find_touches(observations, people, settings.trajectory, settings.interaction, settings.rule, model,
                            spotter=scores, spotter_alone_min=settings.spotter_alone_min)
-    kept = [touch_record(t, a, source, settings.threshold) for t in touches if first <= a + t.frame <= last]
+    if settings.stage2:
+        touches = refine_touches(touches, observations, people, ball_candidates(track, a, b), scores,
+                                 settings.refine, frame_model, settings.trajectory, settings.interaction,
+                                 settings.refine_min_confidence)
+    # A touch belongs to the chunk its stage 1 frame is in (so that one
+    # found in two chunks' overlaps is kept once).
+    kept = [touch_record(t, a, source, settings.threshold) for t in touches
+            if first <= a + (t.stage1_frame if t.stage1_frame is not None else t.frame) <= last]
     record = None
     if scores is not None:
         mine = SpotterScores(a, scores.probs).between(first, last).to_json()

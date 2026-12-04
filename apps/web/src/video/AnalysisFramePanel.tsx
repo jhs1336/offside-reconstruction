@@ -1,7 +1,12 @@
 import type { ReactNode } from 'react';
-import { describeChoice, sameFrame, type FrameChoice } from './timeline';
+import { describeConfirmed, type ConfirmedFrame } from './selection-method';
+import { describeChoice } from './timeline';
 
 interface AnalysisFramePanelProps {
+  readonly confirmed: ConfirmedFrame | null;
+  /** What to do to confirm a frame, shown until one is. */
+  readonly emptyHint: string;
+  readonly onJumpToConfirmed: () => void;
   /** Editor shown once a frame is confirmed. */
   readonly annotationEditor: ReactNode;
   readonly canSave: boolean;
@@ -9,70 +14,39 @@ interface AnalysisFramePanelProps {
   readonly saveMessage: string | null;
   readonly saveError: string | null;
   readonly onSave: () => void;
-  readonly canSelect: boolean;
-  readonly selected: FrameChoice | null;
-  readonly confirmed: FrameChoice | null;
-  readonly contactMode: boolean;
-  readonly contactRadius: number;
-  readonly onSelect: () => void;
-  readonly onConfirm: () => void;
-  readonly onJumpToSelected: () => void;
-  readonly onContactModeChange: (on: boolean) => void;
-  readonly onContactRadiusChange: (radius: number) => void;
 }
 
-const RADII = [1, 2, 3, 4, 5];
-
-/** Select a frame, confirm it as the analysis frame, and inspect its neighbours. */
+/**
+ * The confirmed analysis frame, however it was chosen: how it was chosen,
+ * its annotations, and saving it as an incident.
+ */
 export function AnalysisFramePanel({
+  confirmed,
+  emptyHint,
+  onJumpToConfirmed,
   annotationEditor,
   canSave,
   saveLabel,
   saveMessage,
   saveError,
   onSave,
-  canSelect,
-  selected,
-  confirmed,
-  contactMode,
-  contactRadius,
-  onSelect,
-  onConfirm,
-  onJumpToSelected,
-  onContactModeChange,
-  onContactRadiusChange,
 }: AnalysisFramePanelProps) {
-  const alreadyConfirmed = sameFrame(selected, confirmed);
   return (
     <section className="frame-panel" aria-label="Analysis frame">
       <h2>Analysis frame</h2>
-      <button type="button" disabled={!canSelect} onClick={onSelect}>
-        Select this frame
-      </button>
-      <dl className="frame-panel__facts">
-        <dt>Selected</dt>
-        <dd>{selected ? describeChoice(selected) : 'None'}</dd>
-        <dt>Confirmed</dt>
-        <dd>{confirmed ? describeChoice(confirmed) : 'None'}</dd>
-      </dl>
-      <div className="frame-panel__row">
-        <button
-          type="button"
-          className="frame-panel__primary"
-          disabled={selected === null || alreadyConfirmed}
-          onClick={onConfirm}
-        >
-          Confirm as analysis frame
-        </button>
-        <button type="button" disabled={selected === null} onClick={onJumpToSelected}>
-          Go to selected
-        </button>
-      </div>
-      {confirmed && selected && !alreadyConfirmed ? (
-        <p className="frame-panel__note">The selected frame differs from the confirmed one.</p>
-      ) : null}
-      {confirmed ? (
+      {confirmed === null ? (
+        <p className="frame-panel__note">{emptyHint}</p>
+      ) : (
         <>
+          <dl className="frame-panel__facts">
+            <dt>Confirmed</dt>
+            <dd>{describeChoice(confirmed.choice)}</dd>
+            <dt>Chosen by</dt>
+            <dd>{describeConfirmed(confirmed)}</dd>
+          </dl>
+          <button type="button" onClick={onJumpToConfirmed}>
+            Go to confirmed frame
+          </button>
           <h3>Annotations</h3>
           {annotationEditor}
           <div className="frame-panel__row">
@@ -96,32 +70,7 @@ export function AnalysisFramePanel({
             </p>
           ) : null}
         </>
-      ) : null}
-
-      <h3>Contact-frame inspection</h3>
-      <div className="frame-panel__row">
-        <button
-          type="button"
-          aria-pressed={contactMode}
-          disabled={selected === null}
-          onClick={() => onContactModeChange(!contactMode)}
-        >
-          {contactMode ? 'Hide neighbouring frames' : 'Show neighbouring frames'}
-        </button>
-        <label>
-          Each side
-          <select
-            value={contactRadius}
-            onChange={(event) => onContactRadiusChange(Number(event.target.value))}
-          >
-            {RADII.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      )}
     </section>
   );
 }

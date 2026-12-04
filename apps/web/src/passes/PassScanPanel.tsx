@@ -1,13 +1,6 @@
 import { useState } from 'react';
 import { formatClock, type Timeline } from '../video/timeline';
-import {
-  actionLabel,
-  formatDuration,
-  isActive,
-  PART_LABEL,
-  visibleTouches,
-  type TouchRecord,
-} from './pass-scan-api';
+import { formatDuration, isActive, touchLabel, visibleTouches, type TouchRecord } from './pass-scan-api';
 import type { PassScans } from './use-pass-scans';
 import './passes.css';
 
@@ -23,18 +16,11 @@ interface PassScanPanelProps {
   readonly onChoose: (touch: TouchRecord) => void;
 }
 
-function touchLabel(t: TouchRecord): string {
-  const part = t.part !== null ? (PART_LABEL[t.part] ?? t.part) : 'nobody seen';
-  const speed = t.speed_out_ms !== null ? ` · ${Math.round(t.speed_out_ms)} m/s` : '';
-  const what = t.action ? actionLabel(t.action) : t.kind === 'pass' ? 'Pass' : 'Touch';
-  return `${what} · ${part}${speed}`;
-}
-
 /**
- * Find passes: scan the whole video, or a stretch of it, for every touch of
- * the ball, then step through one and create the incident at the frame
- * you choose. Every touch found is listed in time order; the ones the
- * system is less sure of are hidden until asked for.
+ * Automatic detection, step 1: scan the whole video, or a stretch of it,
+ * for every touch of the ball. Every touch found is listed in time order;
+ * the ones the system is less sure of are hidden until asked for. Choosing
+ * one opens its recommended contact frame for confirmation.
  */
 export function PassScanPanel({ scans, timeline, position, chosenId, onChoose }: PassScanPanelProps) {
   const [whole, setWhole] = useState(false);
@@ -194,8 +180,7 @@ export function PassScanPanel({ scans, timeline, position, chosenId, onChoose }:
             </ol>
           )}
           <p className="frame-panel__note">
-            A touch is a suggestion: step through its frames, select the contact frame and confirm it to make the
-            incident.
+            Choose a touch to see its recommended contact frame, then confirm it or one of the frames beside it.
           </p>
         </>
       ) : null}

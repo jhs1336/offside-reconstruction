@@ -47,6 +47,15 @@ the GSR frames the first time, or again with ``--spotter-rerun``).
 ``--stage s`` is the spotter alone (its peaks, no ball path, no people),
 and ``--rule spotter`` takes its peak as the frame.
 
+**Stage 2.** ``--refine`` adds the second stage (``passes.refine``): each
+touch's window is ranked frame by frame and its most likely frame becomes
+the touch's. The report then compares stage 1's frame with stage 2's on
+the same matched touches, and says how often the labelled frame is among
+the frames stage 2 lists and what probability it gave it.
+``--fit-frames`` fits stage 2's frame model on the touches whose stage 1
+frame is within ``REFINE_MATCH`` frames of a label (valid only), prints
+its leave-one-clip-out scores, and saves it beside the module.
+
 ``--suggest`` instead writes every touch found in every clip of the split,
 labelled or not, as the Contact labels view's suggestions
 (``passes.labels.ClipSuggestions``); with ``--stage ab`` a clip without
@@ -89,8 +98,17 @@ from ..passes.scoring import (
     model_key,
     model_names,
 )
+from ..passes.refine import (
+    FRAME_FEATURES,
+    FRAME_MODEL_PATH,
+    FrameModel,
+    RefineSettings,
+    default_frame_model,
+    feature_matrix,
+    fit_frame_model,
+)
 from ..passes.spotter import Spotter, SpotterScores
-from ..passes.touches import find_touches
+from ..passes.touches import find_touches, refine_touches
 from ..passes.trajectory import BallObservations, TrajectorySettings
 from .ball_tracking_benchmark import BALL, BALL_CACHE, candidates_for, track_clip, truths_for
 from .pass_cache import POSE_CACHE, load_poses
@@ -207,9 +225,16 @@ def frame_source(touch: Touch) -> str:
 
 def detect_clip(observations: BallObservations, people: dict[int, list[PersonPose]] | None,
                 trajectory: TrajectorySettings, interaction: InteractionSettings, rule: str = "trajectory",
-                model=None, spotter: SpotterScores | None = None, use_trajectory: bool = True) -> list[Touch]:
-    return find_touches(observations, people, trajectory, interaction, rule, model,  # type: ignore[arg-type]
-                        spotter=spotter, use_trajectory=use_trajectory)
+                model=None, spotter: SpotterScores | None = None, use_trajectory: bool = True,
+                candidates: list[np.ndarray] | None = None, refine: RefineSettings | None = None,
+                frame_model: FrameModel | None = None) -> list[Touch]:
+    """Stage 1's touches, and with ``refine`` stage 2's frames."""
+    touches = find_touches(observations, people, trajectory, interaction, rule, model,  # type: ignore[arg-type]
+                           spotter=spotter, use_trajectory=use_trajectory)
+    if refine is not None:
+        touches = refine_touches(touches, observations, people, candidates, spotter, refine, frame_model, trajectory,
+                                 interaction)
+    return touches
 
 
 def gsr_images(split: str, clip: CachedClip):
@@ -295,6 +320,12 @@ class Tally:
                 "closest_distance": (t.interaction.closest_distance if t.interaction is not None
                                      and np.isfinite(t.interaction.closest_distance) else None),
                 "trajectory_frame": t.event.frame if t.event is not None else None,
+                "stage1_frame": t.stage1_frame,
+                "listed": list(t.refinement.candidates) if t.refinement is not None else None,
+                "window": ([t.refinement.frames[0].frame, t.refinement.frames[-1].frame]
+                           if t.refinement is not None else None),
+                "label_probability": (t.refinement.probability(label.frame)
+                                      if t.refinement is not None and label is not None else None),
                 "action": t.action, "spotter_action": t.spotter.action if t.spotter is not None else None,
                 "features": (dict(zip(ALL_FEATURES, (float(v) for v in feature_vector(
                     t.event, t.interaction, ALL_FEATURES, t.spotter)))) if t.event is not None else None),
@@ -343,9 +374,20 @@ class Tally:
         false = [r for r in sure if r["label"] is None and r["confidence"] >= threshold]
         causes = {c: sum(r.get("cause") == c for r in false)
                   for c in ("tracker error", "no ball", "nobody near", "other")}
+        refined = [r for r in matched if r.get("listed") is not None]
+        stage2 = None
+        if refined:
+            s1 = np.array([r["stage1_frame"] - r["label"] for r in refined])
+            s2 = np.array([r["error"] for r in refined])
+            stage2 = {"n": len(refined),
+                      "stage1": {"exact": _r(np.mean(s1 == 0)), "within_1": _r(np.mean(np.abs(s1) <= 1))},
+                      "stage2": {"exact": _r(np.mean(s2 == 0)), "within_1": _r(np.mean(np.abs(s2) <= 1))},
+                      "label_listed": _r(np.mean([r["label"] in r["listed"] for r in refined])),
+                      "frames_listed": _r(np.mean([len(r["listed"]) for r in refined]), 2),
+                      "label_probability": _r(np.mean([r["label_probability"] for r in refined]))}
         return {
             "touches": len(self.rows), "labels": len(self.labels),
-            "at_threshold": at(threshold), "curve": curve,
+            "at_threshold": at(threshold), "curve": curve, "stage2": stage2,
             "frame_error": {"all": error_table(matched),
                             "seen": error_table([r for r in matched if r["visible"]]),
                             "between": error_table([r for r in matched if r["visible"] is False]),
@@ -405,11 +447,12 @@ def prepare_inputs(args) -> list[tuple[CachedClip, ClipContactLabels | None, Bal
     clips = load_split(args.cache, args.split, names)[:args.clips]
     out = []
     for clip in clips:
+        candidates = None
         if args.ball == "truth":
             observations = truth_observations(clip)
         else:
-            observations = tracker_observations(clip, candidates_for(clip, "heatmap", args.split, args.ball_cache),
-                                                args.split)
+            candidates = candidates_for(clip, "heatmap", args.split, args.ball_cache)
+            observations = tracker_observations(clip, candidates, args.split)
         people = None
         if args.stage == "ab":
             poses = load_poses(args.pose_cache, args.split, clip.name)
@@ -418,16 +461,18 @@ def prepare_inputs(args) -> list[tuple[CachedClip, ClipContactLabels | None, Bal
             people = people_of(clip, poses)
         spotter = (spotter_scores_for(clip, args.split, args.spotter_dir, args.spotter_rerun)
                    if uses_spotter(args) else None)
-        out.append((clip, labels.get(clip.name), observations, people, spotter))
+        out.append((clip, labels.get(clip.name), observations, people, spotter, candidates))
     return out
 
 
 def evaluate(inputs, trajectory: TrajectorySettings, interaction: InteractionSettings, tolerance: int,
-             rule: str = "trajectory", model=None, spotter_alone: bool = False) -> Tally:
+             rule: str = "trajectory", model=None, spotter_alone: bool = False,
+             refine: RefineSettings | None = None, frame_model: FrameModel | None = None) -> Tally:
     tally = Tally(tolerance)
-    for clip, labels, observations, people, spotter in inputs:
+    for clip, labels, observations, people, spotter, candidates in inputs:
         touches = detect_clip(observations, people, trajectory, interaction, rule, model, spotter,
-                              use_trajectory=spotter is None or not spotter_alone)
+                              use_trajectory=spotter is None or not spotter_alone, candidates=candidates,
+                              refine=refine, frame_model=frame_model)
         if labels is not None:
             tally.add(clip, labels, touches, gt_track_boxes(clip) if people is not None else None)
         else:
@@ -447,20 +492,23 @@ def suggest(args) -> int:
     trajectory, interaction = _settings(args.settings)
     made = datetime.now(timezone.utc)
     for clip in clips:
+        candidates = None
         if args.ball == "truth":
             observations = truth_observations(clip)
         else:
-            observations = tracker_observations(clip, candidates_for(clip, "heatmap", args.split, args.ball_cache),
-                                                args.split)
+            candidates = candidates_for(clip, "heatmap", args.split, args.ball_cache)
+            observations = tracker_observations(clip, candidates, args.split)
         poses = load_poses(args.pose_cache, args.split, clip.name) if args.stage == "ab" else None
         people = people_of(clip, poses) if poses is not None else None
         spotter = (spotter_scores_for(clip, args.split, args.spotter_dir, args.spotter_rerun)
                    if uses_spotter(args) else None)
         model = default_model(people is not None, with_spotter=spotter is not None)
-        touches = detect_clip(observations, people, trajectory, interaction, args.rule, model, spotter)
+        touches = detect_clip(observations, people, trajectory, interaction, args.rule, model, spotter,
+                              candidates=candidates, refine=RefineSettings() if args.refine else None)
         out = ClipSuggestions(
             split=args.split, clip=clip.name, generated_at=made,
             source={"stage": "ab" if people is not None else "a", "spotter": spotter is not None,
+                    "refine": bool(args.refine),
                     "ball": args.ball, "rule": args.rule,
                     "threshold": args.threshold, "trajectory": trajectory.as_dict(), "model": model.provenance},
             suggestions=[ContactSuggestion(frame=t.frame, confidence=round(t.confidence, 3),
@@ -504,6 +552,12 @@ def add_arguments(parser) -> None:
     parser.add_argument("--clips", type=int, default=None, help="Only the first N clips.")
     parser.add_argument("--dump", type=Path, default=None, help="Write every touch's numbers and match (JSON).")
     parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument("--refine", action="store_true",
+                        help="Add stage 2: rank each touch's window frame by frame (passes.refine).")
+    parser.add_argument("--fit-frames", action="store_true",
+                        help="Fit stage 2's frame model on these clips (valid only), print its leave-one-clip-out "
+                             "scores and save it.")
+    parser.add_argument("--frames-l2", type=float, default=5.0, help="The frame model's L2 penalty.")
     parser.add_argument("--suggest", action="store_true",
                         help="Write every clip's touches as the Contact labels view's suggestions, and stop.")
     parser.add_argument("--suggestions", type=Path, default=DEFAULT_SUGGESTIONS)
@@ -516,9 +570,11 @@ def main(args) -> int:
         build_poses(args.split, cache=args.pose_cache, tracking_cache=args.cache)
     if args.suggest:
         return suggest(args)
-    if args.fit and args.split != "valid":
-        print("The touch model is fitted on valid only.", file=sys.stderr)
+    if (args.fit or args.fit_frames) and args.split != "valid":
+        print("The models are fitted on valid only.", file=sys.stderr)
         return 1
+    if args.fit_frames:
+        args.refine = True
     start = time.perf_counter()
     inputs = prepare_inputs(args)
     if not inputs:
@@ -553,6 +609,13 @@ def main(args) -> int:
         print(f"Fitted on {len(y)} touches ({int(y.sum())} contacts); saved to {MODEL_PATH}.", file=sys.stderr)
         model = fitted
         report["model"] = fitted.provenance
+    refine = RefineSettings() if args.refine else None
+    if args.fit_frames:
+        report["frame_model"] = fit_frames(inputs, trajectory, interaction, args.rule, model, args.frames_l2)
+        print(json.dumps(report["frame_model"]["leave_one_clip_out"], indent=2))
+    frame_model = default_frame_model() if refine is not None else None
+    if frame_model is not None:
+        report["frame_model_used"] = frame_model.provenance
     if args.sweep:
         grid = [[(k.strip(), _value(v)) for v in values.split(",")]
                 for k, values in (part.split("=") for part in args.sweep.split(";"))]
@@ -561,13 +624,14 @@ def main(args) -> int:
             text = ",".join(f"{k}={v}" for k, v in combo)
             t_set, i_set = _settings(",".join(filter(None, [args.settings or "", text])))
             s = evaluate(inputs, t_set, i_set, args.tolerance, args.rule, model,
-                         args.stage == "s").summary(args.threshold)
+                         args.stage == "s", refine, frame_model).summary(args.threshold)
             rows.append({"settings": dict(combo), "at_threshold": s["at_threshold"], "curve_best_f1": max(
                 (c["f1"] or 0.0) for c in s["curve"]), "frame_error": s["frame_error"]["all"]})
             print(json.dumps(rows[-1]), flush=True)
         report["sweep"] = rows
     else:
-        tally = evaluate(inputs, trajectory, interaction, args.tolerance, args.rule, model, args.stage == "s")
+        tally = evaluate(inputs, trajectory, interaction, args.tolerance, args.rule, model, args.stage == "s",
+                         refine, frame_model)
         if all(labels is None for _, labels, *_ in inputs):
             counts = {}
             for r in tally.rows:
@@ -587,6 +651,86 @@ def main(args) -> int:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_bytes(json.dumps(report, indent=2, default=str).encode("utf-8"))
     return 0
+
+
+#: For fitting the frame model, a touch whose stage 1 frame is this close
+#: to a label is that label's (its window then holds the label).
+REFINE_MATCH = 3
+
+
+def frame_groups(inputs, trajectory: TrajectorySettings, interaction: InteractionSettings, rule: str, model,
+                 settings: RefineSettings | None = None) -> dict[str, list[tuple[np.ndarray, int]]]:
+    """Per clip: each matched touch's window as the frame model's features,
+    and the index of its labelled frame (hand-set model's refinement: the
+    features do not depend on the model)."""
+    from ..passes.refine import hand_frame_model
+
+    settings = settings or RefineSettings()
+    out: dict[str, list[tuple[np.ndarray, int]]] = {}
+    for clip, labels, observations, people, spotter, candidates in inputs:
+        if labels is None:
+            continue
+        touches = detect_clip(observations, people, trajectory, interaction, rule, model, spotter,
+                              candidates=candidates, refine=settings, frame_model=hand_frame_model())
+        sure = ClipContactLabels(**{**labels.model_dump(), "labels": [l for l in labels.labels if l.sure]})
+        proxies = [replace(t, frame=t.stage1_frame if t.stage1_frame is not None else t.frame) for t in touches]
+        for i, j in match(proxies, sure, REFINE_MATCH):
+            r = touches[i].refinement
+            frames = [f.frame for f in r.frames] if r is not None else []
+            if sure.labels[j].frame in frames:
+                out.setdefault(clip.name, []).append((feature_matrix(r), frames.index(sure.labels[j].frame)))
+    return out
+
+
+def _frame_scores(model: FrameModel, groups: list[tuple[np.ndarray, int]], coverage: float = 0.9,
+                  most: int = 4) -> dict:
+    exact = listed = within = count = 0
+    log_l = 0.0
+    for x, y in groups:
+        p = model.probabilities(x)
+        best = int(np.argmax(p))
+        exact += best == y
+        within += abs(best - y) <= 1
+        order, total = [], 0.0
+        for k in np.argsort(-p):
+            order.append(int(k))
+            total += p[k]
+            if total >= coverage or len(order) >= most:
+                break
+        listed += y in order
+        count += len(order)
+        log_l += float(np.log(max(p[y], 1e-9)))
+    n = len(groups)
+    return {"n": n, "exact": _r(exact / n), "within_1": _r(within / n), "label_listed": _r(listed / n),
+            "frames_listed": _r(count / n, 2), "mean_log_likelihood": _r(log_l / n)}
+
+
+def fit_frames(inputs, trajectory: TrajectorySettings, interaction: InteractionSettings, rule: str, model,
+               l2: float) -> dict:
+    """Fit stage 2's frame model: scored leaving one clip out, then fitted
+    on every clip and saved."""
+    groups = frame_groups(inputs, trajectory, interaction, rule, model)
+    held_out = []
+    for clip in groups:
+        train = [g for c, gs in groups.items() if c != clip for g in gs]
+        held_out += [(fit_frame_model(train, FRAME_FEATURES, l2), g) for g in groups[clip]]
+    pooled = {}
+    if held_out:
+        # Pool: score each window with the model fitted without its clip.
+        rows = [_frame_scores(m, [g]) for m, g in held_out]
+        n = len(rows)
+        pooled = {"n": n, **{k: _r(np.mean([r[k] for r in rows])) for k in
+                             ("exact", "within_1", "label_listed", "frames_listed", "mean_log_likelihood")}}
+    every = [g for gs in groups.values() for g in gs]
+    fitted = fit_frame_model(every, FRAME_FEATURES, l2, {"split": "valid", "clips": sorted(groups),
+                                                          "match_frames": REFINE_MATCH})
+    FRAME_MODEL_PATH.write_bytes(json.dumps({"frame": fitted.to_json()}, indent=2).encode("utf-8"))
+    print(f"Frame model fitted on {len(every)} windows; saved to {FRAME_MODEL_PATH}.", file=sys.stderr)
+    from ..passes import refine as refine_module
+
+    refine_module._LOADED.clear()
+    return {"leave_one_clip_out": pooled, "weights": dict(zip(FRAME_FEATURES, np.round(fitted.weights, 3).tolist())),
+            "provenance": fitted.provenance}
 
 
 def _row_features(row: dict, names: tuple[str, ...]) -> np.ndarray:

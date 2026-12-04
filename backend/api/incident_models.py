@@ -108,6 +108,12 @@ class CandidateRecord(_Model):
     #: The frame chosen minus the one suggested (frames): 0 when the user
     #: kept the suggestion.
     offset_frames: int = 0
+    #: Stage 2 (``passes.refine``), when the touch was refined: stage 1's
+    #: frame, the frames it listed (most likely first), and the
+    #: probability it gave the frame chosen (``None``: outside its window).
+    stage1_frame_index: int | None = None
+    candidate_frames: list[int] = []
+    chosen_probability: float | None = None
 
 
 class CandidateInput(_Model):
@@ -146,6 +152,7 @@ class IncidentSummary(_Model):
     frame_index: int
     note_preview: str
     point_count: int
+    selection_method: Literal["manual_frame_selection", "automatic_candidate_confirmed"] = "manual_frame_selection"
 
 
 class IncidentVerification(_Model):

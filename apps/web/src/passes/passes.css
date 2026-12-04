@@ -98,3 +98,106 @@
   height: 100%;
   pointer-events: none;
 }
+
+/* Stage 2: a suggested touch's frames, ranked */
+.refinement {
+  margin: 8px 0;
+}
+
+.refinement h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.refinement__bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 64px;
+  margin-bottom: 6px;
+}
+
+.refinement__bar {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  min-width: 24px;
+  padding: 0 0 16px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.refinement__fill {
+  display: block;
+  width: 100%;
+  background: #5b6b80;
+  border-radius: 2px 2px 0 0;
+}
+
+.refinement__bar--listed .refinement__fill {
+  background: #7cf0ff;
+}
+
+.refinement__bar--current {
+  border-color: #42a5f5;
+}
+
+.refinement__frame {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.refinement__list {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.refinement__list li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 2px 0;
+  padding: 2px 4px;
+}
+
+.refinement__item--current {
+  outline: 1px solid #42a5f5;
+}
+
+.refinement__rank {
+  min-width: 72px;
+  font-weight: 600;
+}
+
+.refinement__what {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  font-variant-numeric: tabular-nums;
+}
+
+.refinement__what small {
+  opacity: 0.75;
+}
+
+.candidate-review {
+  margin-top: 12px;
+}
+
+.candidate-review__recommended,
+.candidate-review__onscreen {
+  margin-top: 8px;
+}
+
+.candidate-review__onscreen .frame-panel__note {
+  margin: 0;
+}

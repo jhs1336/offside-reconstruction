@@ -9,13 +9,45 @@ import { requestJson } from '../video/api';
 
 export type TouchKind = 'pass' | 'touch';
 
+/** One frame of a candidate's window (stage 2): how likely it is the contact frame, and why. */
+export interface RefinedFrame {
+  readonly frame_index: number;
+  readonly probability: number;
+  /** The ball's centre: the tracker's detection, a weak detection on its fitted path, or the path's prediction. */
+  readonly ball: readonly [number, number] | null;
+  readonly ball_source: 'detected' | 'weak' | 'path' | null;
+  /** The toucher in this frame, their part nearest the ball, that part's keypoint and its distance (body heights). */
+  readonly toucher_box: readonly [number, number, number, number] | null;
+  readonly part: string | null;
+  readonly part_point: readonly [number, number] | null;
+  readonly distance: number | null;
+  /** How likely the ball's path breaks in this frame (null: unknown). */
+  readonly break_probability: number | null;
+  readonly spotter: number | null;
+}
+
+/** Stage 2: every frame of the window around a candidate, ranked. */
+export interface Refinement {
+  readonly first_frame_index: number;
+  readonly last_frame_index: number;
+  readonly frames: readonly RefinedFrame[];
+  /** The frames to step through, most likely first. */
+  readonly candidates: readonly number[];
+  readonly contact_time: number | null;
+  readonly weak_detections: number;
+  readonly model: string;
+}
+
 export interface TouchRecord {
   readonly id: string;
   readonly frame_index: number;
   readonly pts: number | null;
   readonly time_s: number | null;
   readonly contact_time: number;
-  readonly frame_source: 'trajectory' | 'interaction' | 'spotter';
+  readonly frame_source: 'trajectory' | 'interaction' | 'spotter' | 'refined';
+  /** Stage 1's frame, when stage 2 ranked the window (then `frame_index` is its most likely frame). */
+  readonly stage1_frame_index?: number | null;
+  readonly refinement?: Refinement | null;
   /** Null for a touch the ball-action spotter found alone. */
   readonly trajectory_frame_index: number | null;
   /** Where the ball's paths meet; null when no ball was seen. */
@@ -141,6 +173,60 @@ export function visibleTouches(
   return touches
     .filter((t) => (lowConfidence || t.shown) && (!passesOnly || t.kind === 'pass'))
     .sort((a, b) => a.contact_time - b.contact_time);
+}
+
+/** A touch for people: "Pass · right foot · 12 m/s". */
+export function touchLabel(t: TouchRecord): string {
+  const part = t.part !== null ? (PART_LABEL[t.part] ?? t.part) : 'nobody seen';
+  const speed = t.speed_out_ms !== null ? ` · ${Math.round(t.speed_out_ms)} m/s` : '';
+  const what = t.action ? actionLabel(t.action) : t.kind === 'pass' ? 'Pass' : 'Touch';
+  return `${what} · ${part}${speed}`;
+}
+
+/** Frames either side of a touch without ranked frames that still count as its own. */
+export const UNRANKED_WINDOW = 3;
+
+/** The frames a touch's contact frame is chosen from: its ranked window, or a few frames either side of it. */
+export function touchWindow(touch: TouchRecord): { first: number; last: number } {
+  const r = touch.refinement;
+  return r
+    ? { first: r.first_frame_index, last: r.last_frame_index }
+    : { first: touch.frame_index - UNRANKED_WINDOW, last: touch.frame_index + UNRANKED_WINDOW };
+}
+
+/** The frame the system recommends as the contact frame: the most likely ranked one, or the touch's own. */
+export function recommendedFrame(touch: TouchRecord): number {
+  return touch.refinement?.candidates[0] ?? touch.frame_index;
+}
+
+/** The refined frame at `frame`, if `frame` is in the touch's window. */
+export function refinedFrame(touch: TouchRecord, frame: number): RefinedFrame | null {
+  const r = touch.refinement;
+  if (!r || frame < r.first_frame_index || frame > r.last_frame_index) return null;
+  return r.frames.find((f) => f.frame_index === frame) ?? null;
+}
+
+/** What a refined frame shows, for people: "right foot 0.03 body heights from the ball · ball seen". */
+export function evidenceLabel(f: RefinedFrame): string {
+  const parts: string[] = [];
+  if (f.part !== null && f.distance !== null) {
+    parts.push(`${PART_LABEL[f.part] ?? f.part} ${f.distance.toFixed(2)} body heights from the ball`);
+  } else {
+    parts.push('toucher not seen');
+  }
+  parts.push(
+    f.ball_source === 'detected'
+      ? 'ball seen'
+      : f.ball_source === 'weak'
+        ? 'ball seen faintly'
+        : f.ball_source === 'path'
+          ? 'ball hidden (path)'
+          : 'no ball',
+  );
+  if (f.break_probability !== null && f.break_probability >= 0.2) {
+    parts.push(`path breaks here (${Math.round(f.break_probability * 100)}%)`);
+  }
+  return parts.join(' · ');
 }
 
 export function isActive(state: ScanState): boolean {

@@ -43,6 +43,7 @@ from typing import Literal
 import numpy as np
 
 from .interaction import Interaction
+from .refine import Refinement
 from .spotter import PASS_ACTIONS, TOUCH_ACTIONS, SpotterEvidence
 from .trajectory import TrajectoryEvent
 
@@ -56,7 +57,8 @@ PASS_SPEED_MS = 7.0
 PASS_SPEED_PX = 6.0
 
 FrameRule = Literal["trajectory", "interaction", "combined", "spotter"]
-FrameSource = Literal["trajectory", "interaction", "spotter"]
+#: ``refined``: stage 2's most likely frame (``passes.refine``).
+FrameSource = Literal["trajectory", "interaction", "spotter", "refined"]
 TouchKind = Literal["pass", "touch"]
 #: The spotter's peak gives the frame within this many frames of a break,
 #: when its "any action" score is at least ``SPOTTER_FRAME_MIN``.
@@ -213,6 +215,10 @@ class Touch:
     spotter: SpotterEvidence | None = None
     #: The spotter's action, when it is sure enough (``ACTION_MIN``).
     action: str | None = None
+    #: Stage 2 (``passes.refine``): every frame of the window around the
+    #: candidate with its probability, and stage 1's own frame.
+    refinement: Refinement | None = None
+    stage1_frame: int | None = None
 
 
 def action_of(spotter: SpotterEvidence | None) -> str | None:

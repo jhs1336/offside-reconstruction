@@ -33,6 +33,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from backend.vision.calibration.camera_tracking import ReaderFrames
 from backend.vision.passes.models import ScanChunk
 from backend.vision.passes.pipeline import ScanSettings, chunks, scan_chunk
+from backend.vision.passes.refine import default_frame_model
 from backend.vision.passes.scoring import default_model
 from backend.vision.passes.spotter import Spotter, SpotterUnavailable
 from backend.vision.video import FrameCache, FrameReader
@@ -167,8 +168,9 @@ class PassScanService:
             source = ReaderFrames(reader)
             fps = source.frame_rate or 25.0
             model = default_model(players is not None and estimator is not None, with_spotter=spotter is not None)
+            frame_model = default_frame_model()
             record.settings = {"scan": _settings_dict(self.settings), "ball_threshold": threshold,
-                               "touch_model": model.provenance,
+                               "touch_model": model.provenance, "frame_model": frame_model.provenance,
                                "spotter": spotter.provenance if spotter is not None else None}
             store.save_scan(record)
             bounds = (record.first_frame_index, record.last_frame_index)
@@ -186,7 +188,7 @@ class PassScanService:
 
                 chunk = scan_chunk(source, a, b, bounds, ball, players, estimator, self.settings, fps, threshold,
                                    model, progress, lock=self._poses.lock if self._poses is not None else None,
-                                   spotter=spotter)
+                                   spotter=spotter, frame_model=frame_model)
                 store.save_chunk(record.video_id, record.id, chunk)
                 record.done = sorted({*record.done, a})
                 store.save_scan(record)
