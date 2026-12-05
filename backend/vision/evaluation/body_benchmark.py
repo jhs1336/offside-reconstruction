@@ -20,6 +20,11 @@ moves the body off its rays and is not scored here.
 Prompts come from a 2D model's cached predictions on the same people
 (``pose labelled``, default RTMPose-l), never from the labels.
 
+**Approach B** (``geometric``) is cached by ``geometric labelled``
+(``geometric_benchmark``): its fitted skeleton projected into the frame.
+It only fits people of incidents with a full calibration, so the report
+scores it, the 2D models and approach A again on just those people.
+
 Commands (``python -m backend.vision.evaluation body ...``):
 
 - ``labelled``: runs the body model on all the sample's people (labelled
@@ -165,6 +170,8 @@ def report(min_people: int = MIN_PEOPLE, cache: Path = CACHE) -> dict:
     if done < min_people:
         return result
     for path in sorted((cache / "labelled").glob("*.npz")):
+        if path.stem.startswith("geometric"):
+            continue
         z = np.load(path)
         scores = labelled_scores(z["pred"], [str(i) for i in z["ids"]])
         if scores:
@@ -174,6 +181,26 @@ def report(min_people: int = MIN_PEOPLE, cache: Path = CACHE) -> dict:
         scores = labelled_scores(z["pred"], [str(i) for i in z["ids"]])
         if scores:
             result["landmarks_2d"][path.stem] = scores
+    # Approach B (``geometric_benchmark``) fits only the people of calibrated
+    # incidents: it, the 2D models and approach A are scored on those alone.
+    result["geometric"] = {}
+    others = [*sorted((POSE_CACHE / "labelled").glob("*.npz")),
+              *(q for q in sorted((cache / "labelled").glob("*.npz")) if not q.stem.startswith("geometric"))]
+    for path in sorted((cache / "labelled").glob("geometric-*.npz")):
+        z = np.load(path)
+        ids = [str(i) for i in z["ids"]]
+        covered = {i for i, p in zip(ids, z["pred"]) if np.isfinite(p[:, 0]).any()}
+        scores = labelled_scores(z["pred"], ids, only=covered)
+        if not scores:
+            continue
+        same = {}
+        for other in others:
+            zo = np.load(other)
+            s = labelled_scores(zo["pred"], [str(i) for i in zo["ids"]], only=covered)
+            if s:
+                same[other.stem] = s
+        result["geometric"][path.stem] = {"skeleton": scores, "same_people": same,
+                                          "prompt_landmarks": str(z["landmarks"])}
     return result
 
 
@@ -184,9 +211,13 @@ def print_report(result: dict) -> None:
               "Runs already cached are kept and scored then.")
         return
     print(f"{done} people labelled done; within 10% / 5% of the box height.")
-    for title, key in (("3D bodies, projected", "bodies"), ("2D pose models", "landmarks_2d")):
+    sections = [("3D bodies, projected", result["bodies"]), ("2D pose models", result["landmarks_2d"])]
+    for name, g in result.get("geometric", {}).items():
+        sections.append((f"Approach B ({name}) and the others on the {g['skeleton']['people']} people it fitted",
+                         {name: g["skeleton"], **g["same_people"]}))
+    for title, rows in sections:
         print(f"\n{title}")
-        for name, e in result[key].items():
+        for name, e in rows.items():
             parts = "  ".join(f"{p} {e[p]['pck10']:.2f}/{e[p]['pck5']:.2f}" for p in ("visible", "hidden", "crowded")
                               if p in e)
             groups = "  ".join(f"{g} {v['pck5']:.2f}" for g, v in e["groups"].items())

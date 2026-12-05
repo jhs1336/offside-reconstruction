@@ -67,6 +67,15 @@ swaps, coverage, speed); see ``pose_benchmark``.
 hand-labelled incident players, beside the 2D pose models; see
 ``body_benchmark``.
 
+    uv run python -m backend.vision.evaluation geometric truth|synthetic|labelled [--limit N] [--window 0,3]
+        [--report FILE]
+
+``geometric`` measures approach B (geometry-first skeletons): on known 3D
+poses (SAM 3D Body's, ``truth``) projected through the incidents' cameras
+with noise (``synthetic``), and its projections cached on the
+hand-labelled players for ``body report`` (``labelled``); see
+``geometric_benchmark``.
+
 ``player-tracking`` compares the multi-object trackers (``tracking``:
 ByteTrack, BoT-SORT and variants) on every frame of SoccerNet GSR clips,
 with HOTA, MOTA and IDF1, from detections cached once per frame
@@ -253,8 +262,11 @@ def main(argv: list[str] | None = None) -> int:
     from .body_benchmark import add_parser as _body_parser
 
     _body_parser(sub)
+    from .geometric_benchmark import add_parser as _geometric_parser
+
+    _geometric_parser(sub)
     args = parser.parse_args(argv)
-    if args.command in ("pose", "body"):
+    if args.command in ("pose", "body", "geometric"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

@@ -345,17 +345,21 @@ def run_labelled(model_name: str, flip: bool = False, cache: Path = CACHE) -> Pa
     return path
 
 
-def labelled_scores(pred: np.ndarray, ids: list[str]) -> dict | None:
+def labelled_scores(pred: np.ndarray, ids: list[str], only: set[str] | None = None) -> dict | None:
     """Scores against the people labelled ``done``: all labelled landmarks,
     visible ones only, crowded people only, the left/right swap rate, and
     the confidence threshold recalibrated on them (90% within 5% of the
-    height, landmarks left out counting as wrong)."""
+    height, landmarks left out counting as wrong). ``only``: score just
+    these people (task IDs), to compare methods on the same ones."""
     from ..pose.labels import LABELLED, all_labels, load_sample, truth_array
 
     sample = load_sample()
     if sample is None:
         return None
     tasks, truth = truth_array(sample, all_labels(), LANDMARKS)
+    if only is not None:
+        keep = [i for i, t in enumerate(tasks) if t.id in only]
+        tasks, truth = [tasks[i] for i in keep], truth[keep]
     if not tasks:
         return None
     row = {t: i for i, t in enumerate(ids)}

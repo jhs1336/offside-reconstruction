@@ -27,6 +27,8 @@ import numpy as np
 from backend.vision.calibration.camera_model.camera import Camera
 from backend.vision.pose.landmarks import LANDMARKS
 
+from .models import LandmarkError, Reprojection
+
 #: The mesh is drawn in the box grown by this share of its height on each side.
 SILHOUETTE_MARGIN = 0.3
 #: Sub-pixel bits for ``cv2.fillPoly``.
@@ -67,6 +69,18 @@ def landmark_errors(projected: np.ndarray, landmarks: np.ndarray | None, box_hei
         ok = np.isfinite(lm[:, 0]) & (lm[:, 2] >= min_confidence) & np.isfinite(projected[:, 0])
         err[ok] = np.linalg.norm(projected[ok] - lm[ok, :2], axis=1)
     return LandmarkErrors(err, np.array([n in clicked for n in LANDMARKS]), float(box_height))
+
+
+def reprojection_report(errors: LandmarkErrors, box_height: float) -> Reprojection:
+    """The stored summary of ``errors`` (median, clicked apart, per landmark)."""
+    n, med = errors.summary()
+    nu, medu = errors.summary("unclicked")
+    return Reprojection(
+        count=n, median_px=None if med is None else round(med, 2),
+        median_fraction=None if med is None else round(med / box_height, 4),
+        unclicked_count=nu, unclicked_median_px=None if medu is None else round(medu, 2),
+        errors=[LandmarkError(name=name, error_px=round(float(e), 2), clicked=bool(c))
+                for name, e, c in zip(LANDMARKS, errors.error_px, errors.clicked) if np.isfinite(e)])
 
 
 def silhouette(camera: Camera, vertices: np.ndarray, faces: np.ndarray, box, shape: tuple[int, int]) -> tuple[np.ndarray, tuple[int, int]]:

@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.vision.reconstruction.models import Approach, FrameBodies
+from backend.vision.reconstruction.models import Approach, FrameReconstruction
 
 BODIES_SCHEMA_VERSION = 1
 
@@ -29,10 +29,13 @@ class BodyRecord(_Model):
     calibration_updated_at: datetime
     landmarks_created_at: datetime | None = None
     ground_positions_created_at: datetime | None = None
+    #: Approach B's neighbouring frames: the tracking run and camera track used.
+    tracks_created_at: datetime | None = None
+    camera_track_created_at: datetime | None = None
     #: ``all``: everyone in the 3D scene; ``roles``: the offside selection's
     #: passer, attackers and defenders.
     people: Literal["all", "roles"]
-    result: FrameBodies
+    result: FrameReconstruction
 
 
 class BodyStatus(_Model):

@@ -41,16 +41,14 @@ from .models import (
     BodyModelInfo,
     BodyPlacement,
     FrameBodies,
-    LandmarkError,
     PersonBody,
     PromptInfo,
-    Reprojection,
     SkippedPerson,
 )
 from .placement import CameraFrameBody, GroundAnchor, PlacementMode, place
 from .prompts import PromptSettings, candidates
 from .sam3d import BodyEstimate, BodyRequest
-from .scoring import landmark_errors, project, silhouette, silhouette_iou
+from .scoring import landmark_errors, project, reprojection_report, silhouette, silhouette_iou
 
 #: People shorter than this in the frame (px) are skipped: too few pixels for a body.
 MIN_BOX_HEIGHT = 20.0
@@ -103,17 +101,6 @@ class AppearanceResult:
 
 def _round(values, digits: int = 3):
     return tuple(round(float(v), digits) for v in values)
-
-
-def _reprojection(errors, box_height: float) -> Reprojection:
-    n, med = errors.summary()
-    nu, medu = errors.summary("unclicked")
-    return Reprojection(
-        count=n, median_px=None if med is None else round(med, 2),
-        median_fraction=None if med is None else round(med / box_height, 4),
-        unclicked_count=nu, unclicked_median_px=None if medu is None else round(medu, 2),
-        errors=[LandmarkError(name=name, error_px=round(float(e), 2), clicked=bool(c))
-                for name, e, c in zip(LANDMARKS, errors.error_px, errors.clicked) if np.isfinite(e)])
 
 
 def model_requests(frame: PinholeFrame, people: list[PersonInput], refined: list[np.ndarray | None],
@@ -181,7 +168,7 @@ def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput]
                 ground_offset_m=None if placed.ground_offset_m is None else round(placed.ground_offset_m, 3),
                 lowest_m=round(placed.lowest_m, 3),
                 lean_deg=None if not np.isfinite(placed.lean_deg) else round(placed.lean_deg, 1)),
-            reprojection=_reprojection(errors, box_height),
+            reprojection=reprojection_report(errors, box_height),
             silhouette_iou=None if iou is None else round(iou, 3),
             keypoints_world=[None if not np.isfinite(q).all() else _round(q) for q in world26],
             keypoints_image=[None if not np.isfinite(q).all() else _round(q, 2) for q in image26],

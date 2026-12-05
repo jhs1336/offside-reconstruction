@@ -531,7 +531,7 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 
 ## 3D bodies
 
-[`backend/vision/reconstruction`](./backend/vision/reconstruction) builds a 3D body for each person of the incident frame and puts it on the calibrated pitch. Two aims pull apart here: a body that looks like a real person in the right pose, and a body that agrees exactly with the footage. Several reconstruction styles are to be kept side by side and compared; the first is built.
+[`backend/vision/reconstruction`](./backend/vision/reconstruction) builds a 3D body for each person of the incident frame and puts it on the calibrated pitch. Two aims pull apart here: a body that looks like a real person in the right pose, and a body that agrees exactly with the footage. Several reconstruction styles are kept side by side and compared; the first two are built. The **3D bodies** section of the Offside selection view chooses the style, and each style's result is saved apart.
 
 **Approach A, appearance first** (`appearance`). [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (Meta, SAM License) recovers a full mesh of the Momentum Human Rig body from the person's crop:
 
@@ -542,13 +542,24 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 - **Offside selection view.** The **3D bodies** section reconstructs everyone, or the selected roles only. The bodies replace the simple figures in the 3D scene (in team colours), and their projected skeletons can be drawn on the frame. Each body's placement and checks are shown when it is selected.
 - **Output.** `bodies_appearance.json` (placement, checks, the model's parameters) and `bodies_appearance.glb` (glTF 2.0 in pitch metres, one mesh per person named by key; it opens in Blender).
 
+**Approach B, geometry first** (`geometric`, [`reconstruction/geometric`](./backend/vision/reconstruction/geometric)). The person's 2D landmarks are fitted as a 3D skeleton (the 26 canonical landmarks as joints) by minimising `E = w_r E_reprojection + w_b E_bone + w_g E_ground + w_p E_pose + w_t E_temporal`:
+
+- **Reprojection.** Each joint projected through its frame's camera (the calibration in the incident frame, the camera track in the others) against its 2D landmark, robust to outliers.
+- **Bones.** Lengths from approximate human proportions times a fitted stature, the same in every frame and on both sides.
+- **Ground.** The lower foot's sole on the pitch (or at the airborne height), a planted foot on it, the feet's centre at the person's ground position within its covariance, nothing below the pitch.
+- **Pose.** Joint limits (knees bend backwards, hips, ankles, trunk twist), a soft upright trunk, and a weak pull of each limb towards a standing pose, which only decides what the image leaves open.
+- **Temporal.** Accelerations and the body's speed across the neighbouring frames of the person's track (their keypoints from the tracking job, moved onto the 2D landmark model's definitions).
+- **Uncertainty kept.** Depth is not observable from one view. Other solutions are tried (elbows, wrists and knees flipped in depth, feet and head mirrored, the 2D's left and right swapped), and those that fit nearly as well are kept. Every joint has a Laplace spread (overall, along the camera ray, relative to the pelvis) and an ambiguity.
+- **Output.** `bodies_geometric.json` (joints, uncertainty, alternatives, energies, bone lengths, every frame of the window) and `bodies_geometric.glb`: a mannequin of rods and balls, thin where a joint was not seen or is ambiguous. The weights, the window (0-10 frames each side) and the hypotheses can be set in the panel.
+
 **Setup.** The model code is vendored in `third_party/sam_3d_body` (changed to run on any device and without PyTorch Lightning) and needs the `body3d` extra (`uv sync --extra xpu --extra body3d`). The checkpoints (`facebook/sam-3d-body-dinov3`, the default, and `facebook/sam-3d-body-vith`) are gated on Hugging Face. Request access with your account, log in (`hf auth login`), and the first reconstruction downloads them (about 3 GB). The model takes about 2.5 GB of GPU memory (2.9 GB at its peak). When the GPU is full, the backend's other idle models (detector, pose networks) are released and reload on their next use.
 
 | Endpoint | What it does |
 |---|---|
 | `GET /api/body/models` | The body models, the default first, and whether each can run here |
-| `POST /api/incidents/{id}/bodies[?approach=appearance&model=&prompts=worst\|all\|none&placement=contact\|anchored&people=all\|roles&mask=true]` | Reconstruct the people (needs detections and a calibration with a full camera) |
-| `GET /api/incidents/{id}/bodies[?approach=appearance]` | `none`, `current` or `stale`, with the result |
+| `POST /api/incidents/{id}/bodies[?approach=appearance&model=&prompts=worst\|all\|none&placement=contact\|anchored&people=all\|roles&mask=true]` | Reconstruct the people with approach A (needs detections and a calibration with a full camera) |
+| `POST /api/incidents/{id}/bodies?approach=geometric[&window=3&hypotheses=true&w_reprojection=1&w_bone=1&w_ground=1&w_pose=1&w_temporal=1&people=all\|roles]` | Fit approach B's skeletons (needs 2D landmarks or ground positions; uses tracks, their keypoints and the camera track when there are) |
+| `GET /api/incidents/{id}/bodies[?approach=appearance\|geometric]` | `none`, `current` or `stale`, with the result |
 | `GET /api/incidents/{id}/bodies/{approach}.glb` | The meshes |
 
 ```powershell
@@ -556,9 +567,14 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 uv run --no-sync python -m backend.vision.evaluation pose labelled --models rtmpose-l-halpe26
 uv run --no-sync python -m backend.vision.evaluation body labelled --prompts none,worst
 uv run --no-sync python -m backend.vision.evaluation body report
+
+# Approach B: known 3D poses (SAM 3D Body's) projected with noise, then its projections on the labelled players
+uv run --no-sync python -m backend.vision.evaluation geometric truth
+uv run --no-sync python -m backend.vision.evaluation geometric synthetic --report data/reports/geometric-synthetic.json
+uv run --no-sync python -m backend.vision.evaluation geometric labelled --window 0,3
 ```
 
-The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md).
+The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A) and [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B).
 
 ## Ball detection and tracking
 

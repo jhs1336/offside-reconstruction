@@ -162,3 +162,38 @@ def test_out_of_gpu_memory_releases_the_other_models_and_retries(client: TestCli
         assert "released first (people detector)" in response.json()["detail"]
     finally:
         app.state.detection = real
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_geometric_skeletons(client: TestClient, poses) -> None:  # noqa: F811
+    """Approach B over the ground positions' own keypoints (no 2D landmarks,
+    no tracks): fitted on the incident frame alone, saved apart from
+    approach A, with a mannequin per person."""
+    base, selection = _ready(client, ground=True)
+    response = client.post(f"{base}/bodies?approach=geometric&window=3&w_temporal=0.5&hypotheses=false")
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["approach"] == "geometric"
+    assert not result["window"]["used"] and "track the people" in result["window"]["reason"]
+    assert result["settings"]["weights"]["temporal"] == 0.5 and not result["settings"]["hypotheses"]
+    assert result["landmark_model"] is not None  # the ground positions' pose model
+    scene = {p["key"] for p in selection["selection"]["people"]}
+    assert {p["key"] for p in result["people"]} | {s["key"] for s in result["skipped"]} == scene
+    assert result["people"], result["skipped"]
+    person = result["people"][0]
+    assert len(person["joints"]) == 26 and person["frames"] == [person["frames"][person["incident"]]]
+    assert person["placement"]["ground_method"] is not None
+    assert client.get(f"{base}/bodies?approach=geometric").json()["state"] == "current"
+    assert client.get(f"{base}/bodies").json()["state"] == "none"  # approach A is kept apart
+    glb = client.get(f"{base}/bodies/geometric.glb")
+    _, meshes, _ = read_glb(glb.content)
+    assert set(meshes) == {p["key"] for p in result["people"]}
+    assert client.post(f"{base}/bodies?approach=geometric&window=11").status_code == 422
+    assert client.post(f"{base}/bodies?approach=geometric&w_pose=-1").status_code == 422
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_geometric_without_any_2d(client: TestClient) -> None:  # noqa: F811
+    base, _ = _ready(client)
+    result = client.post(f"{base}/bodies?approach=geometric").json()["result"]
+    assert result["people"] == [] and all("no 2D landmarks" in s["reason"] for s in result["skipped"])

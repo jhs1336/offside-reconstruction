@@ -8,11 +8,16 @@
  * Approach A (`appearance`): SAM 3D Body's mesh, prompted with the 2D
  * landmarks and the person's mask. It looks like a person; where the frame
  * hides a limb, the model guesses it.
+ *
+ * Approach B (`geometric`): the 2D landmarks fitted as a 3D skeleton to the
+ * calibrated camera, the pitch and approximate proportions, over
+ * neighbouring frames. Its mesh is a mannequin of rods and balls, thin
+ * where a joint was not measured or another solution fits nearly as well.
  */
 import type { Point2, Vector3 } from '../selection/selection-api';
 import { requestJson } from '../video/api';
 
-export type BodyApproach = 'appearance';
+export type BodyApproach = 'appearance' | 'geometric';
 export type PromptMode = 'worst' | 'all' | 'none';
 export type PlacementMode = 'contact' | 'anchored';
 export type BodyPeople = 'all' | 'roles';
@@ -74,8 +79,8 @@ export interface PersonBody {
   readonly notes: readonly string[];
 }
 
-export interface FrameBodies {
-  readonly approach: BodyApproach;
+export interface FrameAppearance {
+  readonly approach: 'appearance';
   readonly created_at: string;
   readonly width: number;
   readonly height: number;
@@ -93,6 +98,100 @@ export interface FrameBodies {
   /** Canonical landmark names, in the order of `keypoints_world`. */
   readonly landmarks: readonly string[];
   readonly elapsed_s: number;
+}
+
+export type Evidence = 'seen' | 'neighbours' | 'prior';
+
+export interface JointEstimate {
+  readonly name: string;
+  readonly world_m: Vector3;
+  readonly image: Point2 | null;
+  readonly evidence: Evidence;
+  readonly sigma_m: number | null;
+  readonly depth_sigma_m: number | null;
+  readonly pose_sigma_m: number | null;
+  readonly ambiguity_m: number;
+  readonly error_px: number | null;
+}
+
+export interface SkeletonAlternative {
+  readonly label: string;
+  readonly energy_delta: number;
+  readonly moved_joint: string;
+  readonly moved_m: number;
+  readonly keypoints_world: readonly Vector3[];
+}
+
+export interface SkeletonPlacement {
+  readonly stature_m: number;
+  readonly stature_sigma_m: number | null;
+  readonly support_pitch_m: Point2;
+  readonly ground_pitch_m: Point2 | null;
+  readonly ground_method: string | null;
+  readonly ground_offset_m: number | null;
+  readonly lowest_m: number;
+  readonly lean_deg: number | null;
+  readonly depth_sigma_m: number | null;
+  readonly sigma_m: number | null;
+}
+
+export type EnergyTerm = 'reprojection' | 'bone' | 'ground' | 'pose' | 'temporal';
+
+export interface PersonSkeleton {
+  readonly key: string;
+  readonly class_name: string;
+  readonly mesh: string;
+  readonly box: readonly [number, number, number, number];
+  readonly frames: readonly number[];
+  readonly incident: number;
+  readonly placement: SkeletonPlacement;
+  readonly bone_lengths_m: Readonly<Record<string, number>>;
+  readonly energies: Readonly<Record<EnergyTerm, number>>;
+  readonly energy: number;
+  readonly label_swap: string | null;
+  readonly swap_margins: Readonly<Record<string, number>>;
+  readonly reprojection: Reprojection;
+  readonly joints: readonly JointEstimate[];
+  readonly keypoints_world: readonly (Vector3 | null)[];
+  readonly keypoints_image: readonly (Point2 | null)[];
+  readonly window_keypoints: readonly (readonly Vector3[])[];
+  readonly alternatives: readonly SkeletonAlternative[];
+  readonly elapsed_s: number;
+  readonly notes: readonly string[];
+}
+
+export interface FrameSkeletons {
+  readonly approach: 'geometric';
+  readonly created_at: string;
+  readonly width: number;
+  readonly height: number;
+  readonly settings: {
+    readonly weights: Readonly<Record<EnergyTerm, number>>;
+    readonly window: number;
+    readonly min_confidence: number;
+    readonly pixel_sigma: number;
+    readonly hypotheses: boolean;
+    readonly plausible_delta: number;
+    readonly values: Readonly<Record<string, number>>;
+  };
+  readonly landmark_model: string | null;
+  readonly window: {
+    readonly used: boolean;
+    readonly reason: string | null;
+    readonly landmark_model: string | null;
+    readonly window: number;
+  };
+  readonly people: readonly PersonSkeleton[];
+  readonly skipped: readonly { readonly key: string; readonly reason: string }[];
+  readonly landmarks: readonly string[];
+  readonly elapsed_s: number;
+}
+
+export type FrameBodies = FrameAppearance | FrameSkeletons;
+
+/** Any approach's people, for what they share (key, mesh, feet, projected keypoints). */
+export function bodyPeople(result: FrameBodies): readonly (PersonBody | PersonSkeleton)[] {
+  return result.people;
 }
 
 export interface BodyRecord {
@@ -123,12 +222,28 @@ export interface BodyModelEntry {
 }
 
 export interface ReconstructOptions {
+  readonly people?: BodyPeople;
+  // Approach A.
   readonly model?: string;
   readonly prompts?: PromptMode;
   readonly placement?: PlacementMode;
-  readonly people?: BodyPeople;
   readonly mask?: boolean;
+  // Approach B: neighbouring frames each side, the hypotheses, the energy's weights.
+  readonly window?: number;
+  readonly hypotheses?: boolean;
+  readonly w_reprojection?: number;
+  readonly w_bone?: number;
+  readonly w_ground?: number;
+  readonly w_pose?: number;
+  readonly w_temporal?: number;
 }
+
+export const APPROACH_LABEL: Record<BodyApproach, string> = {
+  appearance: 'A: appearance first (SAM 3D Body)',
+  geometric: 'B: geometry first (fitted skeleton)',
+};
+
+export const ENERGY_TERMS: readonly EnergyTerm[] = ['reprojection', 'bone', 'ground', 'pose', 'temporal'];
 
 const bodiesUrl = (incidentId: string) => `/api/incidents/${encodeURIComponent(incidentId)}/bodies`;
 

@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { parseGlb } from './glb';
 import { BodyPanel } from './BodyPanel';
 import { sceneBodies } from './scene-bodies';
-import type { BodyRecord, PersonBody } from './bodies-api';
+import type { BodyRecord, PersonBody, PersonSkeleton } from './bodies-api';
 import type { BodiesState } from './use-bodies';
 
 /** A glTF binary as the backend writes it: shared indices, one mesh per person. */
@@ -150,5 +150,106 @@ describe('BodyPanel', () => {
     expect(screen.getByText('A note about this body.')).toBeInTheDocument();
     screen.getByRole('button', { name: 'Reconstruct again' }).click();
     expect(reconstruct).toHaveBeenCalledWith(expect.objectContaining({ prompts: 'worst', placement: 'contact', people: 'all', mask: true }));
+  });
+});
+
+const SKELETON: PersonSkeleton = {
+  key: 'det_002',
+  class_name: 'player',
+  mesh: 'det_002',
+  box: [10, 10, 40, 110],
+  frames: [36, 37, 38, 39, 40],
+  incident: 2,
+  placement: {
+    stature_m: 1.79,
+    stature_sigma_m: 0.03,
+    support_pitch_m: [40, 20],
+    ground_pitch_m: [40.1, 20.2],
+    ground_method: 'feet',
+    ground_offset_m: 0.22,
+    lowest_m: 0,
+    lean_deg: 6,
+    depth_sigma_m: 0.08,
+    sigma_m: 0.1,
+  },
+  bone_lengths_m: { thigh: 0.44 },
+  energies: { reprojection: 20.5, bone: 4, ground: 1, pose: 9, temporal: 3 },
+  energy: 37.5,
+  label_swap: '2D legs swapped',
+  swap_margins: { '2D left and right swapped': 8 },
+  reprojection: { count: 20, median_px: 1.2, median_fraction: 0.012, unclicked_count: 20, unclicked_median_px: 1.2, errors: [] },
+  joints: [
+    { name: 'left_wrist', world_m: [40, 1, 20], image: [20, 50], evidence: 'seen', sigma_m: 0.1, depth_sigma_m: 0.1, pose_sigma_m: 0.05, ambiguity_m: 0.3, error_px: 1 },
+    { name: 'head_top', world_m: [40, 1.8, 20], image: [20, 12], evidence: 'prior', sigma_m: 0.2, depth_sigma_m: 0.2, pose_sigma_m: 0.1, ambiguity_m: 0, error_px: null },
+    { name: 'left_knee', world_m: [40, 0.5, 20], image: [20, 80], evidence: 'seen', sigma_m: 0.05, depth_sigma_m: 0.05, pose_sigma_m: 0.03, ambiguity_m: 0, error_px: 1 },
+  ],
+  keypoints_world: [],
+  keypoints_image: [],
+  window_keypoints: [],
+  alternatives: [{ label: 'left wrist flipped in depth', energy_delta: 2.5, moved_joint: 'left_wrist', moved_m: 0.3, keypoints_world: [] }],
+  elapsed_s: 1.5,
+  notes: ['Fitted with the legs swapped.'],
+};
+
+const SKELETONS = {
+  incident_id: 'inc_x',
+  created_at: '2026-12-04T10:00:00Z',
+  people: 'all',
+  landmarks_created_at: null,
+  ground_positions_created_at: null,
+  result: {
+    approach: 'geometric',
+    created_at: '2026-12-04T10:00:00Z',
+    width: 1280,
+    height: 720,
+    settings: { weights: { reprojection: 1, bone: 1, ground: 1, pose: 1, temporal: 1 }, window: 3, min_confidence: 0.3, pixel_sigma: 0.02, hypotheses: true, plausible_delta: 6, values: {} },
+    landmark_model: 'rtmpose-l-halpe26',
+    window: { used: true, reason: null, landmark_model: 'ViTPose-B (SynthPose)', window: 3 },
+    people: [SKELETON],
+    skipped: [],
+    landmarks: [],
+    elapsed_s: 9.5,
+  },
+} as BodyRecord;
+
+describe('approach B', () => {
+  it('pairs each skeleton with its mannequin', () => {
+    const meshes = parseGlb(glb({ det_002: [0, 0, 0, 1, 0, 0, 0, 1, 0] }, [0, 1, 2]));
+    expect(sceneBodies(SKELETONS, meshes)!.get('det_002')!.support).toEqual([40, 20]);
+  });
+
+  it('summarises the fit, explains the selected skeleton and sends its options', () => {
+    const reconstruct = vi.fn(async () => undefined);
+    const onApproach = vi.fn();
+    const state: BodiesState = {
+      status: { state: 'current', approach: 'geometric', record: SKELETONS, reason: null },
+      meshes: null,
+      busy: false,
+      error: null,
+      reconstruct,
+      reload: async () => undefined,
+    };
+    render(
+      <BodyPanel
+        state={state}
+        selectedKey="det_002"
+        showBodies
+        onShowBodies={() => undefined}
+        showOverlay={false}
+        onShowOverlay={() => undefined}
+        approach="geometric"
+        onApproach={onApproach}
+      />,
+    );
+    expect(screen.getByText(/1 skeleton fitted over up to 3 frames each side/)).toBeInTheDocument();
+    expect(screen.getByText(/1 with another plausible solution; 1 fitted with 2D left\/right labels swapped/)).toBeInTheDocument();
+    expect(screen.getByText('1.79 m ± 0.03 m')).toBeInTheDocument();
+    expect(screen.getByText('left wrist, head top')).toBeInTheDocument();
+    expect(screen.getByText(/left wrist flipped in depth: energy \+2.5/)).toBeInTheDocument();
+    expect(screen.getByText('Fitted with the legs swapped.')).toBeInTheDocument();
+    screen.getByRole('button', { name: 'Fit again' }).click();
+    expect(reconstruct).toHaveBeenCalledWith(
+      expect.objectContaining({ window: 3, hypotheses: true, w_reprojection: 1, w_temporal: 1, people: 'all' }),
+    );
   });
 });

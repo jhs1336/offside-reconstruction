@@ -6,10 +6,13 @@ on the pitch through the calibration (``backend.vision.reconstruction``).
 - ``POST /api/incidents/{id}/bodies`` reconstructs the people and saves
   the result (``bodies_{approach}.json``) and their meshes
   (``bodies_{approach}.glb``). Query parameters:
-  ``approach`` (``appearance``, approach A), ``model``, ``prompts``
-  (``worst``, ``all`` or ``none``), ``placement`` (``contact`` or
-  ``anchored``), ``people`` (``all`` or ``roles``: the offside selection's
-  passer, attackers and defenders) and ``mask`` (give the refined mask);
+  ``approach`` (``appearance``, approach A; ``geometric``, approach B),
+  ``people`` (``all`` or ``roles``: the offside selection's passer,
+  attackers and defenders); for A ``model``, ``prompts`` (``worst``,
+  ``all`` or ``none``), ``placement`` (``contact`` or ``anchored``) and
+  ``mask`` (give the refined mask); for B ``window`` (neighbouring frames
+  on each side), ``hypotheses`` and the energy's weights ``w_reprojection``,
+  ``w_bone``, ``w_ground``, ``w_pose``, ``w_temporal``;
 - ``GET`` on the same path (``?approach=``) reports whether there is a
   result and whether it is of the current detections and calibration;
 - ``GET .../bodies/{approach}.glb`` serves the meshes (glTF 2.0, world
@@ -17,9 +20,12 @@ on the pitch through the calibration (``backend.vision.reconstruction``).
 
 It needs the saved detections and a calibration with a full camera. It
 uses, when they are of the current detections, the 2D landmarks
-(``pose_landmarks.json``, as keypoint prompts and to check the result)
-and the offside selection's pitch positions (ground positions, or the
-user's corrected placement), as the anchor of ``anchored`` placement.
+(``pose_landmarks.json``: A's keypoint prompts, B's observations, and the
+check of both) and the offside selection's pitch positions (ground
+positions, or the user's corrected placement: A's ``anchored`` placement,
+B's ground term). Approach B also uses, when the incident has them, the
+player tracks, their keypoints, the camera track and the tracked ground
+positions for the neighbouring frames (``body_windows``).
 """
 
 from __future__ import annotations
@@ -31,12 +37,15 @@ from typing import Literal
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 
 from backend.vision.calibration.camera_model.models import camera_of
 from backend.vision.detection.masks import decode
 from backend.vision.reconstruction.appearance import AppearanceSettings, PersonInput, reconstruct
+from backend.vision.pose.landmarks import to_landmarks
+from backend.vision.reconstruction.geometric import GeometricSettings, Weights
+from backend.vision.reconstruction.geometric import reconstruct as reconstruct_geometric
 from backend.vision.reconstruction.glb import write_glb
 from backend.vision.reconstruction.models import Approach
 from backend.vision.reconstruction.placement import GroundAnchor
@@ -53,6 +62,7 @@ from backend.vision.reconstruction.sam3d import (
 from . import selection as selection_api
 from .automatic_calibration import read_frame
 from .body_models import BodyModelEntry, BodyRecord, BodyStatus
+from .body_windows import _LOOSE_SYNTHPOSE, PersonEntry, TrackSources, build_windows, ground_evidence
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .pose_landmarks import is_current as landmarks_current
 
@@ -168,9 +178,19 @@ def reconstruct_bodies(
     placement: Literal["contact", "anchored"] = "contact",
     people: Literal["all", "roles"] = "all",
     mask: bool = True,
+    window: int = Query(3, ge=0, le=10),
+    hypotheses: bool = True,
+    w_reprojection: float = Query(1.0, ge=0, le=100),
+    w_bone: float = Query(1.0, ge=0, le=100),
+    w_ground: float = Query(1.0, ge=0, le=100),
+    w_pose: float = Query(1.0, ge=0, le=100),
+    w_temporal: float = Query(1.0, ge=0, le=100),
 ) -> BodyRecord:
-    """Reconstruct the incident frame's people in 3D and save them."""
-    if model not in VARIANTS:
+    """Reconstruct the incident frame's people in 3D and save them.
+    ``model``, ``prompts``, ``placement`` and ``mask`` are approach A's;
+    ``window`` (neighbouring frames each side), ``hypotheses`` and the
+    ``w_*`` weights of the energy are approach B's."""
+    if approach == "appearance" and model not in VARIANTS:
         raise HTTPException(422, f"Unknown body model {model!r}.")
     store = _store(request)
     ctx = selection_api._ready(store, incident_id)
@@ -193,6 +213,11 @@ def reconstruct_bodies(
     landmark_record = _get(store.get_pose_landmarks, incident_id)
     if landmark_record is not None and not landmarks_current(landmark_record, ctx.detections):
         landmark_record = None
+    if approach == "geometric":
+        settings = GeometricSettings(
+            weights=Weights(reprojection=w_reprojection, bone=w_bone, ground=w_ground, pose=w_pose,
+                            temporal=w_temporal), hypotheses=hypotheses)
+        return _geometric(store, incident_id, ctx, camera, scene, wanted, landmark_record, settings, window, people)
     landmarks = {p.id: p for p in landmark_record.result.people} if landmark_record else {}
     ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
     inputs: list[PersonInput] = []
@@ -240,5 +265,51 @@ def reconstruct_bodies(
         calibration_updated_at=calibration.updated_at,
         landmarks_created_at=landmark_record.created_at if landmark_record else None,
         ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
+        people=people, result=result.bodies)
+    return store.save_bodies(record, write_glb(result.meshes, result.faces))
+
+
+def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wanted: set[str], landmark_record,
+               settings: GeometricSettings, window: int, people: str) -> BodyRecord:
+    """Approach B: each wanted person's skeleton fitted over their window
+    (``body_windows``), saved with its mannequin meshes."""
+    landmarks: dict[str, np.ndarray] = {}
+    loose: frozenset[int] = frozenset()
+    landmark_model = None
+    if landmark_record is not None:
+        landmark_model = landmark_record.result.model.name
+        for lm in landmark_record.result.people:
+            landmarks[lm.id] = np.array([(np.nan, np.nan, 0.0) if q is None else q for q in lm.points], np.float64)
+    elif ctx.ground is not None and ctx.ground.result.poses:
+        # No 2D landmarks of these detections: the ground positions' own keypoints.
+        landmark_model = ctx.ground.result.pose_model.architecture
+        loose = _LOOSE_SYNTHPOSE
+        for pp in ctx.ground.result.poses:
+            landmarks[pp.id] = to_landmarks(np.asarray(pp.points, np.float64)[None], "synthpose52")[0][0]
+    ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
+    entries = []
+    for d in ctx.people:
+        if d.id not in wanted:
+            continue
+        sp = scene[d.id]
+        g = ground.get(d.id)
+        clicked = sp.method == "clicked"
+        evidence = ground_evidence(None if clicked else g, sp.pitch_m, "clicked" if clicked else (None if g else sp.method))
+        entries.append(PersonEntry(key=d.id, class_name=d.class_name, box=tuple(d.box.as_list()),
+                                   landmarks=landmarks.get(d.id), ground=evidence))
+    sources = TrackSources(tracks=_get(store.get_player_tracks, incident_id),
+                           poses=_get(store.get_track_poses, incident_id),
+                           camera=_get(store.get_camera_track, incident_id),
+                           positions=_get(store.get_track_positions, incident_id))
+    windows, info, notes = build_windows(entries, camera, window, sources, loose)
+    result = reconstruct_geometric(windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes)
+    record = BodyRecord(
+        incident_id=incident_id, created_at=now_utc(), detections_created_at=ctx.detections.created_at,
+        detections_corrected_at=ctx.detections.corrected_at, pixel_sha256=ctx.detections.frame.pixel_sha256,
+        calibration_updated_at=ctx.calibration.updated_at,
+        landmarks_created_at=landmark_record.created_at if landmark_record else None,
+        ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
+        tracks_created_at=sources.tracks.created_at if info.used else None,
+        camera_track_created_at=sources.camera.created_at if info.used else None,
         people=people, result=result.bodies)
     return store.save_bodies(record, write_glb(result.meshes, result.faces))

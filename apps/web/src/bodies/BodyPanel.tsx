@@ -2,24 +2,23 @@ import { useEffect, useMemo, useState } from 'react';
 import { PoseOverlay } from '../pose/PoseOverlay';
 import type { PersonLandmarks } from '../pose/pose-api';
 import {
+  APPROACH_LABEL,
+  bodyPeople,
   getBodyModels,
   PLACEMENT_LABEL,
   PROMPT_LABEL,
+  type BodyApproach,
   type BodyModelEntry,
   type BodyPeople,
   type BodyRecord,
+  type FrameAppearance,
   type PersonBody,
   type PlacementMode,
   type PromptMode,
 } from './bodies-api';
+import { SkeletonDetails, SkeletonOptions } from './SkeletonPanel';
+import { median, skeletonSummary } from './skeleton-summary';
 import type { BodiesState } from './use-bodies';
-
-const median = (values: readonly number[]): number | null => {
-  if (values.length === 0) return null;
-  const s = [...values].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
 
 const fixed = (v: number | null | undefined, digits = 2, unit = '') => (v === null || v === undefined ? '—' : `${v.toFixed(digits)}${unit}`);
 
@@ -32,7 +31,7 @@ export function BodyOverlay({ record, width, height, selectedKey }: {
 }) {
   const people = useMemo<PersonLandmarks[]>(
     () =>
-      record.result.people.map((p) => ({
+      bodyPeople(record.result).map((p) => ({
         id: p.key,
         points: p.keypoints_image.map((q) => (q === null ? null : ([q[0], q[1], 1] as const))),
         seen: p.keypoints_image.filter((q) => q !== null).length,
@@ -104,14 +103,104 @@ interface BodyPanelProps {
   readonly onShowBodies: (show: boolean) => void;
   readonly showOverlay: boolean;
   readonly onShowOverlay: (show: boolean) => void;
+  /** The reconstruction style shown (each is saved apart). */
+  readonly approach?: BodyApproach;
+  readonly onApproach?: (approach: BodyApproach) => void;
 }
 
 /**
- * 3D bodies, approach A (appearance first): reconstruct the people with
- * SAM 3D Body, choose how it is prompted and placed, and see how well each
- * body agrees with the frame.
+ * 3D bodies: choose the reconstruction style, run it, and see how well each
+ * body agrees with the frame. A (appearance first): SAM 3D Body, prompted
+ * and placed. B (geometry first): a skeleton fitted to the camera, the
+ * pitch and human proportions, with its uncertainty.
  */
-export function BodyPanel({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
+export function BodyPanel(props: BodyPanelProps) {
+  const { approach = 'appearance', onApproach } = props;
+  return (
+    <section className="selection__section bodies" aria-label="3D bodies">
+      <h3>3D bodies</h3>
+      {onApproach ? (
+        <div className="bodies__options">
+          <label>
+            Style{' '}
+            <select value={approach} onChange={(e) => onApproach(e.target.value as BodyApproach)} aria-label="Reconstruction style">
+              {(Object.keys(APPROACH_LABEL) as BodyApproach[]).map((a) => (
+                <option key={a} value={a}>
+                  {APPROACH_LABEL[a]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      ) : null}
+      {approach === 'geometric' ? <GeometricSection {...props} /> : <AppearanceSection {...props} />}
+    </section>
+  );
+}
+
+/** Approach B: fit, summary, the selected person's skeleton. */
+function GeometricSection({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
+  const [people, setPeople] = useState<BodyPeople>('all');
+  const status = state.status;
+  const record = status?.record ?? null;
+  const result = record !== null && record.result.approach === 'geometric' ? record.result : null;
+  const person = result?.people.find((p) => p.key === selectedKey) ?? null;
+  return (
+    <>
+      <p className="selection__note">
+        Each person’s 2D landmarks fitted as a 3D skeleton to the calibrated camera, the pitch and approximate human
+        proportions, over neighbouring frames. Joints land where the geometry puts them; the mannequin is thin where a
+        joint was not seen or another 3D solution fits nearly as well.
+      </p>
+      {state.error ? (
+        <p className="frame-tool__error" role="alert">
+          {state.error}
+        </p>
+      ) : null}
+      <SkeletonOptions
+        busy={state.busy}
+        people={people}
+        onPeople={setPeople}
+        onReconstruct={(options) => void state.reconstruct(options)}
+        again={result !== null}
+      />
+      {status !== null && result !== null ? (
+        <>
+          <p className={status.state === 'stale' ? 'detection__warning' : 'selection__note'} role="note">
+            {status.state === 'stale' ? `Out of date: ${status.reason} ` : ''}
+            {skeletonSummary(result)}
+            {result.skipped.length ? ` Skipped: ${result.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}.` : ''}
+          </p>
+          <ShowToggles showBodies={showBodies} onShowBodies={onShowBodies} showOverlay={showOverlay} onShowOverlay={onShowOverlay} />
+          {person !== null ? (
+            <SkeletonDetails person={person} />
+          ) : (
+            <p className="selection__note">Select a person to see their skeleton’s placement, uncertainty and checks.</p>
+          )}
+        </>
+      ) : status?.state === 'none' ? (
+        <p className="selection__note">Not fitted yet.</p>
+      ) : null}
+    </>
+  );
+}
+
+function ShowToggles({ showBodies, onShowBodies, showOverlay, onShowOverlay }: Pick<BodyPanelProps, 'showBodies' | 'onShowBodies' | 'showOverlay' | 'onShowOverlay'>) {
+  return (
+    <div className="selection__actions">
+      <label>
+        <input type="checkbox" checked={showBodies} onChange={(e) => onShowBodies(e.target.checked)} /> Bodies in 3D
+      </label>
+      <label>
+        <input type="checkbox" checked={showOverlay} onChange={(e) => onShowOverlay(e.target.checked)} /> Projected on the
+        frame
+      </label>
+    </div>
+  );
+}
+
+/** Approach A: SAM 3D Body, its prompts and placement. */
+function AppearanceSection({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
   const [models, setModels] = useState<BodyModelEntry[] | null>(null);
   const [model, setModel] = useState<string>('');
   const [prompts, setPrompts] = useState<PromptMode>('worst');
@@ -132,7 +221,10 @@ export function BodyPanel({ state, selectedKey, showBodies, onShowBodies, showOv
   }, []);
 
   const status = state.status;
-  const record = status?.record ?? null;
+  const record: (BodyRecord & { readonly result: FrameAppearance }) | null =
+    status?.record && status.record.result.approach === 'appearance'
+      ? (status.record as BodyRecord & { readonly result: FrameAppearance })
+      : null;
   const chosen = models?.find((m) => m.name === model) ?? null;
   const summary = useMemo(() => {
     if (record === null) return null;
@@ -146,8 +238,7 @@ export function BodyPanel({ state, selectedKey, showBodies, onShowBodies, showOv
   const person = record?.result.people.find((p) => p.key === selectedKey) ?? null;
 
   return (
-    <section className="selection__section bodies" aria-label="3D bodies">
-      <h3>3D bodies (A: appearance first)</h3>
+    <>
       <p className="selection__note">
         A realistic body for each person (SAM 3D Body), prompted with their 2D landmarks and mask, then put on the pitch
         through the calibration. Where the frame hides a limb, the model guesses it.
@@ -233,15 +324,7 @@ export function BodyPanel({ state, selectedKey, showBodies, onShowBodies, showOv
             {summary.fallbacks ? `; ${summary.fallbacks} placed the other way (see each person)` : ''}.
             {record.result.skipped.length ? ` Skipped: ${record.result.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}.` : ''}
           </p>
-          <div className="selection__actions">
-            <label>
-              <input type="checkbox" checked={showBodies} onChange={(e) => onShowBodies(e.target.checked)} /> Bodies in 3D
-            </label>
-            <label>
-              <input type="checkbox" checked={showOverlay} onChange={(e) => onShowOverlay(e.target.checked)} /> Projected
-              on the frame
-            </label>
-          </div>
+          <ShowToggles showBodies={showBodies} onShowBodies={onShowBodies} showOverlay={showOverlay} onShowOverlay={onShowOverlay} />
           {person !== null ? (
             <PersonDetails person={person} />
           ) : (
@@ -251,6 +334,6 @@ export function BodyPanel({ state, selectedKey, showBodies, onShowBodies, showOv
       ) : status?.state === 'none' ? (
         <p className="selection__note">Not reconstructed yet.</p>
       ) : null}
-    </section>
+    </>
   );
 }

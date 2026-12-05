@@ -6,22 +6,29 @@ how well it agrees with the frame. Coordinates: world metres (``x`` along
 the length, ``y`` up, ``z`` across) and frame pixels (``u, v`` from the
 top-left corner, lens included).
 
-``approach`` names the reconstruction style. ``appearance`` (approach A)
-is a learned body model's mesh, placed on the pitch through the
-calibration: realistic, but its pose and proportions are the model's
-guess where the frame does not show them.
+``approach`` names the reconstruction style:
+
+- ``appearance`` (approach A, ``FrameBodies``) is a learned body model's
+  mesh, placed on the pitch through the calibration: realistic, but its
+  pose and proportions are the model's guess where the frame does not
+  show them;
+- ``geometric`` (approach B, ``FrameSkeletons``) is a skeleton of the 2D
+  landmarks fitted in 3D to the calibrated camera, the pitch and
+  approximate human proportions, over neighbouring frames: its measured
+  joints agree with the geometry, its uncertainty is kept, and it looks
+  like a mannequin, not a person.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA_VERSION = 1
 
-Approach = Literal["appearance"]
+Approach = Literal["appearance", "geometric"]
 Point2 = tuple[float, float]
 Vector3 = tuple[float, float, float]
 
@@ -135,7 +142,7 @@ class SkippedPerson(_Model):
 
 class FrameBodies(_Model):
     schema_version: int = SCHEMA_VERSION
-    approach: Approach
+    approach: Literal["appearance"]
     created_at: datetime
     width: int
     height: int
@@ -149,3 +156,135 @@ class FrameBodies(_Model):
     #: Canonical landmark names, in the order of ``keypoints_world``.
     landmarks: list[str]
     elapsed_s: float
+
+
+# ------------------------------------------------------------ approach B
+
+
+class GeometricSettingsInfo(_Model):
+    """What approach B was run with (``reconstruction.geometric.problem``)."""
+
+    #: ``E = sum of weight * term``: reprojection, bone, ground, pose, temporal.
+    weights: dict[str, float]
+    #: Neighbouring frames asked for on each side of the incident frame.
+    window: int
+    min_confidence: float
+    pixel_sigma: float
+    hypotheses: bool
+    plausible_delta: float
+    #: The other spreads and robust scales.
+    values: dict[str, float]
+
+
+class WindowInfo(_Model):
+    """Where the neighbouring frames came from, and why there were none."""
+
+    #: Some person was fitted over more than the incident frame.
+    used: bool
+    reason: str | None = None
+    #: The tracked people's keypoints (``player_track_poses.json``).
+    landmark_model: str | None = None
+    #: Frames each side asked for.
+    window: int = 0
+
+
+class SkeletonPlacement(_Model):
+    stature_m: float
+    stature_sigma_m: float | None
+    #: The feet's horizontal centre.
+    support_pitch_m: Point2
+    ground_pitch_m: Point2 | None
+    ground_method: str | None = None
+    ground_offset_m: float | None
+    lowest_m: float
+    #: Angle of the feet-to-neck line from the vertical (degrees).
+    lean_deg: float | None
+    #: The pelvis's one-sigma spread along its camera ray, and overall: how
+    #: surely the body as a whole is placed.
+    depth_sigma_m: float | None
+    sigma_m: float | None
+
+
+Evidence = Literal["seen", "neighbours", "prior"]
+
+
+class JointEstimate(_Model):
+    name: str
+    world_m: Vector3
+    #: Projected into the incident frame (lens included).
+    image: Point2 | None
+    #: ``seen``: a usable 2D landmark in the incident frame; ``neighbours``:
+    #: only in other frames of the window; ``prior``: in none (the joint is
+    #: where the body's proportions and pose priors put it).
+    evidence: Evidence
+    #: Laplace one-sigma spread (m): overall, along the camera ray, and
+    #: relative to the pelvis (the pose's shape rather than the body's place).
+    sigma_m: float | None
+    depth_sigma_m: float | None
+    pose_sigma_m: float | None
+    #: The farthest this joint is in a plausible alternative solution (m).
+    ambiguity_m: float
+    #: Distance to the incident frame's 2D landmark (px), when compared.
+    error_px: float | None = None
+
+
+class SkeletonAlternative(_Model):
+    """Another 3D solution that fits nearly as well (``plausible_delta``)."""
+
+    label: str
+    #: Its energy minus the best one's (sum of squared spreads).
+    energy_delta: float
+    #: The joint that moves most, and how far (m).
+    moved_joint: str
+    moved_m: float
+    keypoints_world: list[Vector3]
+
+
+class PersonSkeleton(_Model):
+    key: str
+    class_name: str
+    #: The mesh's name in the glTF file (the key): the mannequin.
+    mesh: str
+    box: tuple[float, float, float, float]
+    #: The window's video frame indices, and the incident frame's place in it.
+    frames: list[int]
+    incident: int
+    placement: SkeletonPlacement
+    #: Each bone group's fitted length (m), shared by the window's frames.
+    bone_lengths_m: dict[str, float]
+    #: The terms' weighted energies at the best fit, and their sum.
+    energies: dict[str, float]
+    energy: float
+    #: Which 2D left/right swap the best fit took (``None``: the labels as given).
+    label_swap: str | None = None
+    #: Each swap hypothesis's energy minus the best's (incident frame alone).
+    swap_margins: dict[str, float] = {}
+    reprojection: Reprojection
+    joints: list[JointEstimate]
+    #: As approach A: canonical landmarks in the world and projected.
+    keypoints_world: list[Vector3 | None]
+    keypoints_image: list[Point2 | None]
+    #: Every frame of the window's joints (``frames`` order).
+    window_keypoints: list[list[Vector3]]
+    alternatives: list[SkeletonAlternative]
+    elapsed_s: float
+    notes: list[str] = []
+
+
+class FrameSkeletons(_Model):
+    schema_version: int = SCHEMA_VERSION
+    approach: Literal["geometric"]
+    created_at: datetime
+    width: int
+    height: int
+    settings: GeometricSettingsInfo
+    #: The incident frame's 2D landmarks' model.
+    landmark_model: str | None = None
+    window: WindowInfo
+    people: list[PersonSkeleton]
+    skipped: list[SkippedPerson] = []
+    landmarks: list[str]
+    elapsed_s: float
+
+
+FrameReconstruction = Annotated[FrameBodies | FrameSkeletons, Field(discriminator="approach")]

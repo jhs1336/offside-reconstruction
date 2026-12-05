@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BodyOverlay, BodyPanel } from '../bodies/BodyPanel';
 import { sceneBodies } from '../bodies/scene-bodies';
 import { useBodies } from '../bodies/use-bodies';
+import type { BodyApproach } from '../bodies/bodies-api';
 import { useLoadedImage } from '../calibration/use-loaded-image';
 import { IncidentScene } from '../scene/IncidentScene';
 import { teamLetter, type TeamId } from '../teams/teams-api';
@@ -33,7 +34,8 @@ const ELIGIBLE = new Set(['player', 'goalkeeper', 'person']);
 /** One incident's offside selection: the frame and the 3D scene side by side, and the panel. */
 export function SelectionEditor({ incident, active = true }: { readonly incident: IncidentRecord; readonly active?: boolean }) {
   const state = useSelection(incident.id);
-  const bodyState = useBodies(incident.id);
+  const [bodyApproach, setBodyApproach] = useState<BodyApproach>('appearance');
+  const bodyState = useBodies(incident.id, bodyApproach);
   const [showBodies, setShowBodies] = useState(true);
   const [showBodyOverlay, setShowBodyOverlay] = useState(false);
   const [chosen, setSelectedKey] = useState<string | null>(null);
@@ -311,6 +313,8 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               onShowBodies={setShowBodies}
               showOverlay={showBodyOverlay}
               onShowOverlay={setShowBodyOverlay}
+              approach={bodyApproach}
+              onApproach={setBodyApproach}
             />
           </>
         )}
