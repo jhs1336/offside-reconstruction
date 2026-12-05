@@ -1,0 +1,115 @@
+{
+  "model": "rtmpose-l-halpe26",
+  "source": {
+    "incidents": [
+      "inc_1f7851663d0141299ca7e3a41d77d4d3",
+      "inc_6548372201ed443584e34da9b7336752",
+      "inc_c8ed805b461d462ca962bd22f778b84c",
+      "inc_c9f6c89401d84ba3947f380d051d31e2",
+      "inc_daaec3d52dce438590e9928852ab97d1",
+      "inc_f1a5232d9aa34de296a02c46aeb68f20"
+    ],
+    "prompts": "worst",
+    "seed": 0,
+    "folds": 3,
+    "measure": "held-out landmarks against SAM 3D Body placed by contact (evaluation hybrid-bodies)"
+  },
+  "offsets": {
+    "nose": {
+      "dv": -0.00171,
+      "n": 73
+    },
+    "left_eye": {
+      "dv": 0.00843,
+      "n": 68
+    },
+    "right_eye": {
+      "dv": 0.00708,
+      "n": 72
+    },
+    "left_ear": {
+      "dv": 0.01015,
+      "n": 61
+    },
+    "right_ear": {
+      "dv": 0.00571,
+      "n": 64
+    },
+    "neck": {
+      "dv": -0.00728,
+      "n": 73
+    },
+    "left_shoulder": {
+      "dv": 0.01115,
+      "n": 70
+    },
+    "right_shoulder": {
+      "dv": 0.01309,
+      "n": 71
+    },
+    "left_elbow": {
+      "dv": 0.00237,
+      "n": 63
+    },
+    "right_elbow": {
+      "dv": 0.0052,
+      "n": 60
+    },
+    "left_wrist": {
+      "dv": -0.00259,
+      "n": 55
+    },
+    "right_wrist": {
+      "dv": -0.00327,
+      "n": 51
+    },
+    "pelvis": {
+      "dv": -0.01233,
+      "n": 70
+    },
+    "left_hip": {
+      "dv": -0.00891,
+      "n": 68
+    },
+    "right_hip": {
+      "dv": -0.00747,
+      "n": 70
+    },
+    "left_knee": {
+      "dv": -0.00122,
+      "n": 67
+    },
+    "right_knee": {
+      "dv": 0.00022,
+      "n": 70
+    },
+    "left_ankle": {
+      "dv": -0.00298,
+      "n": 69
+    },
+    "right_ankle": {
+      "dv": -0.00325,
+      "n": 70
+    },
+    "left_heel": {
+      "dv": 0.00911,
+      "n": 55
+    },
+    "right_heel": {
+      "dv": 0.0038,
+      "n": 55
+    },
+    "left_big_toe": {
+      "dv": -0.00225,
+      "n": 52
+    },
+    "right_big_toe": {
+      "dv": 0.00569,
+      "n": 25
+    },
+    "right_small_toe": {
+      "dv": -0.00615,
+      "n": 50
+    }
+  }
+}

@@ -16,7 +16,11 @@ top-left corner, lens included).
   landmarks fitted in 3D to the calibrated camera, the pitch and
   approximate human proportions, over neighbouring frames: its measured
   joints agree with the geometry, its uncertainty is kept, and it looks
-  like a mannequin, not a person.
+  like a mannequin, not a person;
+- ``hybrid`` (approach C, ``FrameHybrid``) is approach A's mesh, then
+  fitted (its placement, size, orientation and, a little, its pose) to the
+  2D landmarks, the pitch, the ground position and a stature prior: the
+  same realistic body, corrected where the evidence allows.
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA_VERSION = 1
 
-Approach = Literal["appearance", "geometric"]
+Approach = Literal["appearance", "geometric", "hybrid"]
 Point2 = tuple[float, float]
 Vector3 = tuple[float, float, float]
 
@@ -292,4 +296,130 @@ class FrameSkeletons(_Model):
     elapsed_s: float
 
 
-FrameReconstruction = Annotated[FrameBodies | FrameSkeletons, Field(discriminator="approach")]
+# ------------------------------------------------------------ approach C
+
+
+class HybridSettingsInfo(_Model):
+    """What approach C was fitted with (``reconstruction.hybrid.fit``)."""
+
+    #: ``E = sum of weight * term``: reprojection, ground, stature, upright, pose.
+    weights: dict[str, float]
+    min_confidence: float
+    pixel_sigma: float
+    #: The other spreads and limits.
+    values: dict[str, float]
+    #: The body model's pose parameters the fit could change.
+    free_pose_parameters: int
+    #: The 2D model's vertical definition offsets taken off its landmarks
+    #: (box heights, by landmark; ``hybrid.offsets``), and whose they are;
+    #: ``None``: the landmarks as given.
+    landmark_offsets: dict[str, float] | None = None
+    offsets_model: str | None = None
+
+
+class HybridPlacement(_Model):
+    stature_m: float
+    #: Laplace one-sigma of the stature, the body's centre along its camera
+    #: ray, and its horizontal position: how far the evidence pins them.
+    stature_sigma_m: float | None
+    depth_sigma_m: float | None
+    position_sigma_m: float | None
+    #: The body model's own estimate of the person's standing height.
+    model_stature_m: float
+    #: The feet's horizontal centre.
+    support_pitch_m: Point2
+    ground_pitch_m: Point2 | None
+    ground_method: str | None = None
+    ground_offset_m: float | None
+    lowest_m: float
+    #: Angle of the feet-to-neck line from the vertical, as approach A.
+    lean_deg: float | None
+    #: Angle of the trunk (hips' middle to neck) from the vertical.
+    trunk_lean_deg: float | None
+
+
+class HybridStart(_Model):
+    """Where the fit started: approach A's placement of the same estimate."""
+
+    mode: Literal["contact", "anchored"]
+    stature_m: float
+    ground_offset_m: float | None
+    lean_deg: float | None
+    trunk_lean_deg: float | None
+    lowest_m: float
+    reprojection_median_px: float | None
+    silhouette_iou: float | None
+    #: The energy of the start, by term, and its sum.
+    energies: dict[str, float]
+    energy: float
+
+
+class HybridCorrection(_Model):
+    """What the fit changed, from the start."""
+
+    #: How far the body's centre (the hips' middle) moved, and the part of
+    #: it along the camera's ray (positive: away from the camera).
+    moved_m: float
+    along_ray_m: float
+    #: The body's size against the start's (1: unchanged).
+    scale: float
+    #: The whole body's turn: in all, about the vertical (facing), and of
+    #: its up direction (lean).
+    rotation_deg: float
+    facing_deg: float
+    tilt_deg: float
+    #: The pose's change, with the body's place, size and turn removed: the
+    #: median and the largest landmark move (m), and which landmark.
+    pose_median_m: float
+    pose_max_m: float
+    pose_max_landmark: str
+    #: The pose parameters' change (degrees), root mean square and largest.
+    pose_rms_deg: float
+    pose_max_deg: float
+
+
+class PersonHybrid(_Model):
+    key: str
+    class_name: str
+    #: The mesh's name in the glTF file (the key).
+    mesh: str
+    box: tuple[float, float, float, float]
+    clicks: list[str]
+    prompt_note: str | None = None
+    masked: bool
+    placement: HybridPlacement
+    start: HybridStart
+    correction: HybridCorrection
+    #: The terms' weighted energies at the fit, and their sum.
+    energies: dict[str, float]
+    energy: float
+    reprojection: Reprojection
+    silhouette_iou: float | None
+    keypoints_world: list[Vector3 | None]
+    keypoints_image: list[Point2 | None]
+    #: The fitted body model's parameters, and the similarity that puts the
+    #: posed body in the world: ``world = pivot + scale * R (body - body_pivot)``.
+    params: dict[str, list[float]]
+    notes: list[str] = []
+
+
+class FrameHybrid(_Model):
+    schema_version: int = SCHEMA_VERSION
+    approach: Literal["hybrid"]
+    created_at: datetime
+    width: int
+    height: int
+    model: BodyModelInfo
+    prompts: PromptInfo
+    settings: HybridSettingsInfo
+    people: list[PersonHybrid]
+    skipped: list[SkippedPerson] = []
+    landmarks: list[str]
+    #: The whole reconstruction, and the fit alone (body model excluded).
+    elapsed_s: float
+    fit_elapsed_s: float
+    #: Energy evaluations the fit used (all people together).
+    evaluations: int
+
+
+FrameReconstruction = Annotated[FrameBodies | FrameSkeletons | FrameHybrid, Field(discriminator="approach")]

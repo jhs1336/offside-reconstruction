@@ -16,6 +16,7 @@ import {
   type PlacementMode,
   type PromptMode,
 } from './bodies-api';
+import { HybridDetails, HybridOptions, hybridSummary } from './HybridPanel';
 import { SkeletonDetails, SkeletonOptions } from './SkeletonPanel';
 import { median, skeletonSummary } from './skeleton-summary';
 import type { BodiesState } from './use-bodies';
@@ -108,11 +109,23 @@ interface BodyPanelProps {
   readonly onApproach?: (approach: BodyApproach) => void;
 }
 
+/** The body models that can be chosen (approaches A and C), once listed. */
+function useBodyModels(): BodyModelEntry[] | null {
+  const [models, setModels] = useState<BodyModelEntry[] | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    getBodyModels(controller.signal).then(setModels, () => undefined);
+    return () => controller.abort();
+  }, []);
+  return models;
+}
+
 /**
  * 3D bodies: choose the reconstruction style, run it, and see how well each
  * body agrees with the frame. A (appearance first): SAM 3D Body, prompted
  * and placed. B (geometry first): a skeleton fitted to the camera, the
- * pitch and human proportions, with its uncertainty.
+ * pitch and human proportions, with its uncertainty. C (hybrid): A's body,
+ * fitted to the geometry.
  */
 export function BodyPanel(props: BodyPanelProps) {
   const { approach = 'appearance', onApproach } = props;
@@ -133,7 +146,13 @@ export function BodyPanel(props: BodyPanelProps) {
           </label>
         </div>
       ) : null}
-      {approach === 'geometric' ? <GeometricSection {...props} /> : <AppearanceSection {...props} />}
+      {approach === 'geometric' ? (
+        <GeometricSection {...props} />
+      ) : approach === 'hybrid' ? (
+        <HybridSection {...props} />
+      ) : (
+        <AppearanceSection {...props} />
+      )}
     </section>
   );
 }
@@ -185,6 +204,52 @@ function GeometricSection({ state, selectedKey, showBodies, onShowBodies, showOv
   );
 }
 
+/** Approach C: A's body, fitted; the start beside the fit. */
+function HybridSection({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
+  const models = useBodyModels();
+  const status = state.status;
+  const record = status?.record ?? null;
+  const result = record !== null && record.result.approach === 'hybrid' ? record.result : null;
+  const person = result?.people.find((p) => p.key === selectedKey) ?? null;
+  return (
+    <>
+      <p className="selection__note">
+        Approach A’s realistic body (SAM 3D Body), then fitted: moved, scaled, turned and slightly re-posed to meet the 2D
+        landmarks through the calibrated camera, the pitch, the ground position, a height prior and an upright trunk. Its
+        shape and proportions stay the model’s.
+      </p>
+      {state.error ? (
+        <p className="frame-tool__error" role="alert">
+          {state.error}
+        </p>
+      ) : null}
+      <HybridOptions
+        busy={state.busy}
+        models={models}
+        again={result !== null}
+        onReconstruct={(options) => void state.reconstruct(options)}
+      />
+      {status !== null && result !== null ? (
+        <>
+          <p className={status.state === 'stale' ? 'detection__warning' : 'selection__note'} role="note">
+            {status.state === 'stale' ? `Out of date: ${status.reason} ` : ''}
+            {hybridSummary(result)}
+            {result.skipped.length ? ` Skipped: ${result.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}.` : ''}
+          </p>
+          <ShowToggles showBodies={showBodies} onShowBodies={onShowBodies} showOverlay={showOverlay} onShowOverlay={onShowOverlay} />
+          {person !== null ? (
+            <HybridDetails person={person} />
+          ) : (
+            <p className="selection__note">Select a person to see their body’s start, fit and corrections.</p>
+          )}
+        </>
+      ) : status?.state === 'none' ? (
+        <p className="selection__note">Not fitted yet.</p>
+      ) : null}
+    </>
+  );
+}
+
 function ShowToggles({ showBodies, onShowBodies, showOverlay, onShowOverlay }: Pick<BodyPanelProps, 'showBodies' | 'onShowBodies' | 'showOverlay' | 'onShowOverlay'>) {
   return (
     <div className="selection__actions">
@@ -201,24 +266,13 @@ function ShowToggles({ showBodies, onShowBodies, showOverlay, onShowOverlay }: P
 
 /** Approach A: SAM 3D Body, its prompts and placement. */
 function AppearanceSection({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
-  const [models, setModels] = useState<BodyModelEntry[] | null>(null);
-  const [model, setModel] = useState<string>('');
+  const models = useBodyModels();
+  const [picked, setModel] = useState<string>('');
   const [prompts, setPrompts] = useState<PromptMode>('worst');
   const [placement, setPlacement] = useState<PlacementMode>('contact');
   const [people, setPeople] = useState<BodyPeople>('all');
   const [mask, setMask] = useState(true);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    getBodyModels(controller.signal).then(
-      (list) => {
-        setModels(list);
-        setModel((m) => m || (list.find((x) => x.default)?.name ?? ''));
-      },
-      () => undefined,
-    );
-    return () => controller.abort();
-  }, []);
+  const model = picked || (models?.find((x) => x.default)?.name ?? '');
 
   const status = state.status;
   const record: (BodyRecord & { readonly result: FrameAppearance }) | null =

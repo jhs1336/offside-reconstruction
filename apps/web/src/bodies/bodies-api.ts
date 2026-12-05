@@ -13,11 +13,16 @@
  * calibrated camera, the pitch and approximate proportions, over
  * neighbouring frames. Its mesh is a mannequin of rods and balls, thin
  * where a joint was not measured or another solution fits nearly as well.
+ *
+ * Approach C (`hybrid`): approach A's mesh, then moved, scaled, turned and
+ * slightly re-posed to meet the 2D landmarks, the pitch, the ground
+ * position, a height prior and an upright trunk. The record keeps the
+ * start (A) beside the fit, and what changed.
  */
 import type { Point2, Vector3 } from '../selection/selection-api';
 import { requestJson } from '../video/api';
 
-export type BodyApproach = 'appearance' | 'geometric';
+export type BodyApproach = 'appearance' | 'geometric' | 'hybrid';
 export type PromptMode = 'worst' | 'all' | 'none';
 export type PlacementMode = 'contact' | 'anchored';
 export type BodyPeople = 'all' | 'roles';
@@ -190,10 +195,101 @@ export interface FrameSkeletons {
   readonly elapsed_s: number;
 }
 
-export type FrameBodies = FrameAppearance | FrameSkeletons;
+export type HybridTerm = 'reprojection' | 'ground' | 'stature' | 'upright' | 'pose';
+
+export interface HybridPlacement {
+  readonly stature_m: number;
+  readonly stature_sigma_m: number | null;
+  readonly depth_sigma_m: number | null;
+  readonly position_sigma_m: number | null;
+  readonly model_stature_m: number;
+  readonly support_pitch_m: Point2;
+  readonly ground_pitch_m: Point2 | null;
+  readonly ground_method: string | null;
+  readonly ground_offset_m: number | null;
+  readonly lowest_m: number;
+  readonly lean_deg: number | null;
+  readonly trunk_lean_deg: number | null;
+}
+
+/** Where the fit started: approach A's placement of the same estimate. */
+export interface HybridStart {
+  readonly mode: PlacementMode;
+  readonly stature_m: number;
+  readonly ground_offset_m: number | null;
+  readonly lean_deg: number | null;
+  readonly trunk_lean_deg: number | null;
+  readonly lowest_m: number;
+  readonly reprojection_median_px: number | null;
+  readonly silhouette_iou: number | null;
+  readonly energies: Readonly<Record<HybridTerm, number>>;
+  readonly energy: number;
+}
+
+/** What the fit changed from the start. */
+export interface HybridCorrection {
+  readonly moved_m: number;
+  /** Positive: away from the camera. */
+  readonly along_ray_m: number;
+  readonly scale: number;
+  readonly rotation_deg: number;
+  readonly facing_deg: number;
+  readonly tilt_deg: number;
+  readonly pose_median_m: number;
+  readonly pose_max_m: number;
+  readonly pose_max_landmark: string;
+  readonly pose_rms_deg: number;
+  readonly pose_max_deg: number;
+}
+
+export interface PersonHybrid {
+  readonly key: string;
+  readonly class_name: string;
+  readonly mesh: string;
+  readonly box: readonly [number, number, number, number];
+  readonly clicks: readonly string[];
+  readonly prompt_note: string | null;
+  readonly masked: boolean;
+  readonly placement: HybridPlacement;
+  readonly start: HybridStart;
+  readonly correction: HybridCorrection;
+  readonly energies: Readonly<Record<HybridTerm, number>>;
+  readonly energy: number;
+  readonly reprojection: Reprojection;
+  readonly silhouette_iou: number | null;
+  readonly keypoints_world: readonly (Vector3 | null)[];
+  readonly keypoints_image: readonly (Point2 | null)[];
+  readonly notes: readonly string[];
+}
+
+export interface FrameHybrid {
+  readonly approach: 'hybrid';
+  readonly created_at: string;
+  readonly width: number;
+  readonly height: number;
+  readonly model: BodyModelInfo;
+  readonly prompts: FrameAppearance['prompts'];
+  readonly settings: {
+    readonly weights: Readonly<Record<HybridTerm, number>>;
+    readonly min_confidence: number;
+    readonly pixel_sigma: number;
+    readonly values: Readonly<Record<string, number>>;
+    readonly free_pose_parameters: number;
+    readonly landmark_offsets?: Readonly<Record<string, number>> | null;
+    readonly offsets_model?: string | null;
+  };
+  readonly people: readonly PersonHybrid[];
+  readonly skipped: readonly { readonly key: string; readonly reason: string }[];
+  readonly landmarks: readonly string[];
+  readonly elapsed_s: number;
+  readonly fit_elapsed_s: number;
+  readonly evaluations: number;
+}
+
+export type FrameBodies = FrameAppearance | FrameSkeletons | FrameHybrid;
 
 /** Any approach's people, for what they share (key, mesh, feet, projected keypoints). */
-export function bodyPeople(result: FrameBodies): readonly (PersonBody | PersonSkeleton)[] {
+export function bodyPeople(result: FrameBodies): readonly (PersonBody | PersonSkeleton | PersonHybrid)[] {
   return result.people;
 }
 
@@ -241,12 +337,20 @@ export interface ReconstructOptions {
   readonly w_ground?: number;
   readonly w_pose?: number;
   readonly w_temporal?: number;
+  // Approach C (with `model`, `prompts`, `mask`, `w_reprojection`, `w_ground`, `w_pose`).
+  readonly w_stature?: number;
+  readonly w_upright?: number;
+  /** `measured`: the 2D model's definition offsets against the body model (when measured); `none`: the landmarks as given. */
+  readonly offsets?: 'measured' | 'none';
 }
 
 export const APPROACH_LABEL: Record<BodyApproach, string> = {
   appearance: 'A: appearance first (SAM 3D Body)',
   geometric: 'B: geometry first (fitted skeleton)',
+  hybrid: 'C: hybrid (SAM 3D Body fitted to the geometry)',
 };
+
+export const HYBRID_TERMS: readonly HybridTerm[] = ['reprojection', 'ground', 'stature', 'upright', 'pose'];
 
 export const ENERGY_TERMS: readonly EnergyTerm[] = ['reprojection', 'bone', 'ground', 'pose', 'temporal'];
 

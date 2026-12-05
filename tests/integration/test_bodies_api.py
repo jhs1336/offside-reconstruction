@@ -200,3 +200,56 @@ def test_geometric_without_any_2d(client: TestClient) -> None:  # noqa: F811
     base, _ = _ready(client)
     result = client.post(f"{base}/bodies?approach=geometric").json()["result"]
     assert result["people"] == [] and all("no 2D landmarks" in s["reason"] for s in result["skipped"])
+
+
+class _Rigid:
+    """The box bodies as ``PosableBodies`` with one pose parameter that changes nothing."""
+
+    def __init__(self, estimates) -> None:
+        import torch
+
+        self.device = torch.device("cpu")
+        self.count, self.dofs = len(estimates), 1
+        self.verts = torch.as_tensor(np.array([e.vertices for e in estimates]), dtype=torch.float32)
+        self.kp = torch.as_tensor(np.array([e.keypoints for e in estimates]), dtype=torch.float32)
+
+    def __call__(self, delta):
+        nothing = 0.0 * delta.sum(-1)[:, None, None]
+        return self.verts + nothing, self.kp + nothing
+
+    def params(self, delta):
+        return [{"shape": [0.0]} for _ in delta]
+
+
+class PosableBox(BoxModel):
+    def posable(self, estimates):
+        return _Rigid(estimates)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_hybrid_bodies(client: TestClient, poses) -> None:  # noqa: F811
+    """Approach C: approach A's (stand-in) bodies, fitted to the ground
+    positions and the priors; saved apart from A and B."""
+    from backend.api.main import app
+
+    base, selection = _ready(client, ground=True)
+    app.state.bodies = BodyService(factory=PosableBox)
+    response = client.post(f"{base}/bodies?approach=hybrid&w_upright=0.5&w_stature=2&prompts=none")
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["approach"] == "hybrid" and result["model"]["name"] == "box"
+    assert result["settings"]["weights"] == {"reprojection": 1.0, "ground": 1.0, "stature": 2.0, "upright": 0.5,
+                                             "pose": 1.0}
+    scene = {p["key"] for p in selection["selection"]["people"]}
+    assert {p["key"] for p in result["people"]} | {s["key"] for s in result["skipped"]} == scene
+    person = result["people"][0]
+    assert person["start"]["mode"] in ("contact", "anchored") and person["energy"] <= person["start"]["energy"] + 1e-6
+    assert person["placement"]["ground_method"] is not None and person["placement"]["lowest_m"] > -0.05
+    # No 2D landmarks of these detections: held to the start's own projection.
+    assert any("No usable 2D landmarks" in n for n in person["notes"])
+    assert client.get(f"{base}/bodies?approach=hybrid").json()["state"] == "current"
+    assert client.get(f"{base}/bodies").json()["state"] == "none"
+    _, meshes, faces = read_glb(client.get(f"{base}/bodies/hybrid.glb").content)
+    assert set(meshes) == {p["key"] for p in result["people"]} and faces.shape == (12, 3)
+    assert client.post(f"{base}/bodies?approach=hybrid&w_upright=-1").status_code == 422
+    assert client.post(f"{base}/bodies?approach=hybrid&model=nope").status_code == 422

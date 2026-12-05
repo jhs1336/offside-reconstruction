@@ -122,13 +122,34 @@ def model_requests(frame: PinholeFrame, people: list[PersonInput], refined: list
     return requests
 
 
-def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], estimator: BodyEstimator,
-                settings: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None) -> AppearanceResult:
-    """Approach A for one frame (see the module docstring). Raises what the
-    estimator raises when it cannot run (``sam3d.BodyModelUnavailable``)."""
-    start = time.perf_counter()
+@dataclass(frozen=True)
+class Estimated:
+    """The body model's estimates of a frame's people (steps 1-3), before placement."""
+
+    #: The people estimated (tall enough), and those skipped.
+    people: list[PersonInput]
+    skipped: list[SkippedPerson]
+    frame: PinholeFrame
+    #: ``(N, 4)`` boxes and the refined masks, in frame pixels.
+    boxes: np.ndarray
+    refined: list[np.ndarray | None]
+    requests: list[BodyRequest]
+    estimates: list[BodyEstimate]
+    faces: np.ndarray
+    info: BodyModelInfo
+
+    def occluders(self, i: int) -> np.ndarray | None:
+        """The detector masks of the people nearer the camera than person ``i``."""
+        nearer = [self.people[j].mask for j in range(len(self.people))
+                  if j != i and self.boxes[j, 3] > self.boxes[i, 3] and self.people[j].mask is not None]
+        return np.logical_or.reduce(nearer) if nearer else None
+
+
+def estimate(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], estimator: BodyEstimator,
+             settings: AppearanceSettings = AppearanceSettings()) -> Estimated:
+    """Steps 1-3 (inputs, prompts, body), shared by every approach that
+    starts from the body model. Raises what the estimator raises."""
     estimator.load()
-    h, w = image_rgb.shape[:2]
     skipped = [SkippedPerson(key=p.key, reason=f"shorter than {MIN_BOX_HEIGHT:.0f} px in the frame")
                for p in people if p.box[3] - p.box[1] < MIN_BOX_HEIGHT]
     people = [p for p in people if p.box[3] - p.box[1] >= MIN_BOX_HEIGHT]
@@ -137,8 +158,28 @@ def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput]
     refined = refine_masks(boxes, [p.mask for p in people])
     requests = model_requests(frame, people, refined, settings)
     estimates = estimator.estimate(frame.image, camera.intrinsic_matrix, requests, settings.prompts) if people else []
-    faces = np.asarray(estimator.faces, np.int64)
-    info = estimator.info()
+    return Estimated(people=people, skipped=skipped, frame=frame, boxes=boxes, refined=refined, requests=requests,
+                     estimates=estimates, faces=np.asarray(estimator.faces, np.int64), info=estimator.info())
+
+
+def prompt_info(settings: PromptSettings, info: BodyModelInfo, landmark_model: str | None) -> PromptInfo:
+    return PromptInfo(mode=settings.mode,
+                      max_clicks=(len(settings.landmarks) if settings.mode == "all"
+                                  else min(settings.max_clicks, info.max_clicks)),
+                      min_confidence=settings.min_confidence, stop_fraction=settings.stop_fraction,
+                      landmark_model=landmark_model)
+
+
+def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], estimator: BodyEstimator,
+                settings: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None) -> AppearanceResult:
+    """Approach A for one frame (see the module docstring). Raises what the
+    estimator raises when it cannot run (``sam3d.BodyModelUnavailable``)."""
+    start = time.perf_counter()
+    h, w = image_rgb.shape[:2]
+    est_all = estimate(image_rgb, camera, people, estimator, settings)
+    people, skipped, refined, requests, estimates = (est_all.people, est_all.skipped, est_all.refined,
+                                                     est_all.requests, est_all.estimates)
+    faces, info = est_all.faces, est_all.info
     bodies: list[PersonBody] = []
     meshes: list[tuple[str, np.ndarray]] = []
     for i, (p, est, req, mask) in enumerate(zip(people, estimates, requests, refined)):
@@ -150,11 +191,8 @@ def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput]
         errors = landmark_errors(image26, p.landmarks, box_height, settings.prompts.min_confidence, set(est.clicks))
         iou = None
         if mask is not None:
-            nearer = [people[j].mask for j in range(len(people))
-                      if j != i and boxes[j, 3] > boxes[i, 3] and people[j].mask is not None]
-            occluders = np.logical_or.reduce(nearer) if nearer else None
             drawn, origin = silhouette(camera, placed.vertices, faces, p.box, (h, w))
-            iou = silhouette_iou(drawn, origin, mask, occluders)
+            iou = silhouette_iou(drawn, origin, mask, est_all.occluders(i))
         bodies.append(PersonBody(
             key=p.key, class_name=p.class_name, mesh=p.key, box=_round(p.box, 2), clicks=list(est.clicks),
             prompt_note=req.candidates.reason if not est.clicks else None,
@@ -176,11 +214,7 @@ def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput]
         meshes.append((p.key, placed.vertices.astype(np.float32)))
     result = FrameBodies(
         approach="appearance", created_at=datetime.now(timezone.utc), width=w, height=h, model=info,
-        prompts=PromptInfo(mode=settings.prompts.mode,
-                           max_clicks=(len(settings.prompts.landmarks) if settings.prompts.mode == "all"
-                                       else min(settings.prompts.max_clicks, info.max_clicks)),
-                           min_confidence=settings.prompts.min_confidence,
-                           stop_fraction=settings.prompts.stop_fraction, landmark_model=landmark_model),
+        prompts=prompt_info(settings.prompts, info, landmark_model),
         placement=settings.placement, people=bodies, skipped=skipped, landmarks=list(LANDMARKS),
         elapsed_s=round(time.perf_counter() - start, 3))
     return AppearanceResult(result, meshes, faces)

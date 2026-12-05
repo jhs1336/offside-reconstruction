@@ -76,6 +76,14 @@ with noise (``synthetic``), and its projections cached on the
 hand-labelled players for ``body report`` (``labelled``); see
 ``geometric_benchmark``.
 
+    uv run python -m backend.vision.evaluation hybrid-bodies holdout|labelled|report [--variants all]
+        [--incidents A,B] [--seed S] [--prompts worst] [--report FILE]
+
+``hybrid-bodies`` measures approach C (SAM 3D Body's mesh fitted to the
+geometry): on 2D landmarks held out from the model's prompts and the fit,
+and as projected landmarks for ``body report``; see
+``hybrid_body_benchmark``.
+
 ``player-tracking`` compares the multi-object trackers (``tracking``:
 ByteTrack, BoT-SORT and variants) on every frame of SoccerNet GSR clips,
 with HOTA, MOTA and IDF1, from detections cached once per frame
@@ -265,8 +273,11 @@ def main(argv: list[str] | None = None) -> int:
     from .geometric_benchmark import add_parser as _geometric_parser
 
     _geometric_parser(sub)
+    from .hybrid_body_benchmark import add_parser as _hybrid_body_parser
+
+    _hybrid_body_parser(sub)
     args = parser.parse_args(argv)
-    if args.command in ("pose", "body", "geometric"):
+    if args.command in ("pose", "body", "geometric", "hybrid-bodies"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

@@ -531,7 +531,7 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 
 ## 3D bodies
 
-[`backend/vision/reconstruction`](./backend/vision/reconstruction) builds a 3D body for each person of the incident frame and puts it on the calibrated pitch. Two aims pull apart here: a body that looks like a real person in the right pose, and a body that agrees exactly with the footage. Several reconstruction styles are kept side by side and compared; the first two are built. The **3D bodies** section of the Offside selection view chooses the style, and each style's result is saved apart.
+[`backend/vision/reconstruction`](./backend/vision/reconstruction) builds a 3D body for each person of the incident frame and puts it on the calibrated pitch. Two aims pull apart here: a body that looks like a real person in the right pose, and a body that agrees exactly with the footage. Three reconstruction styles are kept side by side and compared. The **3D bodies** section of the Offside selection view chooses the style, and each style's result is saved apart.
 
 **Approach A, appearance first** (`appearance`). [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (Meta, SAM License) recovers a full mesh of the Momentum Human Rig body from the person's crop:
 
@@ -552,6 +552,13 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 - **Uncertainty kept.** Depth is not observable from one view. Other solutions are tried (elbows, wrists and knees flipped in depth, feet and head mirrored, the 2D's left and right swapped), and those that fit nearly as well are kept. Every joint has a Laplace spread (overall, along the camera ray, relative to the pelvis) and an ambiguity.
 - **Output.** `bodies_geometric.json` (joints, uncertainty, alternatives, energies, bone lengths, every frame of the window) and `bodies_geometric.glb`: a mannequin of rods and balls, thin where a joint was not seen or is ambiguous. The weights, the window (0-10 frames each side) and the hypotheses can be set in the panel.
 
+**Approach C, hybrid** (`hybrid`, [`reconstruction/hybrid`](./backend/vision/reconstruction/hybrid)). Approach A's body, corrected by approach B's geometry. SAM 3D Body's mesh starts where A's `contact` placement puts it. Then the whole body is moved, scaled and turned, and its joints rotated a little, through the body model itself (MHR, differentiable in torch), to minimise `E = w_r E_reprojection + w_g E_ground + w_s E_stature + w_u E_upright + w_p E_pose`:
+
+- **Reprojection.** The body's landmarks through the calibrated camera against the 2D landmarks. RTMPose-l's landmarks are first moved to the body model's definitions (its shoulders sit lower and its hips higher than MHR's; measured, stored in `reconstruction/hybrid/offsets/`).
+- **Ground.** The lower foot's lowest vertex on the pitch (or at the airborne height), a planted foot on it, nothing below it, and the feet's centre at the ground position within its covariance.
+- **Stature, upright, pose.** A height prior, a softly upright trunk, and the model's own pose and facing as the prior. Shape and proportions are never changed.
+- **Output.** `bodies_hybrid.json`: the start (A) beside the fit; what changed (moved, along the camera ray, size, turn, facing, lean, pose); Laplace spreads of the height and the body's place. `bodies_hybrid.glb` holds the fitted meshes. The panel shows the start and the fit per person, and sets the weights and whether the landmark offsets are used.
+
 **Setup.** The model code is vendored in `third_party/sam_3d_body` (changed to run on any device and without PyTorch Lightning) and needs the `body3d` extra (`uv sync --extra xpu --extra body3d`). The checkpoints (`facebook/sam-3d-body-dinov3`, the default, and `facebook/sam-3d-body-vith`) are gated on Hugging Face. Request access with your account, log in (`hf auth login`), and the first reconstruction downloads them (about 3 GB). The model takes about 2.5 GB of GPU memory (2.9 GB at its peak). When the GPU is full, the backend's other idle models (detector, pose networks) are released and reload on their next use.
 
 | Endpoint | What it does |
@@ -559,7 +566,8 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 | `GET /api/body/models` | The body models, the default first, and whether each can run here |
 | `POST /api/incidents/{id}/bodies[?approach=appearance&model=&prompts=worst\|all\|none&placement=contact\|anchored&people=all\|roles&mask=true]` | Reconstruct the people with approach A (needs detections and a calibration with a full camera) |
 | `POST /api/incidents/{id}/bodies?approach=geometric[&window=3&hypotheses=true&w_reprojection=1&w_bone=1&w_ground=1&w_pose=1&w_temporal=1&proportions=measured\|template&people=all\|roles]` | Fit approach B's skeletons (needs 2D landmarks or ground positions; uses tracks, their keypoints and the camera track when there are) |
-| `GET /api/incidents/{id}/bodies[?approach=appearance\|geometric]` | `none`, `current` or `stale`, with the result |
+| `POST /api/incidents/{id}/bodies?approach=hybrid[&model=&prompts=worst&mask=true&w_reprojection=1&w_ground=1&w_stature=1&w_upright=1&w_pose=1&offsets=measured\|none&people=all\|roles]` | Reconstruct with approach A's model and fit it (approach C; same needs as A, uses the 2D landmarks and ground positions) |
+| `GET /api/incidents/{id}/bodies[?approach=appearance\|geometric\|hybrid]` | `none`, `current` or `stale`, with the result |
 | `GET /api/incidents/{id}/bodies/{approach}.glb` | The meshes |
 
 ```powershell
@@ -577,9 +585,14 @@ uv run --no-sync python -m backend.vision.evaluation geometric proportions-colle
 uv run --no-sync python -m backend.vision.evaluation geometric proportions-synthetic
 uv run --no-sync python -m backend.vision.evaluation geometric proportions-validate
 uv run --no-sync python -m backend.vision.evaluation geometric proportions --save
+
+# Approach C: 2D landmarks held out from the model and the fit; the 2D model's definition offsets; the labelled players
+uv run --no-sync python -m backend.vision.evaluation hybrid-bodies holdout --report data/reports/hybrid-holdout.json
+uv run --no-sync python -m backend.vision.evaluation hybrid-bodies offsets --save
+uv run --no-sync python -m backend.vision.evaluation hybrid-bodies labelled
 ```
 
-The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A) and [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B).
+The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A), [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B) and [`docs/experiments/body-hybrid.md`](./docs/experiments/body-hybrid.md) (approach C).
 
 ## Ball detection and tracking
 

@@ -116,8 +116,11 @@ class BodyEstimate:
     #: Landmark names given as clicks, in order.
     clicks: tuple[str, ...]
     #: The model's parameters (MHR): global rotation, body pose, shape,
-    #: scale, hands. Kept for fitting later.
+    #: scale, hands. Approach C fits from them (``posable``).
     params: dict[str, list[float]] = field(default_factory=dict)
+    #: The model's translation of the body in the camera frame
+    #: (``pred_cam_t``, metres): ``vertices`` minus the posed body's own.
+    translation: np.ndarray | None = None
 
 
 class SamBodyEstimator:
@@ -326,8 +329,17 @@ class SamBodyEstimator:
                             final[i] = self._person(output["mhr"], i)
             heights = self._rest_heights(model, final)
         return [BodyEstimate(vertices=f["vertices"], keypoints=f["keypoints"], keypoints_2d=f["keypoints_2d"],
-                             rest_height_m=h, clicks=tuple(r.candidates.names[k] for k in c), params=f["params"])
+                             rest_height_m=h, clicks=tuple(r.candidates.names[k] for k in c), params=f["params"],
+                             translation=f["translation"])
                 for f, h, r, c in zip(final, heights, requests, clicks)]
+
+    def posable(self, estimates: list[BodyEstimate]):
+        """The estimated bodies as a differentiable function of their pose
+        (``hybrid.body.MhrBodies``), on the model's device."""
+        from .hybrid.body import MhrBodies
+
+        self.load()
+        return MhrBodies(self._model.head_pose, estimates)
 
     @staticmethod
     def _person(mhr: dict, i: int) -> dict:
@@ -339,6 +351,7 @@ class SamBodyEstimator:
             "vertices": arr("pred_vertices").astype(np.float64) + t,
             "keypoints": arr("pred_keypoints_3d").astype(np.float64) + t,
             "keypoints_2d": arr("pred_keypoints_2d").astype(np.float64),
+            "translation": t.astype(np.float64),
             "params": {k: [round(float(v), 6) for v in arr(k).ravel()]
                        for k in ("global_rot", "body_pose", "shape", "scale", "hand")},
             "raw": {k: mhr[k][i:i + 1].detach() for k in ("shape", "scale", "body_pose", "hand", "face")},

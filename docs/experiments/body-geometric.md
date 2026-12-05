@@ -193,7 +193,7 @@ The hand labels can only check B in the image: whether its fit, priors and windo
 
 1. **Once labelled:** `body report`. Do the window and priors cost or help image accuracy; are hidden landmarks better placed? Then choose the window and confidence gate.
 2. **Proportions:** done for RTMPose-l (above). If the default 2D model changes (ViTPose++-H is the candidate), rerun `geometric proportions-collect --model <name>`, `proportions-validate` and `proportions --save` for it. The hand labels will say whether the measured or the template proportions place landmarks better in the image.
-3. **Hybrid (approach C):** A's body as B's pose prior (its limbs' depth order in place of the standing template, which decides only 68–70% of limb depths), with B's ground contact, window and reprojection holding it to the geometry.
+3. **Hybrid (approach C):** built the other way round ([`body-hybrid.md`](./body-hybrid.md)): A's mesh fitted with B's ground contact, ground position, stature and upright priors, keeping A's proportions and, mostly, its pose. Using A's limb depth order as B's pose prior (in place of the standing template, which decides only 68–70% of limb depths) is still open.
 4. Calibrate the 4 sample incidents whose calibrations lack a full camera.
 5. Speed: the fit is pure Python/NumPy on one core, about 1.2 s a person at ±3; people could be fitted in parallel processes.
 

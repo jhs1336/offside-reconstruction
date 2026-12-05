@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { parseGlb } from './glb';
 import { BodyPanel } from './BodyPanel';
 import { sceneBodies } from './scene-bodies';
-import type { BodyRecord, PersonBody, PersonSkeleton } from './bodies-api';
+import type { BodyRecord, PersonBody, PersonHybrid, PersonSkeleton } from './bodies-api';
 import type { BodiesState } from './use-bodies';
 
 /** A glTF binary as the backend writes it: shared indices, one mesh per person. */
@@ -251,6 +251,135 @@ describe('approach B', () => {
     screen.getByRole('button', { name: 'Fit again' }).click();
     expect(reconstruct).toHaveBeenCalledWith(
       expect.objectContaining({ window: 3, hypotheses: true, proportions: 'measured', w_reprojection: 1, w_temporal: 1, people: 'all' }),
+    );
+  });
+});
+
+const HYBRID: PersonHybrid = {
+  key: 'det_003',
+  class_name: 'player',
+  mesh: 'det_003',
+  box: [10, 10, 40, 110],
+  clicks: ['left_ankle'],
+  prompt_note: null,
+  masked: true,
+  placement: {
+    stature_m: 1.79,
+    stature_sigma_m: 0.04,
+    depth_sigma_m: 0.14,
+    position_sigma_m: 0.13,
+    model_stature_m: 1.7,
+    support_pitch_m: [30, 10],
+    ground_pitch_m: [30.1, 10.1],
+    ground_method: 'feet',
+    ground_offset_m: 0.12,
+    lowest_m: -0.01,
+    lean_deg: 7,
+    trunk_lean_deg: 8,
+  },
+  start: {
+    mode: 'contact',
+    stature_m: 1.71,
+    ground_offset_m: 0.4,
+    lean_deg: 15,
+    trunk_lean_deg: 16,
+    lowest_m: 0,
+    reprojection_median_px: 2.9,
+    silhouette_iou: 0.79,
+    energies: { reprojection: 30, ground: 20, stature: 2, upright: 9, pose: 0 },
+    energy: 61,
+  },
+  correction: {
+    moved_m: 0.3,
+    along_ray_m: 0.29,
+    scale: 1.047,
+    rotation_deg: 13.6,
+    facing_deg: 7.9,
+    tilt_deg: 11.3,
+    pose_median_m: 0.085,
+    pose_max_m: 0.157,
+    pose_max_landmark: 'left_heel',
+    pose_rms_deg: 3.5,
+    pose_max_deg: 11,
+  },
+  energies: { reprojection: 17, ground: 10, stature: 2.5, upright: 0.7, pose: 6.6 },
+  energy: 36.8,
+  reprojection: { count: 20, median_px: 1.5, median_fraction: 0.015, unclicked_count: 19, unclicked_median_px: 1.5, errors: [] },
+  silhouette_iou: 0.78,
+  keypoints_world: [],
+  keypoints_image: [],
+  notes: ['The fit turned the whole body.'],
+};
+
+const HYBRIDS = {
+  incident_id: 'inc_x',
+  created_at: '2026-12-05T10:00:00Z',
+  people: 'all',
+  landmarks_created_at: null,
+  ground_positions_created_at: null,
+  result: {
+    approach: 'hybrid',
+    created_at: '2026-12-05T10:00:00Z',
+    width: 1280,
+    height: 720,
+    model: { name: 'sam-3d-body-dinov3', weights: 'w', licence: 'SAM License', body_model: 'MHR', device: 'xpu', vertices: 3, faces: 1, uses_mask: true, max_clicks: 2 },
+    prompts: { mode: 'worst', max_clicks: 2, min_confidence: 0.5, stop_fraction: 0.03, landmark_model: 'rtmpose-l-halpe26' },
+    settings: { weights: { reprojection: 1, ground: 1, stature: 1, upright: 1, pose: 1 }, min_confidence: 0.3, pixel_sigma: 0.02, values: {}, free_pose_parameters: 70 },
+    people: [HYBRID],
+    skipped: [],
+    landmarks: [],
+    elapsed_s: 30.2,
+    fit_elapsed_s: 16.1,
+    evaluations: 185,
+  },
+} as BodyRecord;
+
+describe('approach C', () => {
+  it('pairs each fitted body with its mesh', () => {
+    const meshes = parseGlb(glb({ det_003: [0, 0, 0, 1, 0, 0, 0, 1, 0] }, [0, 1, 2]));
+    expect(sceneBodies(HYBRIDS, meshes)!.get('det_003')!.support).toEqual([30, 10]);
+  });
+
+  it('shows the start beside the fit, what changed, and sends its options', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify([{ name: 'sam-3d-body-dinov3', weights: 'facebook/sam-3d-body-dinov3', licence: 'SAM License', approach: 'appearance', default: true, installed: true, available: true, reason: null }])),
+      ),
+    );
+    const reconstruct = vi.fn(async () => undefined);
+    const state: BodiesState = {
+      status: { state: 'current', approach: 'hybrid', record: HYBRIDS, reason: null },
+      meshes: null,
+      busy: false,
+      error: null,
+      reconstruct,
+      reload: async () => undefined,
+    };
+    render(
+      <BodyPanel
+        state={state}
+        selectedKey="det_003"
+        showBodies
+        onShowBodies={() => undefined}
+        showOverlay={false}
+        onShowOverlay={() => undefined}
+        approach="hybrid"
+        onApproach={() => undefined}
+      />,
+    );
+    expect(screen.getByText(/1 body by sam-3d-body-dinov3, fitted in 16.1 s \(30.2 s in all\) to rtmpose-l-halpe26/)).toBeInTheDocument();
+    expect(screen.getByText(/2.9 → 1.5 px off the 2D landmarks; feet 0.40 → 0.12 m from the ground position/)).toBeInTheDocument();
+    expect(screen.getByText(/2D landmarks as given\./)).toBeInTheDocument();
+    expect(screen.getByText('1.79 m ± 0.04 m')).toBeInTheDocument();
+    expect(screen.getByText(/0.30 m \(\+0.29 m along the camera ray\); size ×1.047/)).toBeInTheDocument();
+    expect(screen.getByText(/14° \(facing \+8°, lean 11°\)/)).toBeInTheDocument();
+    expect(screen.getByText(/most left heel 0.16 m/)).toBeInTheDocument();
+    expect(screen.getByText('The fit turned the whole body.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('option', { name: 'sam-3d-body-dinov3' })).toBeInTheDocument());
+    screen.getByRole('button', { name: 'Fit again' }).click();
+    expect(reconstruct).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'sam-3d-body-dinov3', prompts: 'worst', mask: true, offsets: 'measured', w_stature: 1, w_upright: 1, w_ground: 1, people: 'all' }),
     );
   });
 });

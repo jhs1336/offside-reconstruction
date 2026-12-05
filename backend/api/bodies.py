@@ -6,15 +6,20 @@ on the pitch through the calibration (``backend.vision.reconstruction``).
 - ``POST /api/incidents/{id}/bodies`` reconstructs the people and saves
   the result (``bodies_{approach}.json``) and their meshes
   (``bodies_{approach}.glb``). Query parameters:
-  ``approach`` (``appearance``, approach A; ``geometric``, approach B),
-  ``people`` (``all`` or ``roles``: the offside selection's passer,
-  attackers and defenders); for A ``model``, ``prompts`` (``worst``,
-  ``all`` or ``none``), ``placement`` (``contact`` or ``anchored``) and
-  ``mask`` (give the refined mask); for B ``window`` (neighbouring frames
-  on each side), ``hypotheses`` and the energy's weights ``w_reprojection``,
-  ``w_bone``, ``w_ground``, ``w_pose``, ``w_temporal``, and ``proportions``
-  (``measured``: the bone proportions measured for the landmark model,
-  when there are; ``template``: the anthropometric template);
+  ``approach`` (``appearance``, approach A; ``geometric``, approach B;
+  ``hybrid``, approach C), ``people`` (``all`` or ``roles``: the offside
+  selection's passer, attackers and defenders); for A and C ``model``,
+  ``prompts`` (``worst``, ``all`` or ``none``) and ``mask`` (give the
+  refined mask); for A ``placement`` (``contact`` or ``anchored``); for B
+  ``window`` (neighbouring frames on each side), ``hypotheses`` and the
+  energy's weights ``w_reprojection``, ``w_bone``, ``w_ground``,
+  ``w_pose``, ``w_temporal``, and ``proportions`` (``measured``: the bone
+  proportions measured for the landmark model, when there are;
+  ``template``: the anthropometric template); for C the energy's weights
+  ``w_reprojection``, ``w_ground``, ``w_stature``, ``w_upright``,
+  ``w_pose`` (the same names mean C's terms there), and ``offsets``
+  (``measured``: the 2D model's definition offsets against the body
+  model's keypoints, when measured; ``none``: the landmarks as given);
 - ``GET`` on the same path (``?approach=``) reports whether there is a
   result and whether it is of the current detections and calibration;
 - ``GET .../bodies/{approach}.glb`` serves the meshes (glTF 2.0, world
@@ -23,9 +28,9 @@ on the pitch through the calibration (``backend.vision.reconstruction``).
 It needs the saved detections and a calibration with a full camera. It
 uses, when they are of the current detections, the 2D landmarks
 (``pose_landmarks.json``: A's keypoint prompts, B's observations, and the
-check of both) and the offside selection's pitch positions (ground
+check of all three) and the offside selection's pitch positions (ground
 positions, or the user's corrected placement: A's ``anchored`` placement,
-B's ground term). Approach B also uses, when the incident has them, the
+B's and C's ground terms). Approach B also uses, when the incident has them, the
 player tracks, their keypoints, the camera track and the tracked ground
 positions for the neighbouring frames (``body_windows``).
 """
@@ -51,6 +56,10 @@ from backend.vision.reconstruction.geometric import GeometricSettings, Weights
 from backend.vision.reconstruction.geometric.proportions import load as load_proportions
 from backend.vision.reconstruction.geometric import reconstruct as reconstruct_geometric
 from backend.vision.reconstruction.glb import write_glb
+from backend.vision.reconstruction.hybrid import HybridSettings
+from backend.vision.reconstruction.hybrid import Weights as HybridWeights
+from backend.vision.reconstruction.hybrid import reconstruct as reconstruct_hybrid
+from backend.vision.reconstruction.hybrid.offsets import load as load_offsets
 from backend.vision.reconstruction.models import Approach
 from backend.vision.reconstruction.placement import GroundAnchor
 from backend.vision.reconstruction.prompts import PromptSettings
@@ -190,12 +199,16 @@ def reconstruct_bodies(
     w_ground: float = Query(1.0, ge=0, le=100),
     w_pose: float = Query(1.0, ge=0, le=100),
     w_temporal: float = Query(1.0, ge=0, le=100),
+    w_stature: float = Query(1.0, ge=0, le=100),
+    w_upright: float = Query(1.0, ge=0, le=100),
+    offsets: Literal["measured", "none"] = "measured",
 ) -> BodyRecord:
     """Reconstruct the incident frame's people in 3D and save them.
-    ``model``, ``prompts``, ``placement`` and ``mask`` are approach A's;
-    ``window`` (neighbouring frames each side), ``hypotheses`` and the
-    ``w_*`` weights of the energy are approach B's."""
-    if approach == "appearance" and model not in VARIANTS:
+    ``model``, ``prompts`` and ``mask`` are approach A's and C's,
+    ``placement`` A's; ``window`` (neighbouring frames each side),
+    ``hypotheses`` and ``proportions`` are approach B's; the ``w_*``
+    weights are B's or C's energy's."""
+    if approach in ("appearance", "hybrid") and model not in VARIANTS:
         raise HTTPException(422, f"Unknown body model {model!r}.")
     store = _store(request)
     ctx = selection_api._ready(store, incident_id)
@@ -224,6 +237,38 @@ def reconstruct_bodies(
                             temporal=w_temporal), hypotheses=hypotheses)
         return _geometric(store, incident_id, ctx, camera, scene, wanted, landmark_record, settings, window, people,
                           measured_proportions=proportions == "measured")
+    inputs = _appearance_inputs(ctx, scene, wanted, landmark_record)
+    appearance = AppearanceSettings(prompts=PromptSettings(mode=prompts), placement=placement, use_mask=mask)
+    image = cv2.cvtColor(read_frame(store.frame_path(incident_id)), cv2.COLOR_BGR2RGB)
+    service: BodyService = request.app.state.bodies
+    landmark_model = landmark_record.result.model.name if landmark_record else None
+    if approach == "hybrid":
+        # The 2D model's definition offsets, when measured for it.
+        measured = load_offsets(landmark_model) if offsets == "measured" else None
+        settings = HybridSettings(weights=HybridWeights(reprojection=w_reprojection, ground=w_ground, stature=w_stature,
+                                                        upright=w_upright, pose=w_pose),
+                                  landmark_offsets=None if measured is None else tuple(float(v) for v in measured))
+        grounds = _ground_evidence(ctx, scene, wanted)
+
+        def run():
+            return reconstruct_hybrid(image, camera, inputs, service.model(model), grounds, settings, appearance,
+                                      landmark_model, landmark_model if measured is not None else None)
+    else:
+        def run():
+            return reconstruct(image, camera, inputs, service.model(model), appearance, landmark_model)
+    result = _on_gpu(request, service, run)
+    record = BodyRecord(
+        incident_id=incident_id, created_at=now_utc(), detections_created_at=ctx.detections.created_at,
+        detections_corrected_at=ctx.detections.corrected_at, pixel_sha256=ctx.detections.frame.pixel_sha256,
+        calibration_updated_at=calibration.updated_at,
+        landmarks_created_at=landmark_record.created_at if landmark_record else None,
+        ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
+        people=people, result=result.bodies)
+    return store.save_bodies(record, write_glb(result.meshes, result.faces))
+
+
+def _appearance_inputs(ctx, scene, wanted: set[str], landmark_record) -> list[PersonInput]:
+    """What the body model is given for each wanted person (approaches A and C)."""
     landmarks = {p.id: p for p in landmark_record.result.people} if landmark_record else {}
     ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
     inputs: list[PersonInput] = []
@@ -242,14 +287,32 @@ def reconstruct_bodies(
             mask=decode(d.mask) if d.mask is not None else None, landmarks=points,
             landmark_status=lm.association.status if lm is not None else None,
             anchor=GroundAnchor(tuple(sp.pitch_m), airborne), anchor_method=sp.method))
-    settings = AppearanceSettings(prompts=PromptSettings(mode=prompts), placement=placement, use_mask=mask)
-    image = cv2.cvtColor(read_frame(store.frame_path(incident_id)), cv2.COLOR_BGR2RGB)
-    service: BodyService = request.app.state.bodies
-    landmark_model = landmark_record.result.model.name if landmark_record else None
+    return inputs
+
+
+def _ground_evidence(ctx, scene, wanted: set[str]) -> dict:
+    """Each wanted person's ground position with its spread (or the user's
+    placement), as approaches B and C use it."""
+    ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
+    out = {}
+    for d in ctx.people:
+        if d.id not in wanted:
+            continue
+        sp = scene[d.id]
+        g = ground.get(d.id)
+        clicked = sp.method == "clicked"
+        out[d.id] = ground_evidence(None if clicked else g, sp.pitch_m,
+                                    "clicked" if clicked else (None if g else sp.method))
+    return out
+
+
+def _on_gpu(request: Request, service: BodyService, run):
+    """``run()`` with the body model, once more after the other services
+    let the GPU go if it did not fit; a 503 when the model cannot run."""
     try:
         with service.lock:
             try:
-                result = reconstruct(image, camera, inputs, service.model(model), settings, landmark_model)
+                return run()
             except GpuMemoryError as exc:
                 # Other models of this server (detector, pose networks...) hold
                 # the GPU: let them go and try once more.
@@ -258,21 +321,13 @@ def reconstruct_bodies(
                     raise
                 log.warning("%s Released %s; trying again.", exc, ", ".join(released))
                 try:
-                    result = reconstruct(image, camera, inputs, service.model(model), settings, landmark_model)
+                    return run()
                 except GpuMemoryError as again:
                     raise GpuMemoryError(f"{again} The other models of this server were released first "
                                          f"({', '.join(released)}). Restart the backend to free the GPU, "
                                          "or close other programs using it.") from None
     except BodyModelUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
-    record = BodyRecord(
-        incident_id=incident_id, created_at=now_utc(), detections_created_at=ctx.detections.created_at,
-        detections_corrected_at=ctx.detections.corrected_at, pixel_sha256=ctx.detections.frame.pixel_sha256,
-        calibration_updated_at=calibration.updated_at,
-        landmarks_created_at=landmark_record.created_at if landmark_record else None,
-        ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
-        people=people, result=result.bodies)
-    return store.save_bodies(record, write_glb(result.meshes, result.faces))
 
 
 def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wanted: set[str], landmark_record,
@@ -292,17 +347,10 @@ def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wante
         loose = _LOOSE_SYNTHPOSE
         for pp in ctx.ground.result.poses:
             landmarks[pp.id] = to_landmarks(np.asarray(pp.points, np.float64)[None], "synthpose52")[0][0]
-    ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
-    entries = []
-    for d in ctx.people:
-        if d.id not in wanted:
-            continue
-        sp = scene[d.id]
-        g = ground.get(d.id)
-        clicked = sp.method == "clicked"
-        evidence = ground_evidence(None if clicked else g, sp.pitch_m, "clicked" if clicked else (None if g else sp.method))
-        entries.append(PersonEntry(key=d.id, class_name=d.class_name, box=tuple(d.box.as_list()),
-                                   landmarks=landmarks.get(d.id), ground=evidence))
+    evidence = _ground_evidence(ctx, scene, wanted)
+    entries = [PersonEntry(key=d.id, class_name=d.class_name, box=tuple(d.box.as_list()),
+                           landmarks=landmarks.get(d.id), ground=evidence[d.id])
+               for d in ctx.people if d.id in wanted]
     sources = TrackSources(tracks=_get(store.get_player_tracks, incident_id),
                            poses=_get(store.get_track_poses, incident_id),
                            camera=_get(store.get_camera_track, incident_id),
