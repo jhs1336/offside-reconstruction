@@ -48,14 +48,15 @@ def _opt(v: float | None, digits: int = 3) -> float | None:
     return None if v is None or not np.isfinite(v) else round(float(v), digits)
 
 
-def settings_info(settings: GeometricSettings, window: int) -> GeometricSettingsInfo:
+def settings_info(settings: GeometricSettings, window: int, proportions_model: str | None = None) -> GeometricSettingsInfo:
     values = {k: float(v) for k, v in asdict(settings).items()
               if k not in ("weights", "min_confidence", "pixel_sigma", "hypotheses", "plausible_delta")
               and isinstance(v, (int, float)) and not isinstance(v, bool)}
     return GeometricSettingsInfo(weights={k: float(v) for k, v in asdict(settings.weights).items()}, window=window,
                                  min_confidence=settings.min_confidence, pixel_sigma=settings.pixel_sigma,
                                  hypotheses=settings.hypotheses, plausible_delta=settings.plausible_delta,
-                                 values=values)
+                                 values=values, proportions=dict(settings.proportions) if settings.proportions else None,
+                                 proportions_model=proportions_model if settings.proportions else None)
 
 
 def _lean_deg(X: np.ndarray) -> float | None:
@@ -144,7 +145,7 @@ def person_record(person: PersonWindow, f: Fit, settings: GeometricSettings) -> 
 
 def reconstruct(people: list[PersonWindow], width: int, height: int, settings: GeometricSettings = GeometricSettings(),
                 window: int = 0, window_info: WindowInfo | None = None, landmark_model: str | None = None,
-                person_notes: dict[str, str] | None = None) -> GeometricResult:
+                person_notes: dict[str, str] | None = None, proportions_model: str | None = None) -> GeometricResult:
     """Approach B for one frame's people (each with their window)."""
     start = time.perf_counter()
     skipped: list[SkippedPerson] = []
@@ -171,6 +172,6 @@ def reconstruct(people: list[PersonWindow], width: int, height: int, settings: G
     info = window_info or WindowInfo(used=any(len(p.frames) > 1 for p in people), window=window)
     bodies = FrameSkeletons(
         approach="geometric", created_at=datetime.now(timezone.utc), width=width, height=height,
-        settings=settings_info(settings, window), landmark_model=landmark_model, window=info, people=out,
+        settings=settings_info(settings, window, proportions_model), landmark_model=landmark_model, window=info, people=out,
         skipped=skipped, landmarks=list(LANDMARKS), elapsed_s=round(time.perf_counter() - start, 3))
     return GeometricResult(bodies, meshes, mannequin.faces())

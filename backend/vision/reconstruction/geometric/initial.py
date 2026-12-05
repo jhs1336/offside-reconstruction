@@ -33,8 +33,8 @@ import numpy as np
 
 from backend.vision.pose.landmarks import INDEX
 
-from .problem import FrameObservation, GeometricSettings, PersonWindow
-from .skeleton import DEFAULT_STATURE, FOOT_POINTS, J, STATURE_PRIOR, TEMPLATE, TREE
+from .problem import FrameObservation, GeometricSettings, PersonWindow, group_ratios
+from .skeleton import DEFAULT_STATURE, FOOT_POINTS, GROUP_INDEX, J, STATURE_PRIOR, TEMPLATE, TREE
 
 _FACING_JOINTS = tuple(INDEX[n] for n in (
     "left_shoulder", "right_shoulder", "left_hip", "right_hip", "nose", "left_ear", "right_ear",
@@ -124,6 +124,7 @@ def lift(frame: FrameObservation, base: np.ndarray, yaw: float, stature: float, 
     ``reference`` is the neighbouring frame's, whose bone directions are
     preferred."""
     axes = yaw_axes(yaw)
+    ratios = group_ratios(settings.proportions)
     tmpl = base + stature * TEMPLATE @ axes.T
     ok = usable(frame, settings.min_confidence)
     cam = frame.camera
@@ -140,7 +141,7 @@ def lift(frame: FrameObservation, base: np.ndarray, yaw: float, stature: float, 
     for bone in TREE:
         i, j = bone.ij
         prefer = (reference[j] - reference[i]) if reference is not None else (tmpl[j] - tmpl[i])
-        length = bone.ratio * stature
+        length = ratios[GROUP_INDEX[bone.group]] * stature
         if ok[j]:
             X[j] = _on_ray(cam.centre, rays[j], X[i], length, prefer)
         else:

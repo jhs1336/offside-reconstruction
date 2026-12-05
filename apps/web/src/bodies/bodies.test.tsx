@@ -243,13 +243,14 @@ describe('approach B', () => {
     );
     expect(screen.getByText(/1 skeleton fitted over up to 3 frames each side/)).toBeInTheDocument();
     expect(screen.getByText(/1 with another plausible solution; 1 fitted with 2D left\/right labels swapped/)).toBeInTheDocument();
+    expect(screen.getByText(/Bone proportions from the template\./)).toBeInTheDocument();
     expect(screen.getByText('1.79 m ± 0.03 m')).toBeInTheDocument();
     expect(screen.getByText('left wrist, head top')).toBeInTheDocument();
     expect(screen.getByText(/left wrist flipped in depth: energy \+2.5/)).toBeInTheDocument();
     expect(screen.getByText('Fitted with the legs swapped.')).toBeInTheDocument();
     screen.getByRole('button', { name: 'Fit again' }).click();
     expect(reconstruct).toHaveBeenCalledWith(
-      expect.objectContaining({ window: 3, hypotheses: true, w_reprojection: 1, w_temporal: 1, people: 'all' }),
+      expect.objectContaining({ window: 3, hypotheses: true, proportions: 'measured', w_reprojection: 1, w_temporal: 1, people: 'all' }),
     );
   });
 });

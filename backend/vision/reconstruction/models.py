@@ -174,6 +174,11 @@ class GeometricSettingsInfo(_Model):
     plausible_delta: float
     #: The other spreads and robust scales.
     values: dict[str, float]
+    #: The bone groups' shares of the stature that differ from the
+    #: template's, measured for this 2D model (``geometric.proportions``);
+    #: ``None``: the template's throughout.
+    proportions: dict[str, float] | None = None
+    proportions_model: str | None = None
 
 
 class WindowInfo(_Model):

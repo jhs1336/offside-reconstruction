@@ -377,12 +377,10 @@ def _globals_of(problem: Problem, sol: Solution) -> np.ndarray:
     """The global unknowns (log stature offset, group factors) of a solution."""
     mu = problem.stature_prior[0]
     from .skeleton import GROUPS as _G
-    from .problem import _GROUP_RATIO
-
     g = np.zeros(1 + len(_G))
     g[0] = np.log(sol.stature_m / mu)
-    for i, k in enumerate(_G):
-        g[1 + i] = np.log(sol.lengths_m[i] / (sol.stature_m * _GROUP_RATIO[k]))
+    for i in range(len(_G)):
+        g[1 + i] = np.log(sol.lengths_m[i] / (sol.stature_m * problem.ratio[i]))
     return g
 
 

@@ -38,6 +38,7 @@ export function SkeletonOptions({
 }) {
   const [window, setWindow] = useState<number>(3);
   const [hypotheses, setHypotheses] = useState(true);
+  const [proportions, setProportions] = useState<'measured' | 'template'>('measured');
   const [weights, setWeights] = useState<Record<EnergyTerm, number>>({
     reprojection: 1,
     bone: 1,
@@ -63,6 +64,17 @@ export function SkeletonOptions({
           <select value={people} onChange={(e) => onPeople(e.target.value as BodyPeople)} aria-label="People">
             <option value="all">Everyone in the scene</option>
             <option value="roles">Passer, attackers and defenders</option>
+          </select>
+        </label>
+        <label>
+          Bone proportions{' '}
+          <select
+            value={proportions}
+            onChange={(e) => setProportions(e.target.value as 'measured' | 'template')}
+            aria-label="Bone proportions"
+          >
+            <option value="measured">Measured for the 2D model</option>
+            <option value="template">Template (anthropometric)</option>
           </select>
         </label>
         <label>
@@ -96,6 +108,7 @@ export function SkeletonOptions({
               people,
               window,
               hypotheses,
+              proportions,
               w_reprojection: weights.reprojection,
               w_bone: weights.bone,
               w_ground: weights.ground,

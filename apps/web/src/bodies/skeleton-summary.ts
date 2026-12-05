@@ -24,6 +24,9 @@ export function skeletonSummary(result: FrameSkeletons): string {
     `${ps.length} skeleton${ps.length === 1 ? '' : 's'} fitted ${window} in ${result.elapsed_s.toFixed(1)} s` +
     `${result.landmark_model ? ` from ${result.landmark_model}` : ''}. Median ${fixed(px, 1, ' px')} off the 2D landmarks; ` +
     `body placed within ${fixed(depth, 2, ' m')} along the camera ray (one sigma, median); ` +
-    `${ambiguous} with another plausible solution${swapped ? `; ${swapped} fitted with 2D left/right labels swapped` : ''}.`
+    `${ambiguous} with another plausible solution${swapped ? `; ${swapped} fitted with 2D left/right labels swapped` : ''}. ` +
+    (result.settings.proportions_model
+      ? `Bone proportions measured for ${result.settings.proportions_model}.`
+      : 'Bone proportions from the template.')
   );
 }

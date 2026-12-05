@@ -12,7 +12,9 @@ on the pitch through the calibration (``backend.vision.reconstruction``).
   ``all`` or ``none``), ``placement`` (``contact`` or ``anchored``) and
   ``mask`` (give the refined mask); for B ``window`` (neighbouring frames
   on each side), ``hypotheses`` and the energy's weights ``w_reprojection``,
-  ``w_bone``, ``w_ground``, ``w_pose``, ``w_temporal``;
+  ``w_bone``, ``w_ground``, ``w_pose``, ``w_temporal``, and ``proportions``
+  (``measured``: the bone proportions measured for the landmark model,
+  when there are; ``template``: the anthropometric template);
 - ``GET`` on the same path (``?approach=``) reports whether there is a
   result and whether it is of the current detections and calibration;
 - ``GET .../bodies/{approach}.glb`` serves the meshes (glTF 2.0, world
@@ -33,6 +35,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import threading
+from dataclasses import replace
 from typing import Literal
 
 import cv2
@@ -45,6 +48,7 @@ from backend.vision.detection.masks import decode
 from backend.vision.reconstruction.appearance import AppearanceSettings, PersonInput, reconstruct
 from backend.vision.pose.landmarks import to_landmarks
 from backend.vision.reconstruction.geometric import GeometricSettings, Weights
+from backend.vision.reconstruction.geometric.proportions import load as load_proportions
 from backend.vision.reconstruction.geometric import reconstruct as reconstruct_geometric
 from backend.vision.reconstruction.glb import write_glb
 from backend.vision.reconstruction.models import Approach
@@ -180,6 +184,7 @@ def reconstruct_bodies(
     mask: bool = True,
     window: int = Query(3, ge=0, le=10),
     hypotheses: bool = True,
+    proportions: Literal["measured", "template"] = "measured",
     w_reprojection: float = Query(1.0, ge=0, le=100),
     w_bone: float = Query(1.0, ge=0, le=100),
     w_ground: float = Query(1.0, ge=0, le=100),
@@ -217,7 +222,8 @@ def reconstruct_bodies(
         settings = GeometricSettings(
             weights=Weights(reprojection=w_reprojection, bone=w_bone, ground=w_ground, pose=w_pose,
                             temporal=w_temporal), hypotheses=hypotheses)
-        return _geometric(store, incident_id, ctx, camera, scene, wanted, landmark_record, settings, window, people)
+        return _geometric(store, incident_id, ctx, camera, scene, wanted, landmark_record, settings, window, people,
+                          measured_proportions=proportions == "measured")
     landmarks = {p.id: p for p in landmark_record.result.people} if landmark_record else {}
     ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
     inputs: list[PersonInput] = []
@@ -270,7 +276,7 @@ def reconstruct_bodies(
 
 
 def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wanted: set[str], landmark_record,
-               settings: GeometricSettings, window: int, people: str) -> BodyRecord:
+               settings: GeometricSettings, window: int, people: str, measured_proportions: bool = True) -> BodyRecord:
     """Approach B: each wanted person's skeleton fitted over their window
     (``body_windows``), saved with its mannequin meshes."""
     landmarks: dict[str, np.ndarray] = {}
@@ -302,7 +308,12 @@ def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wante
                            camera=_get(store.get_camera_track, incident_id),
                            positions=_get(store.get_track_positions, incident_id))
     windows, info, notes = build_windows(entries, camera, window, sources, loose)
-    result = reconstruct_geometric(windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes)
+    # Bone proportions measured for this 2D model's keypoints, if there are.
+    measured = load_proportions(landmark_model) if measured_proportions else None
+    if measured and settings.proportions is None:
+        settings = replace(settings, proportions=measured)
+    result = reconstruct_geometric(windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes,
+                                   proportions_model=landmark_model if measured else None)
     record = BodyRecord(
         incident_id=incident_id, created_at=now_utc(), detections_created_at=ctx.detections.created_at,
         detections_corrected_at=ctx.detections.corrected_at, pixel_sha256=ctx.detections.frame.pixel_sha256,

@@ -190,6 +190,9 @@ def test_geometric_skeletons(client: TestClient, poses) -> None:  # noqa: F811
     assert set(meshes) == {p["key"] for p in result["people"]}
     assert client.post(f"{base}/bodies?approach=geometric&window=11").status_code == 422
     assert client.post(f"{base}/bodies?approach=geometric&w_pose=-1").status_code == 422
+    assert client.post(f"{base}/bodies?approach=geometric&proportions=other").status_code == 422
+    template = client.post(f"{base}/bodies?approach=geometric&window=0&hypotheses=false&proportions=template")
+    assert template.status_code == 200 and template.json()["result"]["settings"]["proportions"] is None
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")

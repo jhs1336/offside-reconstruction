@@ -173,6 +173,9 @@ export interface FrameSkeletons {
     readonly hypotheses: boolean;
     readonly plausible_delta: number;
     readonly values: Readonly<Record<string, number>>;
+    /** Bone shares measured for the 2D model's keypoints (null: the template's). */
+    readonly proportions?: Readonly<Record<string, number>> | null;
+    readonly proportions_model?: string | null;
   };
   readonly landmark_model: string | null;
   readonly window: {
@@ -231,6 +234,8 @@ export interface ReconstructOptions {
   // Approach B: neighbouring frames each side, the hypotheses, the energy's weights.
   readonly window?: number;
   readonly hypotheses?: boolean;
+  /** `measured`: the bone proportions measured for the 2D model (when there are); `template`: the template's. */
+  readonly proportions?: 'measured' | 'template';
   readonly w_reprojection?: number;
   readonly w_bone?: number;
   readonly w_ground?: number;

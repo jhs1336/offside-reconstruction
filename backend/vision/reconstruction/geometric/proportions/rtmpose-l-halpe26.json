@@ -1,0 +1,198 @@
+{
+  "model": "rtmpose-l-halpe26",
+  "groups": {
+    "torso": 0.2985,
+    "hip_half": 0.0595,
+    "shoulder_half": 0.102,
+    "neck_nose": 0.0918,
+    "upper_arm": 0.1447,
+    "forearm": 0.1201,
+    "thigh": 0.2321,
+    "shank": 0.2199
+  },
+  "measured_on": {
+    "leicester-0": "inc_f1a5232d9aa34de296a02c46aeb68f20",
+    "leicester-724": "inc_c9f6c89401d84ba3947f380d051d31e2",
+    "leicester-1647": "inc_daaec3d52dce438590e9928852ab97d1",
+    "chelsea-118": "inc_dec52462563a4254b5017a0d7581ebee"
+  },
+  "windows": 750,
+  "tracks": 77,
+  "tracks_per_group": {
+    "torso": 76,
+    "hip_half": 76,
+    "shoulder_half": 76,
+    "neck_nose": 77,
+    "neck_top": 76,
+    "nose_eye": 77,
+    "eye_ear": 76,
+    "upper_arm": 76,
+    "forearm": 76,
+    "thigh": 76,
+    "shank": 75,
+    "ankle_heel": 75,
+    "ankle_toe": 75,
+    "ankle_small_toe": 75,
+    "ears": 76,
+    "nose_top": 76,
+    "foot": 75,
+    "toes": 74
+  },
+  "interval_95": {
+    "torso": [
+      0.2944,
+      0.3017
+    ],
+    "hip_half": [
+      0.0575,
+      0.0619
+    ],
+    "shoulder_half": [
+      0.1003,
+      0.1037
+    ],
+    "neck_nose": [
+      0.0898,
+      0.0946
+    ],
+    "neck_top": [
+      0.1311,
+      0.1379
+    ],
+    "nose_eye": [
+      0.0279,
+      0.0293
+    ],
+    "eye_ear": [
+      0.0461,
+      0.0503
+    ],
+    "upper_arm": [
+      0.1422,
+      0.1472
+    ],
+    "forearm": [
+      0.1173,
+      0.1241
+    ],
+    "thigh": [
+      0.2268,
+      0.2361
+    ],
+    "shank": [
+      0.216,
+      0.2227
+    ],
+    "ankle_heel": [
+      0.0493,
+      0.0532
+    ],
+    "ankle_toe": [
+      0.1078,
+      0.1172
+    ],
+    "ankle_small_toe": [
+      0.0842,
+      0.0927
+    ],
+    "ears": [
+      0.0818,
+      0.0862
+    ],
+    "nose_top": [
+      0.0797,
+      0.0837
+    ],
+    "foot": [
+      0.1321,
+      0.1405
+    ],
+    "toes": [
+      0.0449,
+      0.0476
+    ]
+  },
+  "per_clip": {
+    "leicester-0": {
+      "torso": 0.2905,
+      "hip_half": 0.0575,
+      "shoulder_half": 0.1031,
+      "neck_nose": 0.0909,
+      "neck_top": 0.1364,
+      "nose_eye": 0.0284,
+      "eye_ear": 0.0503,
+      "upper_arm": 0.1429,
+      "forearm": 0.1172,
+      "thigh": 0.2278,
+      "shank": 0.219,
+      "ankle_heel": 0.0489,
+      "ankle_toe": 0.1166,
+      "ankle_small_toe": 0.0971,
+      "ears": 0.0803,
+      "nose_top": 0.0836,
+      "foot": 0.1303,
+      "toes": 0.0449
+    },
+    "leicester-724": {
+      "torso": 0.295,
+      "hip_half": 0.0582,
+      "shoulder_half": 0.1023,
+      "neck_nose": 0.0863,
+      "neck_top": 0.1276,
+      "nose_eye": 0.0288,
+      "eye_ear": 0.0441,
+      "upper_arm": 0.1423,
+      "forearm": 0.1202,
+      "thigh": 0.2344,
+      "shank": 0.219,
+      "ankle_heel": 0.0539,
+      "ankle_toe": 0.1081,
+      "ankle_small_toe": 0.0859,
+      "ears": 0.0804,
+      "nose_top": 0.076,
+      "foot": 0.1361,
+      "toes": 0.0457
+    },
+    "leicester-1647": {
+      "torso": 0.2978,
+      "hip_half": 0.0581,
+      "shoulder_half": 0.1006,
+      "neck_nose": 0.0934,
+      "neck_top": 0.1324,
+      "nose_eye": 0.0275,
+      "eye_ear": 0.0471,
+      "upper_arm": 0.1415,
+      "forearm": 0.1192,
+      "thigh": 0.2353,
+      "shank": 0.2171,
+      "ankle_heel": 0.0497,
+      "ankle_toe": 0.1035,
+      "ankle_small_toe": 0.0798,
+      "ears": 0.0839,
+      "nose_top": 0.0824,
+      "foot": 0.1323,
+      "toes": 0.0458
+    },
+    "chelsea-118": {
+      "torso": 0.307,
+      "hip_half": 0.0633,
+      "shoulder_half": 0.1025,
+      "neck_nose": 0.0974,
+      "neck_top": 0.1418,
+      "nose_eye": 0.0293,
+      "eye_ear": 0.0514,
+      "upper_arm": 0.1481,
+      "forearm": 0.1241,
+      "thigh": 0.2304,
+      "shank": 0.2201,
+      "ankle_heel": 0.0534,
+      "ankle_toe": 0.118,
+      "ankle_small_toe": 0.0973,
+      "ears": 0.0887,
+      "nose_top": 0.0848,
+      "foot": 0.1433,
+      "toes": 0.0465
+    }
+  },
+  "how": "evaluation geometric proportions (see backend/vision/evaluation/geometric_proportions.py)"
+}

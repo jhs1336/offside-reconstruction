@@ -545,7 +545,7 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 **Approach B, geometry first** (`geometric`, [`reconstruction/geometric`](./backend/vision/reconstruction/geometric)). The person's 2D landmarks are fitted as a 3D skeleton (the 26 canonical landmarks as joints) by minimising `E = w_r E_reprojection + w_b E_bone + w_g E_ground + w_p E_pose + w_t E_temporal`:
 
 - **Reprojection.** Each joint projected through its frame's camera (the calibration in the incident frame, the camera track in the others) against its 2D landmark, robust to outliers.
-- **Bones.** Lengths from approximate human proportions times a fitted stature, the same in every frame and on both sides.
+- **Bones.** Lengths from human proportions times a fitted stature, the same in every frame and on both sides. For RTMPose-l the proportions are measured on real tracked footage (`geometric proportions`, stored in `reconstruction/geometric/proportions/`); other 2D models use an anthropometric template.
 - **Ground.** The lower foot's sole on the pitch (or at the airborne height), a planted foot on it, the feet's centre at the person's ground position within its covariance, nothing below the pitch.
 - **Pose.** Joint limits (knees bend backwards, hips, ankles, trunk twist), a soft upright trunk, and a weak pull of each limb towards a standing pose, which only decides what the image leaves open.
 - **Temporal.** Accelerations and the body's speed across the neighbouring frames of the person's track (their keypoints from the tracking job, moved onto the 2D landmark model's definitions).
@@ -558,7 +558,7 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 |---|---|
 | `GET /api/body/models` | The body models, the default first, and whether each can run here |
 | `POST /api/incidents/{id}/bodies[?approach=appearance&model=&prompts=worst\|all\|none&placement=contact\|anchored&people=all\|roles&mask=true]` | Reconstruct the people with approach A (needs detections and a calibration with a full camera) |
-| `POST /api/incidents/{id}/bodies?approach=geometric[&window=3&hypotheses=true&w_reprojection=1&w_bone=1&w_ground=1&w_pose=1&w_temporal=1&people=all\|roles]` | Fit approach B's skeletons (needs 2D landmarks or ground positions; uses tracks, their keypoints and the camera track when there are) |
+| `POST /api/incidents/{id}/bodies?approach=geometric[&window=3&hypotheses=true&w_reprojection=1&w_bone=1&w_ground=1&w_pose=1&w_temporal=1&proportions=measured\|template&people=all\|roles]` | Fit approach B's skeletons (needs 2D landmarks or ground positions; uses tracks, their keypoints and the camera track when there are) |
 | `GET /api/incidents/{id}/bodies[?approach=appearance\|geometric]` | `none`, `current` or `stale`, with the result |
 | `GET /api/incidents/{id}/bodies/{approach}.glb` | The meshes |
 
@@ -571,7 +571,12 @@ uv run --no-sync python -m backend.vision.evaluation body report
 # Approach B: known 3D poses (SAM 3D Body's) projected with noise, then its projections on the labelled players
 uv run --no-sync python -m backend.vision.evaluation geometric truth
 uv run --no-sync python -m backend.vision.evaluation geometric synthetic --report data/reports/geometric-synthetic.json
-uv run --no-sync python -m backend.vision.evaluation geometric labelled --window 0,3
+uv run --no-sync python -m backend.vision.evaluation geometric labelled --window 0,3 --proportions measured,template
+# Bone proportions of the 2D model: run it on every tracked player, check the method, validate held out, store
+uv run --no-sync python -m backend.vision.evaluation geometric proportions-collect
+uv run --no-sync python -m backend.vision.evaluation geometric proportions-synthetic
+uv run --no-sync python -m backend.vision.evaluation geometric proportions-validate
+uv run --no-sync python -m backend.vision.evaluation geometric proportions --save
 ```
 
 The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A) and [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B).

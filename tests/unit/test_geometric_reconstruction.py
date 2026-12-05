@@ -264,3 +264,49 @@ def test_camera_disagreement() -> None:
     assert camera_disagreement(CAMERA, CAMERA) == pytest.approx(0.0, abs=1e-9)
     other = look_at(np.array([52.5, 18.0, -40.0]), np.array([41.0, 0.0, 30.0]), 4000, 1280, 720, lens_k=-0.02)
     assert camera_disagreement(CAMERA, other) > 20
+
+
+# -------------------------------------------------------------- proportions
+
+
+def test_proportions_change_the_bone_lengths(tmp_path) -> None:
+    from backend.vision.reconstruction.geometric import proportions as Pr
+    from backend.vision.reconstruction.geometric.problem import group_ratios
+    from backend.vision.reconstruction.geometric.skeleton import GROUPS
+
+    template = group_ratios(None)
+    measured = group_ratios({"hip_half": 0.06, "nope": 9.0})
+    k = GROUPS.index("hip_half")
+    assert measured[k] == 0.06 and np.delete(measured, k) == pytest.approx(np.delete(template, k))
+    truth = _person()
+    person = PersonWindow("p", "player", (_view(truth),), 0)
+    p = Problem(person, truth[None], GeometricSettings(proportions={"thigh": 0.2}))
+    g = np.zeros(1 + len(GROUPS))
+    assert p.lengths(g)[GROUPS.index("thigh")] == pytest.approx(p.stature(g) * 0.2)
+    path = Pr.save("some-model", {"thigh": 0.2}, {"windows": 3}, folder=tmp_path)
+    assert Pr.load("some-model", folder=tmp_path) == {"thigh": 0.2}
+    assert Pr.load("other", folder=tmp_path) is None and Pr.load(None) is None and path.exists()
+
+
+def test_proportion_shares_are_medians_over_tracks() -> None:
+    from backend.vision.reconstruction.geometric import proportions as Pr
+    from backend.vision.reconstruction.geometric.skeleton import GROUPS
+
+    k = GROUPS.index("thigh")
+    seen = np.zeros(len(GROUPS), bool)
+    seen[k] = True
+    windows = []
+    for t in range(Pr.MIN_TRACKS):
+        lengths = np.ones(len(GROUPS))
+        # Two windows per track; the track with many windows counts once.
+        for share in ([0.24, 0.26] if t else [0.5] * 9):
+            lengths = lengths.copy()
+            lengths[k] = share * 1.8
+            windows.append(Pr.WindowLengths("clip", str(t), 1.8, lengths, seen))
+    shares, counts = Pr.shares(windows)
+    assert shares == {"thigh": pytest.approx(0.25)} and counts["thigh"] == Pr.MIN_TRACKS
+    assert set(Pr.shares(windows[:-9])[0]) == set()  # too few tracks
+    lm = np.full((J, 3), 0.9)
+    lm[INDEX["left_knee"]] = np.nan
+    counts = Pr.seen_groups([lm, lm, None], 0.5)
+    assert counts[GROUPS.index("thigh")] == 2 and counts[GROUPS.index("torso")] == 2

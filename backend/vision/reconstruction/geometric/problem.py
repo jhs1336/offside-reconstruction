@@ -159,6 +159,14 @@ class GeometricSettings:
     clicked_sigma_m: float = 0.15
     #: Look for other 3D solutions (depth flips, left/right swaps).
     hypotheses: bool = True
+    #: Each bone group's length as a share of the stature
+    #: (``skeleton.GROUPS``); groups not given, or ``None``, take the
+    #: template's (``skeleton.TEMPLATE``). ``proportions`` holds ones
+    #: measured for a 2D model's keypoint definitions.
+    proportions: dict[str, float] | None = None
+    #: Multiplies every group's prior spread (``skeleton.LOG_SIGMA``): large
+    #: to let the frames, not the proportions, decide the lengths.
+    proportion_prior_scale: float = 1.0
     #: Alternatives within this much energy of the best are kept as
     #: plausible (about a likelihood ratio of 1/20).
     plausible_delta: float = 6.0
@@ -273,6 +281,9 @@ class Problem:
         #: How many frames' worth the stature and length priors count for.
         self._prior_frames = float(self.layout.frames) if PRIOR_PER_FRAME else 1.0
         self._group_scale = np.sqrt(float(self.layout.frames)) if GROUPS_PER_FRAME else 1.0
+        #: Each group's share of the stature, and its prior's spread.
+        self.ratio = group_ratios(settings.proportions)
+        self._group_sigma = _GROUP_SIGMA * settings.proportion_prior_scale
         self.targets = [_pinhole_targets(f, settings, swap) for f in person.frames]
         self.blocks: list[Block] = []
         self._reprojection()
@@ -295,7 +306,7 @@ class Problem:
 
     def lengths(self, g: np.ndarray) -> np.ndarray:
         """Each group's length (m)."""
-        return np.array([self.stature(g) * _GROUP_RATIO[k] * np.exp(g[1 + i]) for i, k in enumerate(GROUPS)])
+        return np.array([self.stature(g) * self.ratio[i] * np.exp(g[1 + i]) for i in range(len(GROUPS))])
 
     # -------------------------------------------------------------- residual
 
@@ -310,7 +321,7 @@ class Problem:
         wb = np.sqrt(self.settings.weights.bone)
         ws = np.sqrt(self.settings.weights.bone * self._prior_frames)
         mu, sigma = self.stature_prior
-        return np.concatenate([[ws * (self.stature(g) - mu) / sigma], wb * g[1:] / _GROUP_SIGMA * self._group_scale])
+        return np.concatenate([[ws * (self.stature(g) - mu) / sigma], wb * g[1:] / self._group_sigma * self._group_scale])
 
     def _ridge(self, v: np.ndarray) -> np.ndarray:
         """A negligible pull of every joint towards the first skeleton
@@ -381,7 +392,7 @@ class Problem:
         wb = np.sqrt(self.settings.weights.bone)
         _, sigma = self.stature_prior
         ws = np.sqrt(self.settings.weights.bone * self._prior_frames)
-        vals.append(np.concatenate([[ws * self.stature(g) / sigma], wb / _GROUP_SIGMA * self._group_scale]))
+        vals.append(np.concatenate([[ws * self.stature(g) / sigma], wb / self._group_sigma * self._group_scale]))
         vals.append(np.full(self.layout.joints * 3, 1.0 / RIDGE_SIGMA_M))
         data = np.bincount(self._inverse, weights=np.concatenate(vals), minlength=self._nnz)
         return sparse.csr_matrix((data, self._indices, self._indptr), shape=(self.rows, self.layout.size))
@@ -447,7 +458,7 @@ class Problem:
         groups = np.array([GROUP_INDEX[b.group] for b in BONES])
         idx = np.array([[L.joint(t, i), L.joint(t, j)] for t in range(T) for i, j in pairs])
         grp = np.tile(groups, T)
-        ratio = _GROUP_RATIO_ARRAY[grp]
+        ratio = self.ratio[grp]
         h0 = self.h0
 
         def length(g):
@@ -722,6 +733,14 @@ _GROUP_RATIO: dict[str, float] = {}
 for _b in BONES:
     _GROUP_RATIO.setdefault(_b.group, _b.ratio)
 _GROUP_RATIO_ARRAY = np.array([_GROUP_RATIO[g] for g in GROUPS])
+
+
+def group_ratios(proportions: dict[str, float] | None) -> np.ndarray:
+    """Each group's share of the stature (``GROUPS`` order): the given
+    proportions where they name the group, else the template's."""
+    if not proportions:
+        return _GROUP_RATIO_ARRAY.copy()
+    return np.array([float(proportions.get(g, _GROUP_RATIO[g])) for g in GROUPS])
 _GROUP_SIGMA = np.array([LOG_SIGMA[g] for g in GROUPS])
 
 

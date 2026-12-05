@@ -34,7 +34,7 @@
 | Pose | Joint limits, zero inside their range: knees bend backwards ≤ 160°, elbows ≤ 150°, hip extension and crossing, trunk twist ≤ 60°, lean ≤ 70°, nose in front of the neck, ears ordered, ankle range, small toe outside. An upright trunk. A weak pull of each limb's direction, in the body's axes, towards a standing template | 0.1–0.2 per limit; upright sin 10°; template 0.3 m |
 | Temporal | Each joint's acceleration across neighbouring frames, robust beyond 2 spreads (kicks). The pelvis no faster than 10 m/s | 20–110 m/s² by joint |
 
-The proportions are the usual anthropometric shares (Drillis and Contini, as tabled by Winter), placed where COCO/Halpe annotators put keypoints. They are starting points and were not fitted to our keypoint definitions. The measurements below show that this matters.
+The proportions start from the usual anthropometric shares (Drillis and Contini, as tabled by Winter), placed where COCO/Halpe annotators put keypoints (the template). For RTMPose-l, the default 2D model, the trunk's, hips', shoulders', neck's, legs' and arms' shares are measured on real footage and used instead (see *Bone proportions for RTMPose-l*).
 
 ## The fit
 
@@ -114,6 +114,75 @@ Two Leicester incidents (15 and 10 people, 63–133 px tall, RTMPose-l landmarks
   Their feet ended 3–4 m from mask-based ground positions, and the panel notes the conflict ("the 2D feet or the ground position is wrong").
 - **Against approach A** (same 10 people): the joints are 0.27 m apart (median), 0.12 m after removing each body's offset. A's statures are 1.55–1.83 m, B's 1.78–1.86. A's keypoints are 0.99 px from the 2D landmarks, B's 1.27 (window) or 0.29 (alone).
 
+## Bone proportions for RTMPose-l (2026-12-05)
+
+The synthetic test showed that mismatched proportions cost 2–4 cm and push bones into depth. So the proportions are now measured for the 2D model whose points B fits ([`geometric/proportions.py`](../../backend/vision/reconstruction/geometric/proportions.py), [`geometric_proportions.py`](../../backend/vision/evaluation/geometric_proportions.py)).
+
+**Data.** One incident per stretch of footage (incidents of the same stretch share frames): Leicester frames 0–138, 624–824 and 1547–1669, and Chelsea 18–218. Each has tracks, a camera track and tracked ground positions; no calibration is needed, since every frame has the camera track's camera. RTMPose-l ran on all 8,250 tracked observations, decoded from the source videos. It agrees with the app's own landmarks within 0.3 px.
+
+**Windows.** One every 10 frames along each track: ±3 frames that have 2D and a camera, at least 5 of them, the centre's box at least 40 px tall. That gives 769 windows from 77 tracks.
+
+**Measurement.** Each window is fitted with the proportion priors 5× looser (the stature prior stays: it sets the scale) and no hypotheses. A window is kept if its centre is within 3 px of the 2D and its feet within 1 m of the ground position (750 kept). A group counts in a window only where its bones were seen in ≥ 3 frames. The share is the median over tracks of each track's median.
+
+**Does the method find known proportions?** 40 synthetic running sequences were built with SAM 3D Body's keypoint proportions, far from the template. Relative error of the recovered share:
+
+| Group | 2% noise | 4% noise |
+|---|---|---|
+| Torso | −1.3% | −1.7% |
+| Hip half-width | −1.4% | +1.2% |
+| Shoulder half-width | −3.1% | −1.7% |
+| Neck–nose | +0.3% | +4.2% |
+| Thigh | +0.4% | +2.2% |
+| Shank | −2.4% | +2.4% |
+| Upper arm | +2.0% | +11.5% |
+| Forearm | +2.5% | +19.1% |
+| Ankle–toe | +13% | +11% |
+| Heel, eyes, ears | +24 to +130% | |
+
+Noise lengthens short or fast bones. The six groups within 5% at both noise levels (`RELIABLE`) are trusted.
+
+**Measured** (median, 95% interval by resampling tracks, then each clip):
+
+| Group | RTMPose-l | Interval | Template | Per clip |
+|---|---|---|---|---|
+| Torso | 0.298 | 0.294–0.302 | 0.290 | 0.290 0.295 0.298 0.307 |
+| Hip half-width | **0.060** | 0.058–0.062 | 0.085 | 0.057 0.058 0.058 0.063 |
+| Shoulder half-width | 0.102 | 0.100–0.104 | 0.115 | 0.103 0.102 0.101 0.103 |
+| Neck–nose | **0.092** | 0.090–0.095 | 0.121 | 0.091 0.086 0.093 0.097 |
+| Thigh | 0.232 | 0.227–0.236 | 0.245 | 0.228 0.234 0.235 0.230 |
+| Shank | 0.220 | 0.216–0.223 | 0.247 | 0.219 0.219 0.217 0.220 |
+| Upper arm | **0.145** | 0.142–0.147 | 0.186 | 0.143 0.142 0.141 0.148 |
+| Forearm | **0.120** | 0.117–0.124 | 0.148 | 0.117 0.120 0.119 0.124 |
+
+The four clips agree closely, Chelsea included (another stadium, camera and resolution). RTMPose's hips are much narrower than the template assumed. Its nose is nearer the neck, and its arms and shanks are shorter. The arms are outside `RELIABLE`, but noise only lengthens them, so 0.145 and 0.120 are upper bounds, and the template's 0.186 and 0.148 cannot be right. They are stored too (`STORED`), and the head and feet keep the template's shares.
+
+**Held out, clip by clip.** Measured on the other three clips, then the held-out clip's windows (every 2nd) are fitted with normal priors. No 3D truth, so three signs of mismatch: how far the fit moved the lengths from their priors, the trunk's lean towards the camera, and the reprojection.
+
+| Held out | Template | 6 groups | 6 groups + arms (stored) |
+|---|---|---|---|
+| Leicester 0 | 0.61 px, shift 0.055, lean +3.1°, 1 uncertain | 0.60, 0.043, +2.7°, 2 | 0.61, **0.035**, **+1.4°**, 4 |
+| Leicester 724 | 0.53, 0.056, +4.4°, 1 | 0.52, 0.048, +3.7°, 1 | 0.53, **0.037**, **+2.4°**, 2 |
+| Leicester 1647 | 0.47, 0.051, +3.8°, 2 | 0.48, 0.045, +3.1°, 2 | 0.47, **0.036**, **+1.5°**, 3 |
+| Chelsea 118 | 0.67, 0.049, +2.9°, 2 | 0.67, 0.042, +2.3°, 3 | 0.68, **0.036**, **+1.2°**, 5 |
+
+*Shift* is the median of \|log(fitted length / prior length)\| over seen limb groups. *Uncertain* is the median number of uncertain joints per window.
+
+On every held-out clip, the stored proportions let the fit stay nearest its priors, and the false lean halves. The reprojection is the same. More joints stay uncertain: shorter arms leave more depth choices open, which is what the geometry allows.
+
+**In use.** Proportions are picked by the incident frame's landmark model (`proportions/<model>.json`), and the record and panel say which were used. The panel's **Bone proportions** option (API `proportions=measured|template`, default `measured`) switches back to the template. Measuring is a one-off offline step, so a reconstruction only loads the stored shares. It can still take longer, because more ambiguous arms mean more alternatives to rescore (f1a5 at ±3: 19 → 29 s). Other models, and SynthPose fallbacks, keep the template. On the two incidents at ±3, against the template:
+- lean towards the camera: +2.1° → +1.1°, and +4.6° → +3.3°;
+- reprojection: 1.11 → 1.11 px, and 1.27 → 1.24 px;
+- uncertain joints per person: 4 → 8, and 2 → 3;
+- statures: 1.79–1.88 m.
+
+`geometric labelled` now caches both (`geometric-w*` measured, `geometric-template-w*`) for the hand labels to decide.
+
+**Limits:**
+- the shares are relative to the fitted stature, which the 1.81 m prior mostly sets;
+- the four clips come from two matches;
+- the head and feet still use template shares (their measured values are listed in `data/reports/geometric-proportions.json` but are biased by noise);
+- the SAM synthetic test above still uses the template (SAM's points are not RTMPose's).
+
 ## Hand labels (waiting)
 
 `geometric labelled --window 0,3` has cached B's projected landmarks on the sample. B fits **32 of the 100 people**: only 6 incidents of the sample have a calibration with a full camera (4 more have older calibrations without one; recalibrating them would add about 23 people). 22 of the 32 have a window. `body report` scores B, the 2D models and A on those same people, but per-landmark scores need about 20 labelled people among the 32: p003 p006 p008 p009 p012 p016 p019 p020 p021 p022 p028 p030 p031 p034 p037 p043 p045 p046 p051 p059 p062 p063 p070 p071 p072 p075 p078 p081 p086 p091 p092 p098.
@@ -123,7 +192,7 @@ The hand labels can only check B in the image: whether its fit, priors and windo
 ## Next steps
 
 1. **Once labelled:** `body report`. Do the window and priors cost or help image accuracy; are hidden landmarks better placed? Then choose the window and confidence gate.
-2. **Proportions for our keypoints:** fit the template's shares on many real windows with weak proportion priors. Bones seen side-on fix them; the window makes that possible. Then rerun `geometric synthetic` matched to them.
+2. **Proportions:** done for RTMPose-l (above). If the default 2D model changes (ViTPose++-H is the candidate), rerun `geometric proportions-collect --model <name>`, `proportions-validate` and `proportions --save` for it. The hand labels will say whether the measured or the template proportions place landmarks better in the image.
 3. **Hybrid (approach C):** A's body as B's pose prior (its limbs' depth order in place of the standing template, which decides only 68–70% of limb depths), with B's ground contact, window and reprojection holding it to the geometry.
 4. Calibrate the 4 sample incidents whose calibrations lack a full camera.
 5. Speed: the fit is pure Python/NumPy on one core, about 1.2 s a person at ±3; people could be fitted in parallel processes.
@@ -133,8 +202,13 @@ The hand labels can only check B in the image: whether its fit, priors and windo
 ```
 python -m backend.vision.evaluation geometric truth                  # SAM 3D Body on the calibrated incidents (GPU)
 python -m backend.vision.evaluation geometric synthetic --report data/reports/geometric-synthetic.json
-python -m backend.vision.evaluation geometric labelled --window 0,3
+python -m backend.vision.evaluation geometric labelled --window 0,3 --proportions measured,template
 python -m backend.vision.evaluation body report [--min-people 30]
+# Bone proportions of a 2D model (RTMPose-l by default):
+python -m backend.vision.evaluation geometric proportions-collect
+python -m backend.vision.evaluation geometric proportions-synthetic --noise 0.02
+python -m backend.vision.evaluation geometric proportions-validate --report data/reports/geometric-proportions-validate.json
+python -m backend.vision.evaluation geometric proportions --save --report data/reports/geometric-proportions.json
 ```
 
 In the app: **Offside selection** → **3D bodies** → style **B: geometry first** → **Fit the skeletons**.

@@ -33,7 +33,9 @@ people B cannot fit). ``body report`` scores them, and the 2D models on
 the same people, once enough people are labelled.
 
 Commands (``python -m backend.vision.evaluation geometric ...``):
-``truth``, ``synthetic``, ``labelled``.
+``truth``, ``synthetic``, ``labelled``; and the bone proportions of a 2D
+model (``geometric_proportions``): ``proportions-collect``,
+``proportions``, ``proportions-validate``, ``proportions-synthetic``.
 """
 
 from __future__ import annotations
@@ -261,7 +263,8 @@ def _print(summary: dict) -> None:
 # ------------------------------------------------------------ hand labels
 
 
-def run_labelled(window: int = 0, landmarks: str = "rtmpose-l-halpe26", cache: Path = CACHE) -> Path:
+def run_labelled(window: int = 0, landmarks: str = "rtmpose-l-halpe26", cache: Path = CACHE,
+                 proportions: str = "measured") -> Path:
     """B on every sample person in an incident with a full calibration;
     their projected landmarks cached (NaN where B was not run). With
     ``window``, neighbouring frames are used where the incident has
@@ -273,9 +276,12 @@ def run_labelled(window: int = 0, landmarks: str = "rtmpose-l-halpe26", cache: P
     from ..pose.labels import INCIDENTS, load_sample
     from .pose_benchmark import CACHE as POSE_CACHE
 
+    from ..reconstruction.geometric.proportions import load as load_proportions
+
     sample = load_sample()
     if sample is None:
         raise FileNotFoundError("no pose-label sample yet: open the Pose labels view, or run `pose sample`")
+    settings = GeometricSettings(proportions=load_proportions(landmarks) if proportions == "measured" else None)
     z = np.load(POSE_CACHE / "labelled" / f"{landmarks}.npz")
     pred = dict(zip([str(i) for i in z["ids"]], z["pred"]))
     store = IncidentStore(INCIDENTS)
@@ -312,7 +318,7 @@ def run_labelled(window: int = 0, landmarks: str = "rtmpose-l-halpe26", cache: P
         for i, person in zip(rows, windows):
             start = time.perf_counter()
             try:
-                f = fit(person, GeometricSettings())
+                f = fit(person, settings)
             except ValueError:
                 continue
             seconds += time.perf_counter() - start
@@ -320,7 +326,8 @@ def run_labelled(window: int = 0, landmarks: str = "rtmpose-l-halpe26", cache: P
             out[i, :, :2] = camera.project(f.best.X[person.centre])[0]
             out[i, :, 2] = 1.0
         print(f"  {incident_id}: {len(rows)} people", flush=True)
-    path = cache / "labelled" / f"geometric-w{window}.npz"
+    suffix = "" if settings.proportions else "-template"
+    path = cache / "labelled" / f"geometric{suffix}-w{window}.npz"
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, pred=out, ids=np.array([t.id for t in sample.tasks]), seconds=seconds,
                         landmarks=landmarks, fitted=fitted, window_people=used_window)
@@ -329,6 +336,10 @@ def run_labelled(window: int = 0, landmarks: str = "rtmpose-l-halpe26", cache: P
 
 
 def main(args) -> int:
+    if args.action.startswith("proportions"):
+        from .geometric_proportions import main as proportions_main
+
+        return proportions_main(args)
     if args.action == "truth":
         print(f"  wrote {run_truth()}")
     elif args.action == "synthetic":
@@ -338,17 +349,24 @@ def main(args) -> int:
             Path(args.report).write_text(json.dumps(result, indent=2), encoding="utf-8")
     elif args.action == "labelled":
         for w in (int(x) for x in args.window.split(",")):
-            print(f"labelled: geometric, window ±{w}", flush=True)
-            print(f"  wrote {run_labelled(w)}")
+            for props in args.proportions.split(","):
+                print(f"labelled: geometric, window ±{w}, {props} proportions", flush=True)
+                print(f"  wrote {run_labelled(w, proportions=props)}")
     return 0
 
 
 def add_parser(sub) -> None:
     p = sub.add_parser("geometric", help="Measure approach B (geometry-first 3D skeletons): synthetic poses and the "
                        "hand-labelled players.")
-    p.add_argument("action", choices=("truth", "synthetic", "labelled"))
+    p.add_argument("action", choices=("truth", "synthetic", "labelled", "proportions-collect", "proportions",
+                                      "proportions-validate", "proportions-synthetic"))
+    p.add_argument("--model", default="rtmpose-l-halpe26", help="The 2D model whose proportions are measured.")
+    p.add_argument("--noise", type=float, default=0.02, help="Synthetic 2D noise, a share of the box height.")
+    p.add_argument("--save", action="store_true", help="Store the measured proportions for the 2D model.")
     p.add_argument("--limit", type=int, help="At most this many synthetic people.")
     p.add_argument("--window", default="0,3", help="Comma-separated windows (frames each side) for `labelled`.")
+    p.add_argument("--proportions", default="measured,template",
+                   help="`labelled`: the 2D model's measured bone proportions, the template's, or both.")
     p.add_argument("--report", help="Write the synthetic results as JSON.")
     p.set_defaults(func=main)
 
