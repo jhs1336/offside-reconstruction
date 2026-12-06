@@ -29,6 +29,7 @@ const TOOL_HINT: Record<Tool, string> = {
   ball: 'Click the centre of the ball on the frame. Esc to cancel.',
   add: 'Click where the missed person’s feet meet the pitch. Esc to cancel.',
   place: 'Click where the selected person’s feet meet the pitch. Esc to cancel.',
+  under: 'Click the spot on the pitch straight under the ball (its height follows). Esc to cancel.',
 };
 
 const ELIGIBLE = new Set(['player', 'goalkeeper', 'person']);
@@ -52,9 +53,13 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
   const people = useMemo(() => peopleByKey(selection), [selection]);
   const members = useMemo(() => membersByKey(selection), [selection]);
   const bodyRecord = bodyState.status?.record ?? null;
+  // Only bodies of the current detections and calibration go in the 3D
+  // scene: the world scene leaves stale ones out and places those people by
+  // their ground positions, so a stale mesh would stand where they no longer are.
+  const bodiesCurrent = bodyState.status?.state === 'current';
   const bodies = useMemo(
-    () => (showBodies ? sceneBodies(bodyRecord, bodyState.meshes) : null),
-    [showBodies, bodyRecord, bodyState.meshes],
+    () => (showBodies && bodiesCurrent ? sceneBodies(bodyRecord, bodyState.meshes) : null),
+    [showBodies, bodiesCurrent, bodyRecord, bodyState.meshes],
   );
   const confidenceThresholds = useMemo(() => thresholds(bodyRecord?.result.confidence), [bodyRecord]);
   // Everything in the backend's world frame: built again whenever the selection or the bodies change.
@@ -115,6 +120,8 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
           return next;
         })
         .then((ok) => ok && choose(added));
+    } else if (tool === 'under') {
+      void state.change(() => setBall(incident.id, { under_image: image })).then((ok) => ok && setTool('select'));
     } else if (tool === 'place' && selectedPerson !== null) {
       void state.change(() => setPlacement(incident.id, selectedPerson.key, image)).then((ok) => ok && setTool('select'));
     } else {

@@ -290,3 +290,41 @@
   gap: 8px;
   max-width: 640px;
 }
+
+.selection__ball-state {
+  margin: 4px 0;
+  font-weight: 600;
+}
+
+.selection__ball-state[data-state='airborne'] {
+  color: #fbb315;
+}
+
+.selection__readings {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.selection__readings li {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.selection__height input[type='range'] {
+  width: 120px;
+  padding: 0;
+  vertical-align: middle;
+}
+
+.selection__ball-notes {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  opacity: 0.8;
+}

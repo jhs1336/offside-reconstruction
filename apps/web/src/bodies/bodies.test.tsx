@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import { parseGlb } from './glb';
+import { geometryKey, parseGlb } from './glb';
 import { BodyOverlay, BodyPanel } from './BodyPanel';
 import { sequenceSummary } from './HybridPanel';
 import { sceneBodies } from './scene-bodies';
@@ -488,5 +488,16 @@ describe('body part confidence', () => {
     expect(low[0].getAttribute('fill')).toBe('none'); // a ring: not seen
     rerender(<BodyOverlay record={record} width={1280} height={720} selectedKey={null} />);
     expect(container.querySelectorAll('[data-testid^="part-"]')).toHaveLength(0);
+  });
+});
+
+describe('body geometry keys', () => {
+  it('gives each geometry its own key, the same each time', () => {
+    const make = () => ({ positions: new Float32Array(3), normals: null, indices: new Uint32Array(3), confidence: null });
+    const a = make();
+    const b = make();
+    // A new body (new arrays) gets a new three.js geometry, so its bounds are its own.
+    expect(geometryKey(a)).not.toBe(geometryKey(b));
+    expect(geometryKey(a)).toBe(geometryKey(a));
   });
 });

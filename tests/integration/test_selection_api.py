@@ -7,6 +7,7 @@ stands at the left goal line and the blue team to its right."""
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -82,7 +83,22 @@ def test_suggestion_and_corrections(client: TestClient) -> None:  # noqa: F811
     raised = client.put(f"{url}/ball", json={"height_m": 2.0}).json()["selection"]["ball"]
     assert raised["image"] == ball["image"] and raised["world_m"][1] == 2.0 and raised["pitch_m"] != ball["pitch_m"]
     assert client.put(f"{url}/ball", json={"image": [9999, 10]}).status_code == 422
-    client.put(f"{url}/ball", json={"height_m": 0.11})
+    r = raised["reconstruction"]
+    assert r["method"] == "manual" and r["state"] == "airborne" and r["automatic_height_m"] == pytest.approx(0.11)
+    # The pitch point under it, clicked: the ball where its ray passes over it.
+    from backend.api.ground_positions import projector_of
+    from backend.api.main import app
+
+    calibration = app.state.incident_store.get_calibration(url.split("/")[3])
+    u, v = projector_of(calibration).to_image(np.array([raised["pitch_m"]]))[0]
+    over = client.put(f"{url}/ball", json={"under_image": [float(u), float(v)]}).json()["selection"]["ball"]
+    assert over["reconstruction"]["method"] == "manual_point_under" and over["height_m"] == pytest.approx(2.0, abs=0.01)
+    # Back to the system's height (no ball track: on the pitch); the click stays.
+    back = client.delete(f"{url}/ball/height").json()["selection"]["ball"]
+    assert back["image"] == ball["image"] and back["height_m"] == pytest.approx(0.11)
+    # At det_004's feet: the contact reads it on the pitch.
+    assert back["reconstruction"]["method"] == "ground_plane" and back["reconstruction"]["state"] == "ground"
+    assert any(h["kind"] == "contact" and "det_004" in h["detail"] for h in back["reconstruction"]["hypotheses"])
 
     # The other direction: the system's stays beside the user's.
     body = client.put(f"{url}/attack/direction", json={"direction": "right"}).json()
@@ -161,3 +177,34 @@ def test_people_stand_on_their_feet_with_ground_positions(client: TestClient, po
     person = _people(body)["det_000"]
     assert person["method"] == "feet" and person["uncertainty_m"] is not None
     assert not any("bottoms of their boxes" in w for w in body["selection"]["warnings"])
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_the_ball_track_stands_in_for_a_ball_the_detector_missed(client: TestClient) -> None:  # noqa: F811
+    from backend.api.ball_tracking_models import BallTrackRecord, BallTrackRequest
+    from backend.api.incident_store import now_utc
+    from backend.api.main import app
+    from backend.vision.ball.models import BallDetectorInfo, BallTrack, BallTrackPoint
+
+    base, body = _ready(client)
+    assert body["selection"]["ball"] is None
+    store = app.state.incident_store
+    incident_id = base.split("/")[3]
+    frame_index = store.get_calibration(incident_id).frame.frame_index
+    point = BallTrackPoint(frame_index=frame_index, x=236.0, y=139.0, source="flow", uncertainty_px=3.0,
+                           reliability=0.6, size=6.0)
+    track = BallTrack(created_at=now_utc(), detector=BallDetectorInfo(name="x", keep_threshold=0.1), tracker={},
+                      first_frame_index=frame_index, last_frame_index=frame_index, fps=25.0, points=[point],
+                      segments=[], frames=[])
+    store.save_ball_track(BallTrackRecord(incident_id=incident_id, created_at=now_utc(), video_id="vid_x",
+                                          request=BallTrackRequest(video_id="vid_x"),
+                                          incident_frame_index=frame_index, result=track))
+    ball = client.get(f"{base}/selection").json()["selection"]["ball"]
+    assert ball["origin"] == "track" and ball["image"] == [236.0, 139.0] and ball["size_px"] == 6.0
+    # No camera track: its path cannot be read, but the player it is on is.
+    r = ball["reconstruction"]
+    assert r["trajectory"] is None and any("camera track" in n.lower() for n in r["notes"])
+    assert any(h["kind"] == "contact" for h in r["hypotheses"])
+    # A height set by the user keeps the track's ball.
+    raised = client.put(f"{base}/selection/ball", json={"height_m": 1.5}).json()["selection"]["ball"]
+    assert raised["origin"] == "track" and raised["source"] == "corrected" and raised["height_m"] == 1.5

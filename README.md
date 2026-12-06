@@ -637,6 +637,28 @@ Bodies keep their reconstruction's place by default (`align=image`, the offset f
 
 The frames, the steps and the choices are in [`docs/experiments/world-coordinates.md`](./docs/experiments/world-coordinates.md).
 
+### Players
+
+Each person keeps their **ground projection** (the pitch point under them) apart from their **body** ([`world/people.py`](./backend/vision/world/people.py)). The ground projection comes from their feet; while their player track has them in the air, it is the track's point under their body, which a jump does not move. A body adds its joints in the world, a root frame (the pelvis, upright, turned to the body's estimated facing) and its feet. Each foot on the pitch is matched with the foot the ground positions saw on that side (or the other side, when the 2D landmarks swapped them); their offset is what `align=ground` moves the body by. Vertically, a person their track has on the pitch has their lowest point put on it, one in the air has it at the track's height, and without a track only a body sunk into the pitch is lifted. People without a body stand at their ground projection, raised to their track's height when they jump.
+
+### The ball in 3D
+
+The pitch homography of a ball in the air puts it on the pitch beyond where it is. The ball is put on its ray at a height read from its path ([`world/ball.py`](./backend/vision/world/ball.py)): its detections in the neighbouring frames, each through its own frame's camera (the camera track), are fitted by a path that may break at the pass, rolling or in flight (gravity and air drag) on each side, with the ball's position continuous across the break and its apparent size as a distance cue. Flight must beat rolling clearly (BIC); otherwise the ball is on the pitch. Without a ball track it is assumed on the pitch.
+
+In the **Offside selection** view, the selected ball shows its state, each reading (on the pitch, its apparent size, its path rolling or in flight) with **Use**, a height slider, and **Click the pitch under the ball** (its height follows from where its ray passes over that point). **Back to the system's height** undoes a height set by hand. The 3D scene draws the ball's fitted path, the role rings under each person's body, and a line from a player in the air straight down to the pitch.
+
+| Endpoint | What it does |
+|---|---|
+| `PUT /api/incidents/{id}/selection/ball` | `{"image": [u, v]}`, `{"height_m": 2.1}` or `{"under_image": [u, v]}` (the pitch point under the ball) |
+| `DELETE /api/incidents/{id}/selection/ball/height` | Back to the system's height |
+
+```powershell
+uv run --no-sync python -m backend.vision.evaluation ball-height synthetic [--trials 40] [--seed 0] [--no-size]
+uv run --no-sync python -m backend.vision.evaluation ball-height incidents
+```
+
+The design and the measurements are in [`docs/experiments/world-objects.md`](./docs/experiments/world-objects.md).
+
 ## Ball detection and tracking
 
 [`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.

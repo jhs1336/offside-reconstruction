@@ -4,57 +4,32 @@ reconstructed bodies, when there are), the ball and the camera.
 Each object goes through the steps of ``models`` with the conversions of
 ``frames`` and ``transform``:
 
-- **a person without a body**: seen where they meet the pitch (the image
-  point ``ground_positions`` or the user's click found, ``image`` frame);
-  that point's ray meets the pitch (done by ``ground_positions`` through
-  ``GroundProjector``, which uses ``frames``); the root *is* the pitch
-  position; nothing to correct.
-- **a person with a body**: estimated in the body model's frame (approach
-  A: the camera frame; C: the posed body model; B: fitted in the world
-  directly) and taken to the world by a similarity (rotation of the
-  camera's axes, scale along the rays, shift), stored with the mesh. Its
-  root is the feet's centre at the body's lowest point; with ``align=
-  "image"`` the reconstruction's own place is kept (it already weighed the
-  ground position: C's ground term, A's ``anchored`` mode, B's ground
-  term) and the feet's offset from the ground position is reported; with
-  ``align="ground"`` the body is moved sideways so its feet stand on it.
-  A body sunk into the pitch is lifted onto it; an implausible height
-  and a missing facing are reported, not changed.
-- **the ball**: seen at its centre; its ray meets the plane at its height
-  (its radius when on the ground, or the user's height); the root is the
-  centre, over its pitch point by construction.
+- **a person** (``people``): their ground projection (the pitch point
+  under them, which a jump does not move) and, with a reconstruction,
+  their body: its joints, its root frame (pelvis, facing), its feet
+  against the ground contacts, placed where its reconstruction put it
+  (``align="image"``) or moved onto the contacts (``align="ground"``).
+- **the ball** (``ball``): seen at its centre; put on its ray at the
+  height its path through the neighbouring frames gives (or on the pitch,
+  or at the user's height). The pitch homography alone would put a ball
+  in the air on the pitch beyond it.
+- **the camera**: the calibration's pose, its axes and where it looks.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
 
 from backend.vision.calibration.camera_model.camera import Camera
 from backend.vision.ground_positions.projection import GroundProjector
-from backend.vision.reconstruction.placement import STATURE_RANGE_M
-from backend.vision.selection.models import OffsideSelection, SceneBall, ScenePerson
+from backend.vision.selection.models import OffsideSelection, SceneBall
 
-from .frames import image_to_world_at_height, pitch_to_world, world_to_pitch
-from .models import (
-    AlignMode,
-    BodyApproach,
-    Correction,
-    CoordinateFrame,
-    RootAlignment,
-    WorldBody,
-    WorldCamera,
-    WorldObject,
-    WorldScene,
-)
+from .frames import image_to_world_at_height, world_to_pitch
+from .models import AlignMode, BodyApproach, CoordinateFrame, RootAlignment, WorldCamera, WorldObject, WorldScene
+from .people import SUNK_TOLERANCE_M, BodyInput, person_object
 from .transform import Similarity
-
-#: A body's lowest point this far under the pitch (m) is lifted onto it.
-#: Less is fit noise: approach B's lowest joints end up to 3.4 cm under it
-#: (inc_5e86: 13 of 14 people), about a pixel at broadcast distances.
-SUNK_TOLERANCE_M = 0.05
 
 BALL_KEY = "ball"
 
@@ -84,27 +59,6 @@ def world_camera(camera: Camera) -> WorldCamera:
 
 
 # --- bodies -------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class BodyInput:
-    """What the scene needs of one reconstructed person (any approach)."""
-
-    approach: BodyApproach
-    mesh: str
-    source_frame: CoordinateFrame
-    #: Source frame to the stored (world) mesh, when known.
-    to_world: Similarity | None
-    support_pitch_m: tuple[float, float]
-    lowest_m: float
-    stature_m: float
-    scale: float | None = None
-    facing_deg: float | None = None
-    quality: float | None = None
-    #: One-sigma horizontal spread of the body's position, when known.
-    sigma_m: float | None = None
-    #: The record has the shared summary (facing, quality).
-    summarised: bool = True
 
 
 def _hybrid_transform(params: dict) -> Similarity | None:
@@ -139,102 +93,48 @@ def body_inputs(result) -> dict[str, BodyInput]:
             sigma = pl.position_sigma_m
         else:
             source, to_world, scale, sigma = "world", Similarity.identity(), None, pl.sigma_m
+        names = tuple(getattr(result, "landmarks", ()))
+        keypoints = np.array([[np.nan] * 3 if k is None else k for k in getattr(p, "keypoints_world", [])],
+                             np.float64).reshape(-1, 3)
         out[p.key] = BodyInput(
             approach=approach, mesh=p.mesh, source_frame=source, to_world=to_world,
             support_pitch_m=tuple(pl.support_pitch_m), lowest_m=pl.lowest_m, stature_m=pl.stature_m, scale=scale,
             facing_deg=summary.orientation.facing_deg if summary is not None else None,
             quality=summary.quality.score if summary is not None else None, sigma_m=sigma,
-            summarised=summary is not None)
+            summarised=summary is not None, keypoints=keypoints, names=names[: len(keypoints)],
+            levels={lm.name: lm.level for lm in summary.landmarks} if summary is not None else {},
+            trunk_lean_deg=summary.orientation.trunk_lean_deg if summary is not None else None)
     return out
-
-
-# --- people -------------------------------------------------------------------
-
-
-def _person_without_body(p: ScenePerson) -> WorldObject:
-    root = pitch_to_world(p.pitch_m)[0]
-    source: CoordinateFrame = "image"
-    return WorldObject(
-        key=p.key, kind="person", class_name=p.class_name, team=p.team, image=p.image, source_frame=source,
-        method=p.method,
-        alignment=RootAlignment(root="ground_contact", before_m=_v3(root), target_pitch_m=_p2(p.pitch_m),
-                                offset_m=0.0, mode="exact"),
-        position_m=_v3(root), pitch_m=_p2(p.pitch_m), height_m=0.0, uncertainty_m=p.uncertainty_m)
-
-
-def _person_with_body(p: ScenePerson, b: BodyInput, align: AlignMode) -> WorldObject:
-    notes: list[str] = []
-    # 4. The root (the feet) against the person's ground position.
-    before = pitch_to_world(b.support_pitch_m, b.lowest_m)[0]
-    target = np.asarray(p.pitch_m, np.float64)
-    offset = float(np.hypot(*(world_to_pitch(before)[0] - target)))
-    if align == "ground":
-        applied = np.array([target[0] - before[0], 0.0, target[1] - before[2]])
-        mode = "moved"
-    else:
-        applied = np.zeros(3)
-        mode = "kept"
-    alignment = RootAlignment(root="feet", before_m=_v3(before), target_pitch_m=_p2(target), offset_m=round(offset, 4),
-                              mode=mode, applied_m=_v3(applied))
-    # 5. Corrections.
-    corrections: list[Correction] = []
-    lift = np.zeros(3)
-    if b.lowest_m < -SUNK_TOLERANCE_M:
-        lift[1] = -b.lowest_m
-        corrections.append(Correction(kind="height", applied=True,
-                                      detail=f"The body's lowest point was {-b.lowest_m:.2f} m under the pitch: "
-                                             "lifted onto it."))
-    if not STATURE_RANGE_M[0] <= b.stature_m <= STATURE_RANGE_M[1]:
-        corrections.append(Correction(kind="scale", applied=False,
-                                      detail=f"Height {b.stature_m:.2f} m is outside {STATURE_RANGE_M[0]:.2f}-"
-                                             f"{STATURE_RANGE_M[1]:.2f} m: its scale (its depth along the camera "
-                                             "rays) may be wrong. Left as reconstructed."))
-    if b.facing_deg is None:
-        detail = ("The body's facing could not be read from its hips and shoulders." if b.summarised else
-                  "The reconstruction has no summary (an older record): its facing is not known here.")
-        corrections.append(Correction(kind="orientation", applied=False, detail=detail))
-    if b.to_world is None:
-        notes.append("The reconstruction did not record its transform into the world (an older record): "
-                     "reconstruct again to have it.")
-    # 6. The final root.
-    shift = applied + lift
-    root = before + shift
-    return WorldObject(
-        key=p.key, kind="person", class_name=p.class_name, team=p.team, image=p.image, source_frame=b.source_frame,
-        method="body", to_world=b.to_world.as_model() if b.to_world is not None else None, alignment=alignment,
-        corrections=corrections, position_m=_v3(root), pitch_m=_p2(world_to_pitch(root)[0]),
-        height_m=round(float(root[1]), 4), facing_deg=b.facing_deg,
-        uncertainty_m=b.sigma_m if b.sigma_m is not None else p.uncertainty_m,
-        body=WorldBody(approach=b.approach, mesh=b.mesh, source_frame=b.source_frame,
-                       to_world=b.to_world.as_model() if b.to_world is not None else None,
-                       scene_offset_m=_v3(shift), stature_m=b.stature_m,
-                       scale=None if b.scale is None else round(b.scale, 4), quality=b.quality),
-        notes=notes)
-
-
-def person_object(p: ScenePerson, body: BodyInput | None = None, align: AlignMode = "image") -> WorldObject:
-    """One person of the selection in the world (see the module docstring)."""
-    return _person_without_body(p) if body is None else _person_with_body(p, body, align)
 
 
 # --- the ball -----------------------------------------------------------------
 
 
 def ball_object(ball: SceneBall, projector: GroundProjector) -> WorldObject | None:
-    """The ball's centre: its pixel's ray at its height above the pitch.
+    """The ball's centre: on its pixel's ray at its height above the pitch
+    (``SceneBall.height_m``: the path's, the pitch's, or the user's).
     ``None`` when the ray does not reach that height in front of the camera."""
     world = projector.to_world(np.array([ball.image], np.float64), ball.height_m)[0]
     if not np.isfinite(world).all():
         return None
-    notes = [] if projector.camera is not None else [
-        "No full camera: the ball's height was turned into pixels with the image scale (approximate)."]
+    r = ball.reconstruction
+    notes = list(r.notes) if r is not None else []
+    if projector.camera is None:
+        notes.append("No full camera: the ball's height was turned into pixels with the image scale (approximate), "
+                     "and its path could not be read.")
+    if r is not None and r.state == "airborne":
+        ground = projector.to_world(np.array([ball.image], np.float64), 0.0)[0]
+        if np.isfinite(ground).all():
+            notes.append(f"In the air: the pitch under its ray (what the pitch homography gives) is "
+                         f"{float(np.hypot(*(world_to_pitch(ground)[0] - world_to_pitch(world)[0]))):.1f} m beyond "
+                         "the pitch point under the ball.")
+    method = r.method if r is not None else ("clicked" if ball.origin == "clicked" else "ray_at_height")
     return WorldObject(
-        key=BALL_KEY, kind="ball", image=ball.image, source_frame="image",
-        method="clicked" if ball.origin == "clicked" else "ray_at_height",
+        key=BALL_KEY, kind="ball", image=ball.image, source_frame="image", method=method,
         alignment=RootAlignment(root="centre", before_m=_v3(world), target_pitch_m=_p2(world_to_pitch(world)[0]),
                                 offset_m=0.0, mode="exact"),
         position_m=_v3(world), pitch_m=_p2(world_to_pitch(world)[0]), height_m=round(float(world[1]), 4),
-        notes=notes)
+        uncertainty_m=None, ball=r, notes=notes)
 
 
 # --- the scene ----------------------------------------------------------------
@@ -276,5 +176,5 @@ def scene_point(scene: WorldScene, key: str) -> np.ndarray | None:
     return None if o is None else np.array(o.position_m, np.float64)
 
 
-__all__ = ["BALL_KEY", "BodyInput", "ball_object", "body_inputs", "build_scene", "person_object", "scene_point",
-           "world_camera"]
+__all__ = ["BALL_KEY", "SUNK_TOLERANCE_M", "BodyInput", "ball_object", "body_inputs", "build_scene", "person_object",
+           "scene_point", "world_camera"]

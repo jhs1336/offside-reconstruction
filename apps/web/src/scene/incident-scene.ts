@@ -8,6 +8,11 @@
  * has an object, its final world position is used as it is; until it has
  * loaded, a person stands at world (x, 0, z) of their pitch point. Every
  * object keeps the key it has on the frame.
+ *
+ * A person's role rings are drawn on the pitch under them as drawn (their
+ * body's feet, where its reconstruction put it), and a player in the air
+ * has a line straight down to the pitch. The ball is drawn where its
+ * 3D reading puts it, with its fitted path through the neighbouring frames.
  */
 import type { BodyGeometry } from '../bodies/glb';
 import type { OffsideRole, OffsideSelection, PitchSize, Point2, SceneCamera, Vector3 } from '../selection/selection-api';
@@ -35,15 +40,17 @@ export interface SceneBody {
 
 export interface SceneFigure {
   readonly key: string;
-  /** Ground-contact point, world metres: the body's feet when there is one. */
+  /** Ground-contact point, world metres: the body's feet when there is one (above the pitch in the air). */
   readonly position: Vector3;
+  /** In the air at this frame (their track says so). */
+  readonly airborne: boolean;
   /** The reconstructed body drawn instead of the simple figure. */
   readonly body: BodyGeometry | null;
   /** Added to the body's stored mesh by the world scene's alignment (metres). */
   readonly bodyOffset: Vector3;
   /** The body's quality score (0-1), when known. */
   readonly quality: number | null;
-  /** Facing the ball (or the attacked goal without one). */
+  /** Their estimated facing when known, else facing the ball (or the attacked goal without one). */
   readonly rotation: Vector3;
   readonly colour: string;
   readonly role: OffsideRole | null;
@@ -56,6 +63,10 @@ export interface SceneBallFigure {
   readonly selected: boolean;
   /** Draw a line down to the pitch: the ball is above the ground. */
   readonly raised: boolean;
+  /** Its fitted path through the neighbouring frames (world metres), when read from them. */
+  readonly path: readonly Vector3[] | null;
+  /** In the air by its 3D reading (or the user's height). */
+  readonly airborne: boolean;
 }
 
 /** The scene's pitch for the calibration's size; posts and nets keep the defaults. */
@@ -82,6 +93,12 @@ export function yawTowards(from: readonly [number, number], to: readonly [number
   return Math.atan2(to[0] - from[0], to[1] - from[1]);
 }
 
+/** Yaw of a heading on the pitch (0° towards +x, 90° towards +z), for a figure that faces +z. */
+export function yawOfFacing(facingDeg: number): number {
+  const a = (facingDeg * Math.PI) / 180;
+  return Math.atan2(Math.cos(a), Math.sin(a));
+}
+
 const NO_OFFSET: Vector3 = [0, 0, 0];
 
 export function sceneFigures(
@@ -96,17 +113,24 @@ export function sceneFigures(
   const goalYaw = selection.attack.direction === 'left' ? -Math.PI / 2 : Math.PI / 2;
   return selection.people.map((p) => {
     const role = members.get(p.key)?.role ?? null;
-    const yaw = ball !== null && Math.hypot(ball[0] - p.pitch_m[0], ball[1] - p.pitch_m[1]) > 0.05
-      ? yawTowards(p.pitch_m, ball)
-      : goalYaw;
-    const body = bodies?.get(p.key) ?? null;
-    // The world scene's placement, when it is of the same body (or of none).
     const w = placed.get(p.key);
+    // A body the loaded world scene placed no body for (left out: stale, or of
+    // other detections) is not drawn: the person stands where the world puts them.
+    const dropped = world !== null && world.approach !== null && w !== undefined && w.body === null;
+    const body = dropped ? null : (bodies?.get(p.key) ?? null);
+    // The world scene's placement, when it is of the same body (or of none).
     const own = w !== undefined && (w.body !== null) === (body !== null) ? w : null;
     const at = body !== null ? body.support : p.pitch_m;
+    const facing = own?.facing_deg ?? null;
+    const yaw = facing !== null
+      ? yawOfFacing(facing)
+      : ball !== null && Math.hypot(ball[0] - p.pitch_m[0], ball[1] - p.pitch_m[1]) > 0.05
+        ? yawTowards(p.pitch_m, ball)
+        : goalYaw;
     return {
       key: p.key,
       position: own !== null ? own.position_m : [at[0], 0, at[1]],
+      airborne: (own?.ground?.airborne ?? p.airborne ?? false) === true,
       body: body?.geometry ?? null,
       bodyOffset: own?.body?.scene_offset_m ?? NO_OFFSET,
       quality: body?.quality ?? null,
@@ -129,8 +153,17 @@ export function sceneBall(
 ): SceneBallFigure | null {
   const ball = selection.ball;
   if (ball === null) return null;
-  const position = objectsByKey(world).get(BALL_KEY)?.position_m ?? ball.world_m;
-  return { position, selected: selectedKey === BALL_KEY, raised: position[1] >= RAISED_M };
+  const own = objectsByKey(world).get(BALL_KEY);
+  const position = own?.position_m ?? ball.world_m;
+  const reading = own?.ball ?? ball.reconstruction ?? null;
+  const path = reading?.trajectory?.path.map((q) => q.position_m) ?? null;
+  return {
+    position,
+    selected: selectedKey === BALL_KEY,
+    raised: position[1] >= RAISED_M,
+    path: path !== null && path.length >= 2 ? path : null,
+    airborne: reading?.state === 'airborne',
+  };
 }
 
 export interface CameraView {

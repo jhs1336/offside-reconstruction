@@ -13,6 +13,7 @@
  */
 import type { BoundingBox, DetectionClass } from '../detection/detection-api';
 import type { TeamId, TeamKit } from '../teams/teams-api';
+import type { BallReconstruction } from '../world/world-api';
 import { requestJson } from '../video/api';
 
 export type OffsideRole = 'attacker' | 'defender' | 'passer';
@@ -41,10 +42,14 @@ export interface ScenePerson {
   /** The system's pitch position, when the user clicked another. */
   readonly automatic_pitch_m: Point2 | null;
   readonly uncertainty_m: number | null;
+  /** In the air at this frame, from their track (null: no track, or one frame cannot tell). */
+  readonly airborne?: boolean | null;
+  readonly airborne_height_m?: number | null;
 }
 
 export interface SceneBall {
-  readonly origin: 'detection' | 'clicked';
+  /** `track`: the ball track's point, when the detector found no ball in the frame. */
+  readonly origin: 'detection' | 'track' | 'clicked';
   readonly detection_id: string | null;
   readonly score: number | null;
   /** The ball's centre in the image. */
@@ -54,6 +59,10 @@ export interface SceneBall {
   readonly pitch_m: Point2;
   readonly world_m: Vector3;
   readonly source: Source;
+  /** Its apparent diameter (px), when detected. */
+  readonly size_px?: number | null;
+  /** How its height was read, and the evidence (null: the calibration has no full camera). */
+  readonly reconstruction?: BallReconstruction | null;
 }
 
 export interface AttackChoice {
@@ -203,12 +212,21 @@ export function resetPlacement(incidentId: string, key: string): Promise<Selecti
   return requestJson<SelectionStatus>(`${member(incidentId, key)}/placement`, remove);
 }
 
-/** The ball's centre in the image and/or its height; a missing one is kept. */
+/**
+ * The ball's centre in the image, its height, or the pitch point under it
+ * clicked in the image; a missing one is kept (a height replaces a point
+ * under it, and the other way round).
+ */
 export function setBall(
   incidentId: string,
-  change: { readonly image?: Point2; readonly height_m?: number },
+  change: { readonly image?: Point2; readonly height_m?: number; readonly under_image?: Point2 },
 ): Promise<SelectionStatus> {
   return requestJson<SelectionStatus>(`${base(incidentId)}/ball`, send('PUT', change));
+}
+
+/** Back to the system's height for the ball (its place is kept). */
+export function resetBallHeight(incidentId: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/ball/height`, remove);
 }
 
 /** Back to the detected ball (or none). */

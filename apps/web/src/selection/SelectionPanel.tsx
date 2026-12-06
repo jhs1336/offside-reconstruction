@@ -6,6 +6,7 @@ import {
   resetAttackDirection,
   resetAttackTeam,
   resetBall,
+  resetBallHeight,
   resetOffsideRole,
   resetPlacement,
   removePerson,
@@ -21,12 +22,15 @@ import {
   type ScenePerson,
   type SelectionMember,
 } from './selection-api';
+import type { BallHypothesis } from '../world/world-api';
 import {
   BALL_KEY,
+  ballHeightText,
   byRole,
   DIRECTION_LABEL,
   formatDepth,
   formatPitchPoint,
+  metres,
   METHOD_TEXT,
   personColour,
   ROLE_COLOUR,
@@ -39,8 +43,8 @@ import {
 } from './selection';
 import type { SelectionState } from './use-selection';
 
-/** A placement tool: where the next click on the frame goes. */
-export type Tool = 'select' | 'ball' | 'add' | 'place';
+/** A placement tool: where the next click on the frame goes (`under`: the pitch point under the ball). */
+export type Tool = 'select' | 'ball' | 'add' | 'place' | 'under';
 
 function Corrected({ show }: { readonly show: boolean }) {
   return show ? (
@@ -205,9 +209,10 @@ export function RoleLists({
             aria-pressed={selectedKey === BALL_KEY}
             onClick={() => onSelect(BALL_KEY)}
           >
-            <span>{ball.origin === 'detection' ? `Detected (${ball.detection_id})` : 'Put by you'}</span>
+            <span>{ball.origin === 'detection' ? `Detected (${ball.detection_id})` : ball.origin === 'track' ? 'From the ball track' : 'Put by you'}</span>
             <span className="selection__item-meta">
               {formatPitchPoint(ball.pitch_m)}, {ball.height_m.toFixed(2)} m up
+              {ball.reconstruction?.state === 'airborne' ? ' · in the air' : ''}
             </span>
             <Corrected show={ball.source === 'corrected'} />
           </button>
@@ -337,6 +342,17 @@ export function PersonInspector({
   );
 }
 
+const HYPOTHESIS_LABEL: Record<BallHypothesis['kind'], string> = {
+  ground_plane: 'On the pitch',
+  size: 'Its apparent size',
+  contact: 'On the player it touches',
+  rolling: 'Its path, rolling',
+  ballistic: 'Its path, in flight',
+};
+
+/** The tallest height the slider offers (m); the number input goes to 40. */
+const SLIDER_MAX_M = 10;
+
 /** Remount (key it by the ball's height) to show a new height in the input. */
 export function BallInspector({
   incidentId,
@@ -356,25 +372,67 @@ export function BallInspector({
   const [height, setHeight] = useState(ball.height_m.toFixed(2));
   const value = Number(height);
   const valid = height.trim() !== '' && Number.isFinite(value) && value >= 0 && value <= 40;
+  const r = ball.reconstruction ?? null;
+  const manual = r !== null && (r.method === 'manual' || r.method === 'manual_point_under');
+  const apply = (h: number) => void state.change(() => setBall(incidentId, { height_m: Number(h.toFixed(3)) }));
   return (
     <section className="selection__section selection__inspector" aria-label="Selected ball">
       <h3>
         <span className="selection__role-swatch selection__role-swatch--ball" />
-        Ball <span className="selection__item-meta">{ball.origin === 'detection' ? `detected, ${ball.detection_id} ${ball.score?.toFixed(2) ?? ''}` : 'put by you'}</span>
+        Ball{' '}
+        <span className="selection__item-meta">
+          {ball.origin === 'detection'
+            ? `detected, ${ball.detection_id} ${ball.score?.toFixed(2) ?? ''}`
+            : ball.origin === 'track'
+              ? 'from the ball track (the player detection missed it)'
+              : 'put by you'}
+        </span>
       </h3>
+      {r !== null ? <p className="selection__ball-state" data-state={r.state}>{ballHeightText(r)}</p> : null}
       <p className="selection__note">
-        Over {formatPitchPoint(ball.pitch_m)}; centre {ball.height_m.toFixed(2)} m above the pitch. One frame cannot
-        tell the ball’s height: on the ground its centre is 0.11 m up.
+        Over {formatPitchPoint(ball.pitch_m)}; centre {ball.height_m.toFixed(2)} m above the pitch, on its ray
+        from the camera. {r === null ? 'The calibration has no full camera: its height cannot be read, only set.' : null}
+        {manual && r !== null ? ` The system reads ${metres(r.automatic_height_m, r.automatic_sigma_m)}.` : null}
       </p>
+      {r !== null && r.hypotheses.length > 0 ? (
+        <ul className="selection__readings" aria-label="Readings of the ball's height">
+          {r.hypotheses.map((h) => (
+            <li key={h.kind} title={h.detail}>
+              <span>{HYPOTHESIS_LABEL[h.kind]}</span>
+              <span className="selection__item-meta">
+                {h.height_m === null ? 'none' : metres(h.height_m, h.sigma_m)}
+              </span>
+              {h.height_m !== null ? (
+                <button
+                  type="button"
+                  disabled={state.busy || Math.abs(h.height_m - ball.height_m) < 0.005}
+                  onClick={() => apply(h.height_m as number)}
+                >
+                  Use
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <form
         className="selection__height"
         onSubmit={(e) => {
           e.preventDefault();
-          if (valid) void state.change(() => setBall(incidentId, { height_m: value }));
+          if (valid) apply(value);
         }}
       >
         <label>
           Height (m){' '}
+          <input
+            type="range"
+            min={0}
+            max={SLIDER_MAX_M}
+            step={0.05}
+            value={Math.min(valid ? value : 0, SLIDER_MAX_M)}
+            aria-label="Ball height slider"
+            onChange={(e) => setHeight(e.target.value)}
+          />
           <input
             type="number"
             min={0}
@@ -393,12 +451,29 @@ export function BallInspector({
         <button type="button" aria-pressed={tool === 'ball'} disabled={state.busy} onClick={() => onTool(tool === 'ball' ? 'select' : 'ball')}>
           {tool === 'ball' ? 'Click the ball on the frame… (Esc)' : 'Click where the ball is'}
         </button>
+        {r !== null ? (
+          <button type="button" aria-pressed={tool === 'under'} disabled={state.busy} onClick={() => onTool(tool === 'under' ? 'select' : 'under')}>
+            {tool === 'under' ? 'Click the pitch under the ball… (Esc)' : 'Click the pitch under the ball'}
+          </button>
+        ) : null}
+        {manual ? (
+          <button type="button" disabled={state.busy} onClick={() => void state.change(() => resetBallHeight(incidentId))}>
+            Back to the system’s height
+          </button>
+        ) : null}
         {ball.source === 'corrected' ? (
           <button type="button" disabled={state.busy} onClick={() => void state.change(() => resetBall(incidentId))}>
             {automatic ? 'Back to the detected ball' : 'Remove the ball'}
           </button>
         ) : null}
       </div>
+      {r !== null && r.notes.length > 0 ? (
+        <ul className="selection__ball-notes">
+          {r.notes.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }

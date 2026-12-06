@@ -22,8 +22,10 @@ Corrections (stored in ``selection.json``; each route returns the new
   passer at a time);
 - ``PUT``/``DELETE .../selection/members/{key}/placement``: where the
   person stands, clicked in the image (``{"image": [u, v]}``);
-- ``PUT``/``DELETE .../selection/ball``: the ball's centre in the image
-  and its height above the pitch (``{"image": [u, v], "height_m": 0.11}``);
+- ``PUT``/``DELETE .../selection/ball``: the ball's centre in the image,
+  and its height above the pitch (``{"image": [u, v], "height_m": 2.1}``)
+  or the pitch point under it clicked in the image (``"under_image"``);
+  ``DELETE .../selection/ball/height`` goes back to the system's height;
 - ``POST .../selection/people`` adds a person the detector missed where
   the user clicked their feet; ``PUT .../people/{key}/team`` and
   ``DELETE .../people/{key}``;
@@ -31,21 +33,29 @@ Corrections (stored in ``selection.json``; each route returns the new
 
 A person's team is corrected through the teams routes
 (``PUT .../teams/members/{detection_id}``), which the selection follows.
+
+With the tracks around the incident (all of the same shot as the
+calibration: their camera within ``CAMERA_AGREEMENT_PX`` of it at the
+incident frame), a person their tracked ground positions have in the air
+is put under their body from the track, with the height of their feet,
+and the ball's height is read from its path through the neighbouring
+frames (``backend.vision.world.ball``).
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, status
 
+from backend.vision.calibration.camera_tracking.models import camera_at
 from backend.vision.detection import Detection
 from backend.vision.detection.masks import iou, match_greedy
 from backend.vision.ground_positions import GroundProjector
+from backend.vision.ground_positions.models import GroundPosition
 from backend.vision.selection import (
-    BALL_RADIUS_M,
     ELIGIBLE_CLASSES,
     Corrections,
     SceneBall,
@@ -53,12 +63,25 @@ from backend.vision.selection import (
     ScenePerson,
     compose,
 )
+from backend.vision.world.ball import BallInputs, contact_from, observations_from_track, reconstruct_ball
+from backend.vision.world.models import BALL_RADIUS_M, BallReconstruction
 
+from .ball_tracking_models import BallTrackRecord
+from .body_windows import CAMERA_AGREEMENT_PX, MATCH_IOU, camera_disagreement
 from .calibration_models import CalibrationRecord
+from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
-from .ground_position_models import FrameGroundRecord
+from .ground_position_models import FrameGroundRecord, TrackGroundRecord
 from .ground_positions import projector_of
-from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .incident_store import (
+    BALL_TRACK_NAME,
+    CAMERA_TRACK_NAME,
+    PLAYER_TRACKS_NAME,
+    TRACK_POSITIONS_NAME,
+    IncidentNotFoundError,
+    IncidentStore,
+    now_utc,
+)
 from .selection_models import (
     AddedPerson,
     AttackDirectionChange,
@@ -75,6 +98,7 @@ from .selection_models import (
     SelectionRecord,
     SelectionStatus,
 )
+from .player_tracking_models import PlayerTrackRecord
 from .team_models import FrameTeamRecord
 
 router = APIRouter(tags=["selection"])
@@ -86,6 +110,9 @@ SCENE_CLASSES = ELIGIBLE_CLASSES | {"referee"}
 DEFAULT_THRESHOLD = 0.5
 CARRY_OVER_IOU = 0.5
 MANUAL_PREFIX = "man_"
+#: The ball track's point at the incident frame within this (px) of the
+#: selection's ball (or three of its sigmas) is the same ball.
+BALL_MATCH_PX = 20.0
 
 
 def _store(request: Request) -> IncidentStore:
@@ -162,6 +189,15 @@ class Context:
     lost: int
     people: list[Detection]
     balls: list[Detection]
+    #: The tracks around the incident, when they are of this shot (``None``:
+    #: none, or not usable: ``track_note`` says why).
+    camera_track: CameraTrackRecord | None = None
+    player_tracks: PlayerTrackRecord | None = None
+    track_positions: TrackGroundRecord | None = None
+    ball_track: BallTrackRecord | None = None
+    track_note: str | None = None
+    #: Why tracks that exist are not used (said in the selection's warnings).
+    track_warnings: list[str] = field(default_factory=list)
 
     @property
     def width(self) -> int:
@@ -197,10 +233,89 @@ def _context(store: IncidentStore, incident_id: str) -> Context | str:
     record = record.model_copy(update={"roles": roles, "placements": placements})
     teams = _get(store.get_frame_teams, incident_id)
     ground = _get(store.get_ground_positions, incident_id)
-    return Context(incident_id=incident_id, detections=detections, calibration=calibration,
-                   projector=projector_of(calibration), teams=teams if _teams_current(teams, detections) else None,
-                   ground=ground if _ground_usable(ground, detections, calibration) else None, record=record,
-                   stored=stored is not None, lost=lost_roles + lost_placements, people=people, balls=balls)
+    ctx = Context(incident_id=incident_id, detections=detections, calibration=calibration,
+                  projector=projector_of(calibration), teams=teams if _teams_current(teams, detections) else None,
+                  ground=ground if _ground_usable(ground, detections, calibration) else None, record=record,
+                  stored=stored is not None, lost=lost_roles + lost_placements, people=people, balls=balls)
+    _add_tracks(store, ctx)
+    return ctx
+
+
+_TRACK_RECORDS: dict[tuple, object] = {}
+
+
+def _track_record(store: IncidentStore, incident_id: str, name: str, read):
+    """A tracking record, parsed once per version of its file: they are
+    megabytes, and the selection is made again on every request."""
+    try:
+        stat = (store._folder(incident_id) / name).stat()
+    except (OSError, IncidentNotFoundError):
+        return None
+    key = (str(store.root), incident_id, name, stat.st_mtime_ns, stat.st_size)
+    if key not in _TRACK_RECORDS:
+        if len(_TRACK_RECORDS) > 32:
+            _TRACK_RECORDS.clear()
+        _TRACK_RECORDS[key] = _get(read, incident_id)
+    return _TRACK_RECORDS[key]
+
+
+def _add_tracks(store: IncidentStore, ctx: Context) -> None:
+    """The tracks around the incident, when their camera is the calibration's
+    at the incident frame (the same shot, the same pitch coordinates)."""
+    frame_index = ctx.calibration.frame.frame_index
+    # The ball track's point stands in for a ball the detector missed, with
+    # or without a camera track; its path needs the camera track.
+    ball = _track_record(store, ctx.incident_id, BALL_TRACK_NAME, store.get_ball_track)
+    if ball is not None and ball.incident_frame_index == frame_index:
+        ctx.ball_track = ball
+    camera = _track_record(store, ctx.incident_id, CAMERA_TRACK_NAME, store.get_camera_track)
+    if camera is None or camera.track.status != "ok" or camera.track.position_m is None:
+        return
+    if ctx.projector.camera is None:
+        ctx.track_note = "The calibration has no full camera: the tracks around the incident are not used."
+        return
+    frame = camera.track.frame(frame_index) if frame_index is not None else None
+    if frame is None:
+        ctx.track_note = "The camera track does not reach the incident frame: the tracks around it are not used."
+        return
+    gap = camera_disagreement(ctx.projector.camera, camera_at(camera.track, frame))
+    if gap > CAMERA_AGREEMENT_PX:
+        ctx.track_note = (f"The camera track's camera is {gap:.0f} px from the calibration's at the incident frame: "
+                          "the tracks around it are not used (track the camera again from this calibration).")
+        ctx.track_warnings.append(ctx.track_note)
+        return
+    ctx.camera_track = camera
+    tracks = _track_record(store, ctx.incident_id, PLAYER_TRACKS_NAME, store.get_player_tracks)
+    positions = _track_record(store, ctx.incident_id, TRACK_POSITIONS_NAME, store.get_track_positions)
+    if tracks is None:
+        return
+    if positions is None:
+        ctx.track_warnings.append("The player tracks have no ground positions yet, so nobody is known to be in the "
+                                  "air: make them (Player tracking, ground positions).")
+    elif positions.tracks_created_at != tracks.created_at or positions.camera_track_created_at != camera.created_at:
+        ctx.track_warnings.append("The tracked ground positions were made with other player or camera tracks, so "
+                                  "nobody is known to be in the air: make them again (Player tracking, ground "
+                                  "positions).")
+    else:
+        ctx.player_tracks, ctx.track_positions = tracks, positions
+
+
+def _tracked_ground(ctx: Context) -> dict[str, GroundPosition]:
+    """Each detection's tracked ground position at the incident frame (its
+    track's observation there has its box)."""
+    if ctx.player_tracks is None or ctx.track_positions is None:
+        return {}
+    fi = ctx.player_tracks.incident_frame_index
+    boxes = {d.id: d.box for d in ctx.people}
+    track_of = {}
+    for o in ctx.player_tracks.result.observations:
+        box = boxes.get(o.detection.id)
+        if o.frame_index == fi and box is not None:
+            overlap = iou(np.array([box.as_list()]), np.array([o.detection.box.as_list()]))[0, 0]
+            if overlap >= MATCH_IOU:
+                track_of[o.track_id] = o.detection.id
+    return {track_of[p.track_id]: p.position for p in ctx.track_positions.result.positions
+            if p.frame_index == fi and p.track_id in track_of}
 
 
 def _ready(store: IncidentStore, incident_id: str) -> Context:
@@ -213,11 +328,20 @@ def _ready(store: IncidentStore, incident_id: str) -> Context:
 def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
     warnings: list[str] = []
     positions = {p.id: p for p in ctx.ground.result.positions} if ctx.ground is not None else {}
+    tracked = _tracked_ground(ctx)
     members = {m.key: m for m in ctx.teams.result.members} if ctx.teams is not None else {}
     placed = {c.key: c for c in ctx.record.placements}
     out: list[ScenePerson] = []
     for d in ctx.people:
         g = positions.get(d.id)
+        t = tracked.get(d.id)
+        airborne = t.airborne if t is not None else None
+        lifted = t.airborne_height_m if t is not None and t.airborne else None
+        if t is not None and t.airborne:
+            # In the air: one frame's feet would put them on the pitch beyond
+            # where they are; the track has the point under their body.
+            g = t
+        feet = list(g.feet) if g is not None and g.method == "feet" else []
         if g is not None:
             image, pitch, method, sigma = g.image, g.pitch_m, g.method, g.uncertainty_m
         else:
@@ -227,6 +351,7 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
         if d.id in placed:
             auto_pitch, image, source, method, sigma = pitch, placed[d.id].image, "corrected", "clicked", None
             pitch = _pitch(ctx.projector, image)
+            feet = []
         if pitch is None:
             warnings.append(f"{d.id} could not be put on the pitch (above the horizon); it is left out.")
             continue
@@ -236,7 +361,8 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
             team=m.team if m else None, team_source=m.source if m else "automatic",
             automatic_team=m.automatic_team if m else None, team_uncertain=bool(m and m.uncertain),
             image=tuple(image), pitch_m=pitch, method=method, placement_source=source,
-            automatic_pitch_m=auto_pitch, uncertainty_m=sigma))
+            automatic_pitch_m=auto_pitch, uncertainty_m=sigma, feet=feet, airborne=airborne,
+            airborne_height_m=lifted))
     for a in ctx.record.people:
         pitch = _pitch(ctx.projector, a.image)
         if pitch is None:
@@ -248,25 +374,87 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
     return out, warnings
 
 
-def _ball(ctx: Context, image, height_m: float, **fields) -> SceneBall | None:
-    """The ball's centre seen at ``image``, ``height_m`` above the pitch."""
-    world = ctx.projector.to_world(np.array([image], np.float64), height_m)[0]
+_RECONSTRUCTIONS: dict[tuple, BallReconstruction] = {}
+
+
+def _ball_reconstruction(ctx: Context, image, size_px: float | None, height_m: float | None = None,
+                         under_image=None) -> BallReconstruction | None:
+    """The ball's 3D reading at ``image`` (``world.ball``): from its path
+    when the ball track has this ball at the incident frame, tied to the
+    person it is on (the incident frame is when it is played), with the
+    user's height or point under it when set. ``None`` without a full camera."""
+    camera = ctx.projector.camera
+    if camera is None:
+        return None
+    under = None
+    if under_image is not None:
+        under = _pitch(ctx.projector, under_image)
+    obs, notes = (), []
+    bt = ctx.ball_track
+    if bt is not None:
+        point = bt.result.at(bt.incident_frame_index)
+        if point is None:
+            notes.append("The ball track has no ball at the incident frame: its path is not used.")
+        elif math.hypot(point.x - image[0], point.y - image[1]) > max(BALL_MATCH_PX, 3 * point.uncertainty_px):
+            notes.append("The ball track follows another ball (or another spot) at the incident frame: its path is "
+                         "not used.")
+        elif ctx.camera_track is None:
+            notes.append(ctx.track_note or "No camera track around the incident (Camera tracking): the ball's path "
+                         "cannot be read.")
+        else:
+            obs = tuple(observations_from_track(bt.result, ctx.camera_track.track, bt.incident_frame_index))
+    elif ctx.track_note is not None:
+        notes.append(ctx.track_note)
+    else:
+        notes.append("No ball track around the incident (Ball tracking): its path is not used.")
+    contact = contact_from(image, _scene_people(ctx)[0])
+    key = (ctx.incident_id, ctx.calibration.updated_at, bt.created_at if bt else None,
+           ctx.camera_track.created_at if ctx.camera_track else None, tuple(image), size_px, height_m, under,
+           contact)
+    if key not in _RECONSTRUCTIONS:
+        if len(_RECONSTRUCTIONS) > 64:
+            _RECONSTRUCTIONS.clear()
+        _RECONSTRUCTIONS[key] = reconstruct_ball(BallInputs(
+            image=tuple(image), camera=camera, size_px=size_px, observations=obs, manual_height_m=height_m,
+            manual_under_pitch_m=under, notes=tuple(notes), contact=contact))
+    return _RECONSTRUCTIONS[key]
+
+
+def _ball(ctx: Context, image, size_px: float | None = None, height_m: float | None = None, under_image=None,
+          **fields) -> SceneBall | None:
+    """The ball's centre seen at ``image``, at the height its 3D reading
+    gives (or ``height_m``; on the pitch without a full camera)."""
+    reconstruction = _ball_reconstruction(ctx, image, size_px, height_m, under_image)
+    height = (reconstruction.height_m if reconstruction is not None
+              else height_m if height_m is not None else BALL_RADIUS_M)
+    world = ctx.projector.to_world(np.array([image], np.float64), height)[0]
     if not np.isfinite(world).all():
         return None
     x, y, z = (float(v) for v in world)
-    return SceneBall(image=tuple(image), height_m=height_m, pitch_m=(x, z), world_m=(x, y, z), **fields)
+    return SceneBall(image=tuple(image), height_m=height, pitch_m=(x, z), world_m=(x, y, z), size_px=size_px,
+                     reconstruction=reconstruction, **fields)
 
 
 def _automatic_ball(ctx: Context) -> SceneBall | None:
+    """The detector's ball in the incident frame; when it found none, the
+    ball track's point there (its detector looks at three frames and sees
+    small, moving balls the person detector misses)."""
     if not ctx.balls:
-        return None
+        bt = ctx.ball_track
+        point = bt.result.at(bt.incident_frame_index) if bt is not None else None
+        if point is None or point.source == "predicted":
+            return None
+        size = point.detection.size if point.detection is not None else point.size
+        return _ball(ctx, (point.x, point.y), size, origin="track", score=point.reliability)
     d = ctx.balls[0]
     centre = ((d.box.x_min + d.box.x_max) / 2, (d.box.y_min + d.box.y_max) / 2)
-    return _ball(ctx, centre, BALL_RADIUS_M, origin="detection", detection_id=d.id, score=d.confidence)
+    size = ((d.box.x_max - d.box.x_min) + (d.box.y_max - d.box.y_min)) / 2
+    return _ball(ctx, centre, size, origin="detection", detection_id=d.id, score=d.confidence)
 
 
 def _status(ctx: Context) -> SelectionStatus:
     people, warnings = _scene_people(ctx)
+    warnings += ctx.track_warnings
     if ctx.teams is None:
         warnings.append("No teams of these detections yet: classify the teams (Player detection) to get suggestions.")
     if ctx.ground is None:
@@ -275,7 +463,12 @@ def _status(ctx: Context) -> SelectionStatus:
     automatic = _automatic_ball(ctx)
     ball = automatic
     if ctx.record.ball is not None:
-        ball = _ball(ctx, ctx.record.ball.image, ctx.record.ball.height_m, origin="clicked", source="corrected")
+        c = ctx.record.ball
+        same = automatic is not None and tuple(c.image) == tuple(automatic.image)
+        ball = _ball(ctx, c.image, automatic.size_px if same else None, c.height_m, c.under_image,
+                     origin=automatic.origin if same else "clicked",
+                     detection_id=automatic.detection_id if same else None,
+                     score=automatic.score if same else None, source="corrected")
         if ball is None:
             warnings.append("The ball you put could not be put on the pitch.")
     corrections = Corrections(team=ctx.record.attack_team, direction=ctx.record.attack_direction,
@@ -289,7 +482,10 @@ def _status(ctx: Context) -> SelectionStatus:
         teams_created_at=ctx.teams.created_at if ctx.teams else None,
         calibration_updated_at=ctx.calibration.updated_at,
         placement="ground_positions" if ctx.ground is not None else "boxes",
-        ground_positions_created_at=ctx.ground.created_at if ctx.ground else None)
+        ground_positions_created_at=ctx.ground.created_at if ctx.ground else None,
+        track_positions_created_at=ctx.track_positions.created_at if ctx.track_positions else None,
+        ball_track_created_at=ctx.ball_track.created_at if ctx.ball_track else None,
+        camera_track_created_at=ctx.camera_track.created_at if ctx.camera_track else None)
     return SelectionStatus(state="ready", inputs=inputs, corrected_at=ctx.record.updated_at if ctx.stored else None,
                            lost=ctx.lost, selection=selection)
 
@@ -419,30 +615,60 @@ def reset_placement(incident_id: str, key: str, request: Request) -> SelectionSt
 
 @router.put("/api/incidents/{incident_id}/selection/ball")
 def set_ball(incident_id: str, change: BallChange, request: Request) -> SelectionStatus:
+    """Where the ball is: its centre in the image, and its height (or the
+    pitch point under it); what is not given is kept."""
     store = _store(request)
     ctx = _ready(store, incident_id)
     current = ctx.record.ball
     if current is None:
         automatic = _automatic_ball(ctx)
-        current = BallCorrection(image=automatic.image, height_m=automatic.height_m) if automatic else None
+        current = BallCorrection(image=automatic.image) if automatic else None
     image = change.image if change.image is not None else (current.image if current else None)
     if image is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "No ball was found; click where the ball is first.")
-    height = change.height_m if change.height_m is not None else (current.height_m if current else BALL_RADIUS_M)
+    height = current.height_m if current else None
+    under = current.under_image if current else None
+    if change.height_m is not None:
+        height, under = change.height_m, None
+    if change.under_image is not None:
+        if ctx.projector.camera is None:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "The calibration has no full camera: set the ball's height instead.")
+        _in_frame(ctx, change.under_image)
+        under, height = change.under_image, None
     u, v = image
     if not (0 <= u <= ctx.width and 0 <= v <= ctx.height):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "That point is outside the frame.")
-    if _pitch(ctx.projector, image, height) is None:
+    if height is not None and _pitch(ctx.projector, image, height) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "The ball cannot be there at that height: its ray does not reach that height in front "
                             "of the camera.")
-    return _save(store, ctx, ball=BallCorrection(image=image, height_m=height))
+    if under is not None:
+        r = _ball_reconstruction(ctx, image, None, None, under)
+        if r is None or r.method != "manual_point_under":
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "The ball cannot be over that point: its ray passes over it below the pitch.")
+    return _save(store, ctx, ball=BallCorrection(image=image, height_m=height, under_image=under))
 
 
 @router.delete("/api/incidents/{incident_id}/selection/ball")
 def reset_ball(incident_id: str, request: Request) -> SelectionStatus:
     store = _store(request)
     return _save(store, _ready(store, incident_id), ball=None)
+
+
+@router.delete("/api/incidents/{incident_id}/selection/ball/height")
+def reset_ball_height(incident_id: str, request: Request) -> SelectionStatus:
+    """Back to the system's height for the ball (its place is kept)."""
+    store = _store(request)
+    ctx = _ready(store, incident_id)
+    c = ctx.record.ball
+    if c is None:
+        return _status(ctx)
+    automatic = _automatic_ball(ctx)
+    if automatic is not None and tuple(c.image) == tuple(automatic.image):
+        return _save(store, ctx, ball=None)
+    return _save(store, ctx, ball=c.model_copy(update={"height_m": None, "under_image": None}))
 
 
 @router.post("/api/incidents/{incident_id}/selection/people")

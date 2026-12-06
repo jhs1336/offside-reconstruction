@@ -6,6 +6,7 @@
  */
 import { CLASS_COLOUR } from '../detection/detection';
 import { NO_TEAM_COLOUR, TEAM_COLOUR, teamLetter, type TeamId, type TeamMember } from '../teams/teams-api';
+import type { BallReconstruction } from '../world/world-api';
 import type {
   AttackDirection,
   OffsideRole,
@@ -162,4 +163,27 @@ export function formatDepth(depth: number | null): string {
 /** "x 52.3, z 31.0 m". */
 export function formatPitchPoint(p: Point2): string {
   return `x ${p[0].toFixed(1)}, z ${p[1].toFixed(1)} m`;
+}
+
+/** A height with its one-sigma error, when it has one. */
+export function metres(h: number, sigma: number | null): string {
+  return sigma !== null && sigma > 0 ? `${h.toFixed(2)} ± ${sigma.toFixed(2)} m` : `${h.toFixed(2)} m`;
+}
+
+/** What the ball's height is and where it came from, in words. */
+export function ballHeightText(r: BallReconstruction): string {
+  const n = r.trajectory?.observations ?? 0;
+  if (r.method === 'manual') return `Height set by you: ${r.height_m.toFixed(2)} m.`;
+  if (r.method === 'manual_point_under') {
+    return `Over the pitch point you clicked: ${r.height_m.toFixed(2)} m up.`;
+  }
+  if (r.state === 'airborne' && r.method === 'contact') {
+    return `In the air, ${metres(r.height_m, r.sigma_m)} up: over the player it touches at this frame (no path to read).`;
+  }
+  if (r.state === 'airborne') {
+    return `In the air, ${metres(r.height_m, r.sigma_m)} up: its path through ${n} detections in the neighbouring frames flies.`;
+  }
+  if (r.state === 'ground' && n === 0) return 'On the pitch: at the feet of the player it touches.';
+  if (r.state === 'ground') return `On the pitch: its path through ${n} detections in the neighbouring frames rolls there.`;
+  return 'Assumed on the pitch: nothing measured its height.';
 }

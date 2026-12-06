@@ -32,7 +32,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..calibration.models import PitchDimensions
 from ..detection.classes import DetectionClass
 from ..detection.models import BoundingBox
+from ..ground_positions.models import FootPosition
 from ..teams.models import TeamId, TeamKit
+from ..world.models import BALL_RADIUS_M, BallReconstruction
 
 SCHEMA_VERSION = 1
 
@@ -47,9 +49,6 @@ Source = Literal["automatic", "corrected"]
 #: one frame), ``box`` also when there are no ground positions (the bottom
 #: centre of the box), or ``clicked``: the user clicked where they stand.
 PlacementMethod = Literal["feet", "temporal", "mask", "hips", "box", "clicked"]
-
-#: A size 5 ball is 0.22 m across; on the ground its centre is this high.
-BALL_RADIUS_M = 0.11
 
 
 class _Model(BaseModel):
@@ -82,23 +81,39 @@ class ScenePerson(_Model):
     #: One-sigma error in the worst direction (m); ``None``: not known (a
     #: box without ground positions, or a click).
     uncertainty_m: float | None = None
+    #: The feet ``ground_positions`` saw (``method == "feet"``): each one's
+    #: pitch point (the ground under it).
+    feet: list[FootPosition] = []
+    #: Off the ground at this frame, from the person's track (``None``: no
+    #: track, or one frame cannot tell); then ``pitch_m`` is the point
+    #: under them from the track (``method == "temporal"``), and
+    #: ``airborne_height_m`` their lower foot's height.
+    airborne: bool | None = None
+    airborne_height_m: float | None = None
 
 
 class SceneBall(_Model):
-    #: ``detection``: the highest-scoring ball detection; ``clicked``: put
-    #: by the user.
-    origin: Literal["detection", "clicked"]
+    #: ``detection``: the highest-scoring ball detection; ``track``: the ball
+    #: track's point at the incident frame, when the detector found no ball;
+    #: ``clicked``: put by the user.
+    origin: Literal["detection", "track", "clicked"]
     detection_id: str | None = None
     score: float | None = None
     #: The ball's centre in the image.
     image: Point2
-    #: The height of its centre above the pitch (m): its radius when it is
-    #: on the ground. One frame cannot tell; the user can set it.
+    #: The height of its centre above the pitch (m): its radius on the
+    #: ground; read from its path through the neighbouring frames, or set
+    #: by the user (``reconstruction``).
     height_m: float
     #: The pitch point under the ball, and the ball's centre in the world.
     pitch_m: Point2
     world_m: Vector3
     source: Source = "automatic"
+    #: Its apparent diameter (px), when detected.
+    size_px: float | None = None
+    #: How its height was read, and the evidence (``world.ball``); ``None``
+    #: when the calibration has no full camera.
+    reconstruction: BallReconstruction | None = None
 
 
 class AttackChoice(_Model):

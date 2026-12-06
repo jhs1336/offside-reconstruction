@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import { DEFAULT_THRESHOLDS, vertexColours, type Thresholds } from './confidence';
-import type { BodyGeometry } from './glb';
+import { geometryKey, type BodyGeometry } from './glb';
 
 /** three.js's `DoubleSide`: the mesh is seen from inside where a limb is cut by the camera. */
 const DOUBLE_SIDE = 2;
+
 
 interface BodyMeshProps {
   readonly geometry: BodyGeometry;
@@ -27,8 +28,9 @@ export function BodyMesh({ geometry, colour, opacity = 1, highlight = false, thr
     [highlight, geometry.confidence, thresholds],
   );
   return (
-    // Keyed by the colouring: three.js compiles vertex colours into the material's program.
-    <mesh key={colours !== null ? 'confidence' : 'team'} castShadow receiveShadow>
+    // Keyed by the geometry (its bounds, see GEOMETRY_IDS) and the colouring
+    // (three.js compiles vertex colours into the material's program).
+    <mesh key={`${geometryKey(geometry)}-${colours !== null ? 'confidence' : 'team'}`} castShadow receiveShadow>
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[geometry.positions, 3]} />
         {geometry.normals !== null ? (

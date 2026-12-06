@@ -138,7 +138,9 @@ function Figure({
   readonly highlight: boolean;
   readonly thresholds?: Thresholds;
 }) {
-  const [x, , z] = figure.position;
+  // The rings go on the pitch under the person as drawn: their reconstructed
+  // body's feet (wherever its reconstruction put it), else their ground position.
+  const [x, y, z] = figure.position;
   const click = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
     if (event.delta <= CLICK_SLOP_PX) onPick(figure.key);
@@ -162,7 +164,7 @@ function Figure({
         <Player position={[...figure.position]} rotation={[...figure.rotation]} teamColor={figure.colour} />
       )}
       {/* An invisible, easier target than the thin limbs. */}
-      <mesh position={[x, DEFAULT_PLAYER_HEIGHT / 2, z]}>
+      <mesh position={[x, y + DEFAULT_PLAYER_HEIGHT / 2, z]}>
         <cylinderGeometry args={[0.5, 0.5, DEFAULT_PLAYER_HEIGHT, 12]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />
       </mesh>
@@ -172,9 +174,22 @@ function Figure({
       {figure.selected || hovered ? (
         <GroundRing x={x} z={z} inner={0.95} outer={1.1} colour={figure.selected ? '#ffffff' : '#cbd5e1'} />
       ) : null}
+      {figure.airborne && y > 0.05 ? (
+        <Line
+          points={[
+            [x, 0.02, z],
+            [x, y, z],
+          ]}
+          color={figure.colour}
+          lineWidth={1}
+          dashed
+          dashSize={0.15}
+          gapSize={0.1}
+        />
+      ) : null}
       {/* Always mounted and hidden instead: drei's Html makes its own React
           root, and unmounting one on every hover warns in React 19. */}
-      <Html position={[x, DEFAULT_PLAYER_HEIGHT + 0.5, z]} center zIndexRange={[10, 0]} pointerEvents="none">
+      <Html position={[x, y + DEFAULT_PLAYER_HEIGHT + 0.5, z]} center zIndexRange={[10, 0]} pointerEvents="none">
         <div
           className={figure.selected ? 'scene-label scene-label--selected' : 'scene-label'}
           style={{
@@ -182,7 +197,7 @@ function Figure({
             display: figure.role !== null || figure.selected || hovered ? undefined : 'none',
           }}
         >
-          <span className="scene-label__id">{tag}</span>
+          <span className="scene-label__id">{figure.airborne ? `${tag} · in the air` : tag}</span>
         </div>
       </Html>
     </group>
@@ -280,6 +295,15 @@ export function IncidentScene({
               <sphereGeometry args={[0.6, 12, 8]} />
               <meshBasicMaterial transparent opacity={0} depthWrite={false} />
             </mesh>
+            {ball.path !== null ? (
+              <Line
+                points={ball.path.map((q) => [q[0], q[1], q[2]] as [number, number, number])}
+                color={BALL_COLOUR}
+                lineWidth={1.5}
+                transparent
+                opacity={0.6}
+              />
+            ) : null}
             {ball.raised ? (
               <Line
                 points={[
@@ -298,7 +322,7 @@ export function IncidentScene({
             ) : null}
             <Html position={[ball.position[0], ball.position[1] + 0.6, ball.position[2]]} center zIndexRange={[10, 0]} pointerEvents="none">
               <div className={ball.selected ? 'scene-label scene-label--selected' : 'scene-label'}>
-                <span className="scene-label__id">Ball</span>
+                <span className="scene-label__id">{ball.airborne ? `Ball · ${ball.position[1].toFixed(1)} m up` : 'Ball'}</span>
               </div>
             </Html>
           </group>

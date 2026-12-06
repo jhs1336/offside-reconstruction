@@ -41,6 +41,12 @@ CoordinateFrame = Literal["image", "undistorted", "camera", "body_model", "world
 AlignMode = Literal["image", "ground"]
 ALIGN_MODES: tuple[AlignMode, ...] = ("image", "ground")
 BodyApproach = Literal["appearance", "geometric", "hybrid"]
+Side = Literal["left", "right"]
+
+#: A size 5 ball is 0.22 m across (IFAB: 68-70 cm round); on the ground
+#: its centre is this high.
+BALL_DIAMETER_M = 0.22
+BALL_RADIUS_M = BALL_DIAMETER_M / 2
 
 
 class _Model(BaseModel):
@@ -95,6 +101,11 @@ class RootAlignment(_Model):
     #: person meets the pitch (``ground_positions`` or a click); ``centre``:
     #: the ball's centre.
     root: Literal["feet", "ground_contact", "centre"]
+    #: What a body's feet were measured against: ``contact_feet``: each of
+    #: its feet on the pitch against the foot ground positions saw on that
+    #: side; ``support``: the feet's centre against the ground projection
+    #: (no foot of both on the pitch: in the air, or the feet unseen).
+    matched: Literal["contact_feet", "support"] | None = None
     #: The root before alignment.
     before_m: Vector3
     #: The pitch position it is compared with.
@@ -140,6 +151,169 @@ class WorldBody(_Model):
     quality: float | None = None
 
 
+# --- people ---------------------------------------------------------------------
+
+
+class GroundProjection(_Model):
+    """Where a person is on the pitch: the pitch point under their support,
+    from their feet (``ground_positions``), from their track while they are
+    in the air (under the line from take-off to landing), or from the
+    user's click. It is not their body: a jumping player's feet and pelvis
+    are above it, and it stays where it is while they are in the air."""
+
+    pitch_m: Point2
+    #: That point drawn in the frame (where they meet, or would meet, the pitch).
+    image: Point2 | None
+    #: ``feet``, ``mask``, ``hips``, ``box``, ``temporal`` (from the
+    #: track), ``clicked``.
+    method: str
+    uncertainty_m: float | None = None
+    #: Off the ground, from the person's track (``None``: one frame cannot tell).
+    airborne: bool | None = None
+    #: The lower foot's height above the pitch while airborne (m).
+    airborne_height_m: float | None = None
+
+
+class RootTransform(_Model):
+    """The body's root frame in the world: its origin at the pelvis, upright,
+    turned to the body's facing. Axes (columns of ``rotation``): ``x``
+    left, ``y`` up, ``z`` forward, the body's own; a point ``q`` in the
+    root frame is at ``origin_m + rotation @ q`` in the world. The pose is
+    the joints in the world (``WorldObject.pose``); in the root frame they
+    are ``rotation.T @ (joint - origin_m)``."""
+
+    origin_m: Vector3
+    rotation: Matrix3
+    #: Heading on the pitch (0° towards +x, 90° towards +z): the torso's
+    #: forward direction (hips and shoulders) made horizontal. ``None``: the
+    #: torso could not give one (then ``rotation`` is the world's axes).
+    facing_deg: float | None
+    #: ``summary``: the reconstruction's summary; ``joints``: worked out
+    #: here from the joints (a record without a summary).
+    facing_source: Literal["summary", "joints"] | None
+    #: The pelvis's height above the pitch and above the lowest foot.
+    pelvis_height_m: float
+    pelvis_above_feet_m: float | None
+    #: The trunk's angle from vertical (pelvis to neck).
+    trunk_lean_deg: float | None = None
+
+
+class WorldFoot(_Model):
+    """One foot of a placed body against the foot ground positions saw."""
+
+    side: Side
+    #: The body's foot after placement: the horizontal centre of its ankle,
+    #: heel and toes, at its lowest point (the sole).
+    position_m: Vector3
+    height_m: float
+    #: Within ``FOOT_CONTACT_M`` of the pitch: a ground contact.
+    on_ground: bool
+    #: The pitch under the foot ground positions saw on this side (the
+    #: other side when ``swapped``), and the horizontal distance to it.
+    contact_pitch_m: Point2 | None = None
+    contact_offset_m: float | None = None
+    swapped: bool = False
+    #: Used to align the body (``align=ground``) or to measure its offset.
+    used: bool = False
+
+
+class WorldJoint(_Model):
+    """One landmark of the placed body, in world metres."""
+
+    name: str
+    position_m: Vector3
+    #: The summary's confidence level of the landmark (``high``, ``medium``,
+    #: ``low``), when summarised.
+    level: str | None = None
+
+
+# --- the ball ---------------------------------------------------------------------
+
+#: ``ground``: on the pitch (rolling or still); ``airborne``: in the air;
+#: ``unknown``: assumed on the ground, nothing measured it.
+BallState = Literal["ground", "airborne", "unknown"]
+#: ``ground_plane``: its ray at the ball's radius above the pitch;
+#: ``trajectory``: the fitted path through neighbouring frames;
+#: ``contact``: over the player it is on at the incident frame (no path to
+#: read); ``manual``: the user's height; ``manual_point_under``: the user's
+#: click on the pitch point under the ball.
+BallMethod = Literal["ground_plane", "trajectory", "contact", "manual", "manual_point_under"]
+
+
+class BallHypothesis(_Model):
+    """One reading of the ball's height at the incident frame."""
+
+    #: ``ground_plane``: on the pitch; ``size``: the depth its apparent size
+    #: gives; ``contact``: over the player it is on; ``rolling`` /
+    #: ``ballistic``: a path fitted through the neighbouring frames (on the
+    #: pitch, or in free flight under gravity).
+    kind: Literal["ground_plane", "size", "contact", "rolling", "ballistic"]
+    #: The centre's height above the pitch, and its one-sigma error (m).
+    height_m: float | None
+    sigma_m: float | None = None
+    #: Where it puts the ball's centre, on the incident frame's ray.
+    position_m: Vector3 | None = None
+    detail: str
+
+
+class BallPathPoint(_Model):
+    frame_index: int
+    #: Seconds from the incident frame.
+    time_s: float
+    #: The fitted centre (world m).
+    position_m: Vector3
+    #: Whether the ball was detected in that frame (evidence), and the fit's
+    #: reprojection error there (px).
+    observed: bool
+    error_px: float | None = None
+
+
+class BallTrajectory(_Model):
+    """A path fitted to the ball's detections in neighbouring frames, each
+    through its own frame's camera (the camera track)."""
+
+    #: ``ballistic`` when any piece flies.
+    model: Literal["rolling", "ballistic"]
+    #: The pieces, before and after the break (one: no break). ``rolling``:
+    #: on the pitch, with a constant horizontal acceleration (friction,
+    #: drag); ``ballistic``: free flight, gravity down and a constant
+    #: horizontal acceleration (drag). The position is continuous across
+    #: the break.
+    pieces: list[Literal["rolling", "ballistic"]]
+    #: When the path breaks (the ball is played), seconds from the incident frame.
+    break_s: float | None = None
+    frames: tuple[int, int]
+    observations: int
+    #: Root mean square reprojection error over the detections kept (px).
+    rms_px: float
+    #: Detections more than 4 sigma off the fit (left out of ``rms_px``).
+    outliers: int
+    #: BIC of the rolling fit minus the ballistic one: positive favours flight.
+    flight_evidence: float
+    #: The fitted centre at the incident frame, its velocity and speed.
+    position_m: Vector3
+    velocity_m_s: Vector3
+    speed_m_s: float
+    path: list[BallPathPoint]
+
+
+class BallReconstruction(_Model):
+    """The ball's centre in 3D at the incident frame, and the evidence."""
+
+    state: BallState
+    method: BallMethod
+    #: The centre's height above the pitch and its one-sigma error (m).
+    height_m: float
+    sigma_m: float | None = None
+    #: The system's own reading, whatever the user set.
+    automatic_state: BallState
+    automatic_height_m: float
+    automatic_sigma_m: float | None = None
+    hypotheses: list[BallHypothesis] = []
+    trajectory: BallTrajectory | None = None
+    notes: list[str] = []
+
+
 class WorldObject(_Model):
     #: The selection's key: detection ID, ``man_###``, or ``ball``.
     key: str
@@ -169,6 +343,16 @@ class WorldObject(_Model):
     #: One-sigma horizontal uncertainty (m), when known.
     uncertainty_m: float | None = None
     body: WorldBody | None = None
+    #: A person's ground projection, kept apart from their body: the pitch
+    #: point under them, which a jump does not move.
+    ground: GroundProjection | None = None
+    #: A person with a body: its root frame (pelvis, facing), its feet
+    #: against the ground contacts, and its joints, all after placement.
+    root: RootTransform | None = None
+    feet: list[WorldFoot] = []
+    pose: list[WorldJoint] = []
+    #: The ball's 3D reading and its evidence.
+    ball: BallReconstruction | None = None
     notes: list[str] = []
 
 

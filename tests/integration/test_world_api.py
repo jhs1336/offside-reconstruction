@@ -53,7 +53,14 @@ def test_world_scene(client: TestClient) -> None:  # noqa: F811
         assert o["pitch_m"] == pytest.approx(p["pitch_m"], abs=1e-3) and o["position_m"][1] == 0.0
         assert o["alignment"]["mode"] == "exact" and o["source_frame"] == "image" and o["body"] is None
     ball = objects["ball"]
-    assert ball["height_m"] == pytest.approx(0.11) and ball["method"] == "clicked"
+    # No ball track: at det_004's feet, the contact reads it on the pitch.
+    assert ball["height_m"] == pytest.approx(0.11) and ball["method"] == "ground_plane"
+    assert ball["ball"]["state"] == "ground" and ball["ball"]["trajectory"] is None
+    assert any("No ball track" in n for n in ball["notes"])
+    for key in people:
+        g = objects[key]["ground"]
+        assert g["pitch_m"] == pytest.approx(people[key]["pitch_m"], abs=1e-3) and g["airborne"] is None
+        assert objects[key]["root"] is None and objects[key]["pose"] == []
 
     # Bodies asked for before any exist: said, and left out.
     body = client.get(f"{base}/world?approach=appearance").json()
@@ -76,6 +83,10 @@ def test_world_scene(client: TestClient) -> None:  # noqa: F811
         assert o["alignment"]["offset_m"] == pytest.approx(offset, abs=2e-3)
         # The stored mesh is the transform's image of the model's mesh, on the pitch.
         assert meshes[person["mesh"]][:, 1].min() == pytest.approx(0.0, abs=1e-4)
+        # Its ground projection kept apart; its joints, root and feet in the world.
+        assert o["ground"]["pitch_m"] == pytest.approx(people[o["key"]]["pitch_m"], abs=1e-3)
+        assert len(o["pose"]) == sum(k is not None for k in person["keypoints_world"])
+        assert o["root"] is not None and {f["side"] for f in o["feet"]} == {"left", "right"}
 
     # Aligned to the ground positions: the feet move onto them.
     scene = client.get(f"{base}/world?approach=appearance&align=ground").json()["scene"]

@@ -56,7 +56,7 @@ Each `WorldObject` keeps every step of the conversion:
 |---|---|---|---|---|
 | person, no body | the ground-contact pixel, `image` | its ray meets the pitch (`ground_positions`, or the user's click) | the ground contact; `exact` | none |
 | person with a body | the same pixel; `camera` (A), `body_model` (C), `world` (B) | the reconstruction's similarity | the feet: their horizontal centre at the body's lowest point. `kept`, offset reported; or `moved` onto the ground position | lift a body more than 5 cm under the pitch; report an implausible height (outside 1.45-2.15 m) or an unknown facing |
-| ball | its centre, `image` | its ray meets the plane at its height (its radius on the ground, or the user's height) | the centre, over its pitch point; `exact` | none |
+| ball | its centre, `image` | its ray meets the plane at its height (its radius on the ground, its path's height in the air, or the user's: see world-objects.md) | the centre, over its pitch point; `exact` | none |
 | camera | | the calibration's pose; its axes as world directions; where its optical axis meets the pitch | | |
 
 ### Choices
@@ -90,3 +90,4 @@ The scene's camera puts the frame centre on the pitch where the camera model doe
 - The scene is of the incident frame only. A scene over time (the tracks, the ball track, the camera track) will reuse the same functions frame by frame.
 - Stick figures (people without a body) have no facing. The web still turns them towards the ball, for display only.
 - The **3D viewer** tab still shows the mock scene. It can now be driven by `WorldScene`.
+- Players and the ball are placed in detail (ground projections apart from bodies, feet against the ground contacts, the ball's height from its path) in [world-objects.md](world-objects.md).

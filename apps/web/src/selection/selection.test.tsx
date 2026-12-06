@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { IncidentRecord } from '../video/incidents-api';
-import { sceneBall, sceneFigures, scenePitch, sourceCameraView, yawTowards } from '../scene/incident-scene';
+import { sceneBall, sceneFigures, scenePitch, sourceCameraView, yawOfFacing, yawTowards } from '../scene/incident-scene';
 import type { OffsideSelection, ScenePerson, SelectionMember, SelectionStatus } from './selection-api';
-import type { WorldObject, WorldScene } from '../world/world-api';
+import type { BallReconstruction, WorldObject, WorldScene } from '../world/world-api';
 import { BALL_KEY, byRole, pickAt, ROLE_COLOUR } from './selection';
 import { SelectionOverlay } from './SelectionOverlay';
 import { SelectionEditor } from './SelectionView';
@@ -183,7 +183,9 @@ describe('incident scene', () => {
     expect(figures.find((x) => x.key === 'det_002')!.selected).toBe(true);
     expect(figures.find((x) => x.key === 'det_004')!.role).toBeNull();
     expect(yawTowards([0, 0], [0, 1])).toBeCloseTo(0);
-    expect(sceneBall(selection(), BALL_KEY)).toEqual({ position: [61, 0.11, 30], selected: true, raised: false });
+    expect(sceneBall(selection(), BALL_KEY)).toEqual({
+      position: [61, 0.11, 30], selected: true, raised: false, path: null, airborne: false,
+    });
   });
 
   it('draws every object where the world scene puts it', () => {
@@ -213,9 +215,56 @@ describe('incident scene', () => {
     expect(figures.get('det_002')!.bodyOffset).toEqual([0.3, 0, -0.1]);
     // Not in the world scene yet: their pitch point.
     expect(figures.get('det_003')!.position).toEqual([85, 0, 30]);
+    // A body the world scene (built with bodies) left out is not drawn: the
+    // person stands where the world puts them, not where a stale mesh is.
+    const withBodies: WorldScene = { ...world, objects: world.objects.map((o) => (o.key === 'det_002' ? { ...o, body: null } : o)) };
+    const left = sceneFigures(selection(), null, bodies, withBodies).find((f) => f.key === 'det_002')!;
+    expect(left.body).toBeNull();
+    expect(left.position).toEqual([88.3, 0.02, 31]);
     // A world placement of a body that is not drawn is not used.
     expect(sceneFigures(selection(), null, null, world).find((f) => f.key === 'det_002')!.position).toEqual([88, 0, 30]);
-    expect(sceneBall(selection(), null, world)).toEqual({ position: [61.2, 0.5, 30.1], selected: false, raised: true });
+    expect(sceneBall(selection(), null, world)).toEqual({
+      position: [61.2, 0.5, 30.1], selected: false, raised: true, path: null, airborne: false,
+    });
+  });
+
+  it('keeps a jumping player over their ground projection and draws the ball in the air on its path', () => {
+    const jump: WorldObject = {
+      key: 'det_001', kind: 'person', class_name: 'player', team: 0, image: null, source_frame: 'image', method: 'temporal',
+      to_world: null,
+      alignment: { root: 'ground_contact', before_m: [90, 0.4, 30], target_pitch_m: [90, 30], offset_m: 0, mode: 'exact', applied_m: [0, 0, 0] },
+      corrections: [], position_m: [90, 0.4, 30], pitch_m: [90, 30], height_m: 0.4, facing_deg: 180, uncertainty_m: 0.3,
+      body: null, notes: [],
+      ground: { pitch_m: [90, 30], image: null, method: 'temporal', uncertainty_m: 0.3, airborne: true, airborne_height_m: 0.4 },
+    };
+    const path = [[60, 1.8, 30], [61.2, 2.3, 30.1], [62.4, 2.6, 30.2]] as [number, number, number][];
+    const ball: WorldObject = {
+      ...jump, key: 'ball', kind: 'ball', method: 'trajectory', position_m: [61.2, 2.3, 30.1], pitch_m: [61.2, 30.1],
+      height_m: 2.3, facing_deg: null, ground: null,
+      ball: {
+        state: 'airborne', method: 'trajectory', height_m: 2.3, sigma_m: 0.3, automatic_state: 'airborne',
+        automatic_height_m: 2.3, automatic_sigma_m: 0.3, hypotheses: [], notes: [],
+        trajectory: {
+          model: 'ballistic', pieces: ['ballistic', 'ballistic'], break_s: 0, frames: [99, 101], observations: 3,
+          rms_px: 1, outliers: 0, flight_evidence: 40, position_m: [61.2, 2.3, 30.1], velocity_m_s: [30, 10, 2.5],
+          speed_m_s: 31.7,
+          path: path.map((q, i) => ({ frame_index: 99 + i, time_s: (i - 1) * 0.04, position_m: q, observed: true, error_px: 1 })),
+        },
+      },
+    };
+    const world: WorldScene = {
+      schema_version: 1, dimensions: DIMENSIONS, projection: 'camera', camera: null, align: 'image', approach: null,
+      objects: [jump, ball], warnings: [],
+    };
+    const f = sceneFigures(selection(), null, null, world).find((x) => x.key === 'det_001')!;
+    expect(f.position).toEqual([90, 0.4, 30]);
+    expect(f.airborne).toBe(true);
+    // Its estimated facing, towards -x, wins over facing the ball.
+    expect(f.rotation[1]).toBeCloseTo(yawOfFacing(180));
+    expect(yawOfFacing(90)).toBeCloseTo(0);
+    expect(sceneBall(selection(), null, world)).toEqual({
+      position: [61.2, 2.3, 30.1], selected: false, raised: true, path, airborne: true,
+    });
   });
 
   it('uses the calibration pitch size', () => {
@@ -295,6 +344,9 @@ function mockApi(initial: SelectionStatus) {
           return reply(current);
         case `GET /api/incidents/${ID}/world`:
           return reply({ state: 'unavailable', reason: 'not in this test', scene: null, stored_at: null, stored_current: null });
+        case `PUT /api/incidents/${ID}/selection/ball`:
+        case `DELETE /api/incidents/${ID}/selection/ball/height`:
+          return reply(current);
         case `PUT /api/incidents/${ID}/selection/attack/direction`:
           current = ready({
             ...current.selection!,
@@ -380,6 +432,50 @@ describe('selection editor', () => {
     expect(screen.getByRole('region', { name: 'Selected ball' })).toBeInTheDocument();
     expect(screen.getByLabelText('Ball height in metres')).toHaveValue(0.11);
     expect(screen.getByText(/2 corrections no longer match/)).toBeInTheDocument();
+  });
+
+  it('shows the ball in the air, its readings, and lets its height be set', async () => {
+    const reading: BallReconstruction = {
+      state: 'airborne', method: 'trajectory', height_m: 2.31, sigma_m: 0.3, automatic_state: 'airborne',
+      automatic_height_m: 2.31, automatic_sigma_m: 0.3, trajectory: null,
+      hypotheses: [
+        { kind: 'ground_plane', height_m: 0.11, sigma_m: 0, position_m: null, detail: 'On the pitch.' },
+        { kind: 'ballistic', height_m: 2.31, sigma_m: 0.3, position_m: null, detail: 'In flight.' },
+      ],
+      notes: ['A note on the reading.'],
+    };
+    const s = selection();
+    mockApi(ready({ ...s, ball: { ...s.ball!, height_m: 2.31, reconstruction: reading } }));
+    render(<SelectionEditor incident={INCIDENT} />);
+    fireEvent.click(await screen.findByRole('button', { name: '3D ball' }));
+    const panel = screen.getByRole('region', { name: 'Selected ball' });
+    expect(within(panel).getByText(/In the air, 2.31 ± 0.30 m up/)).toBeInTheDocument();
+    expect(within(panel).getByText('A note on the reading.')).toBeInTheDocument();
+    const readings = within(panel).getByRole('list', { name: "Readings of the ball's height" });
+    // Back onto the pitch with the ground reading's "Use".
+    fireEvent.click(within(within(readings).getByText('On the pitch').closest('li')!).getByRole('button', { name: 'Use' }));
+    await waitFor(() => expect(calls).toContain(`PUT /api/incidents/${ID}/selection/ball`));
+    expect(bodies.at(-1)).toEqual({ height_m: 0.11 });
+    // The slider and the number move together.
+    fireEvent.change(within(panel).getByLabelText('Ball height slider'), { target: { value: '3.5' } });
+    expect(within(panel).getByLabelText('Ball height in metres')).toHaveValue(3.5);
+    expect(within(panel).getByRole('button', { name: 'Click the pitch under the ball' })).toBeInTheDocument();
+  });
+
+  it('goes back to the system height after the user set one', async () => {
+    const reading: BallReconstruction = {
+      state: 'airborne', method: 'manual', height_m: 1.5, sigma_m: null, automatic_state: 'ground',
+      automatic_height_m: 0.11, automatic_sigma_m: null, trajectory: null, hypotheses: [], notes: [],
+    };
+    const s = selection();
+    mockApi(ready({ ...s, ball: { ...s.ball!, height_m: 1.5, source: 'corrected', reconstruction: reading } }));
+    render(<SelectionEditor incident={INCIDENT} />);
+    fireEvent.click(await screen.findByRole('button', { name: '3D ball' }));
+    const panel = screen.getByRole('region', { name: 'Selected ball' });
+    expect(within(panel).getByText('Height set by you: 1.50 m.')).toBeInTheDocument();
+    expect(within(panel).getByText(/The system reads 0.11 m/)).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Back to the system’s height' }));
+    await waitFor(() => expect(calls).toContain(`DELETE /api/incidents/${ID}/selection/ball/height`));
   });
 
   it('says why there is no selection yet', async () => {

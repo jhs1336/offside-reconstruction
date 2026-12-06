@@ -81,3 +81,21 @@ export function parseGlb(buffer: ArrayBuffer): Map<string, BodyGeometry> {
   }
   return out;
 }
+
+/**
+ * A key per geometry: three.js keeps a geometry's bounding sphere from its
+ * first vertices and culls the mesh by it, so a new body (another
+ * reconstruction, another place) needs a new three.js geometry, not new
+ * arrays in the old one, or it vanishes whenever the old place is out of view.
+ */
+const GEOMETRY_IDS = new WeakMap<BodyGeometry, number>();
+let nextGeometryId = 0;
+
+export function geometryKey(geometry: BodyGeometry): number {
+  let id = GEOMETRY_IDS.get(geometry);
+  if (id === undefined) {
+    id = nextGeometryId++;
+    GEOMETRY_IDS.set(geometry, id);
+  }
+  return id;
+}

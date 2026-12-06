@@ -43,6 +43,8 @@ export interface WorldCamera {
 
 export interface RootAlignment {
   readonly root: 'feet' | 'ground_contact' | 'centre';
+  /** What a body's feet were measured against: the feet ground positions saw, or the ground projection. */
+  readonly matched?: 'contact_feet' | 'support' | null;
   readonly before_m: Vector3;
   readonly target_pitch_m: Point2 | null;
   readonly offset_m: number | null;
@@ -69,6 +71,104 @@ export interface WorldBody {
   readonly quality: number | null;
 }
 
+/**
+ * Where a person is on the pitch: the pitch point under their support. It
+ * is not their body: a jumping player's body is above it, and it stays put
+ * while they are in the air.
+ */
+export interface GroundProjection {
+  readonly pitch_m: Point2;
+  readonly image: Point2 | null;
+  readonly method: string;
+  readonly uncertainty_m: number | null;
+  /** Off the ground, from their track (null: no track, or one frame cannot tell). */
+  readonly airborne: boolean | null;
+  /** The lower foot's height while airborne (m). */
+  readonly airborne_height_m: number | null;
+}
+
+/** The body's root frame: the pelvis, upright, turned to its facing (columns: left, up, forward). */
+export interface RootTransform {
+  readonly origin_m: Vector3;
+  readonly rotation: Matrix3;
+  readonly facing_deg: number | null;
+  readonly facing_source: 'summary' | 'joints' | null;
+  readonly pelvis_height_m: number;
+  readonly pelvis_above_feet_m: number | null;
+  readonly trunk_lean_deg: number | null;
+}
+
+export interface WorldFoot {
+  readonly side: 'left' | 'right';
+  /** The body's foot after placement: its sole. */
+  readonly position_m: Vector3;
+  readonly height_m: number;
+  readonly on_ground: boolean;
+  readonly contact_pitch_m: Point2 | null;
+  readonly contact_offset_m: number | null;
+  readonly swapped: boolean;
+  readonly used: boolean;
+}
+
+export interface WorldJoint {
+  readonly name: string;
+  readonly position_m: Vector3;
+  readonly level: string | null;
+}
+
+/** `ground`: on the pitch; `airborne`: in the air; `unknown`: assumed on the pitch, nothing measured it. */
+export type BallState = 'ground' | 'airborne' | 'unknown';
+/** `contact`: over the player it is on at the incident frame (no path to read). */
+export type BallMethod = 'ground_plane' | 'trajectory' | 'contact' | 'manual' | 'manual_point_under';
+
+/** One reading of the ball's height at the incident frame. */
+export interface BallHypothesis {
+  readonly kind: 'ground_plane' | 'size' | 'contact' | 'rolling' | 'ballistic';
+  readonly height_m: number | null;
+  readonly sigma_m: number | null;
+  readonly position_m: Vector3 | null;
+  readonly detail: string;
+}
+
+export interface BallPathPoint {
+  readonly frame_index: number;
+  readonly time_s: number;
+  readonly position_m: Vector3;
+  readonly observed: boolean;
+  readonly error_px: number | null;
+}
+
+/** The ball's path fitted through its detections in neighbouring frames. */
+export interface BallTrajectory {
+  readonly model: 'rolling' | 'ballistic';
+  readonly pieces: readonly ('rolling' | 'ballistic')[];
+  readonly break_s: number | null;
+  readonly frames: readonly [number, number];
+  readonly observations: number;
+  readonly rms_px: number;
+  readonly outliers: number;
+  /** BIC of rolling minus flight: positive favours flight. */
+  readonly flight_evidence: number;
+  readonly position_m: Vector3;
+  readonly velocity_m_s: Vector3;
+  readonly speed_m_s: number;
+  readonly path: readonly BallPathPoint[];
+}
+
+/** The ball's centre in 3D at the incident frame, and the evidence. */
+export interface BallReconstruction {
+  readonly state: BallState;
+  readonly method: BallMethod;
+  readonly height_m: number;
+  readonly sigma_m: number | null;
+  readonly automatic_state: BallState;
+  readonly automatic_height_m: number;
+  readonly automatic_sigma_m: number | null;
+  readonly hypotheses: readonly BallHypothesis[];
+  readonly trajectory: BallTrajectory | null;
+  readonly notes: readonly string[];
+}
+
 export interface WorldObject {
   readonly key: string;
   readonly kind: 'person' | 'ball';
@@ -88,6 +188,14 @@ export interface WorldObject {
   readonly facing_deg: number | null;
   readonly uncertainty_m: number | null;
   readonly body: WorldBody | null;
+  /** A person's ground projection, kept apart from their body. */
+  readonly ground?: GroundProjection | null;
+  /** A person with a body: its root frame, its feet and its joints. */
+  readonly root?: RootTransform | null;
+  readonly feet?: readonly WorldFoot[];
+  readonly pose?: readonly WorldJoint[];
+  /** The ball's 3D reading. */
+  readonly ball?: BallReconstruction | null;
   readonly notes: readonly string[];
 }
 

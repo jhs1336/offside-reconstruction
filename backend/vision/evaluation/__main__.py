@@ -124,6 +124,13 @@ whether the ball is at a person (``ball_benchmark``).
 clips, per source of the track's points (detected, flow, interpolated,
 predicted), against the detector alone (``ball_tracking_benchmark``).
 
+    uv run python -m backend.vision.evaluation ball-height synthetic|incidents [--trials 40] [--seed 0] [--no-size]
+
+``ball-height`` measures the ball's height at the incident frame from its
+path (``world.ball``): synthetic flights through the saved incidents' real
+camera tracks, and what the saved incidents' own tracks give
+(``ball_height_benchmark``).
+
     uv run python -m backend.vision.evaluation pass-detection [--split valid|test] [--ball tracker|truth]
         [--stage a|ab] [--rule trajectory|interaction|combined] [--tolerance N] [--settings K=V,...]
         [--sweep "K=A,B;K2=C,D"] [--fit] [--build-poses] [--dump FILE] [--report FILE]
@@ -291,8 +298,12 @@ def main(argv: list[str] | None = None) -> int:
     from .body_confidence_benchmark import add_parser as _body_confidence_parser
 
     _body_confidence_parser(sub)
+    from .ball_height_benchmark import add_parser as _ball_height_parser
+
+    _ball_height_parser(sub)
     args = parser.parse_args(argv)
-    if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies", "body-confidence"):
+    if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies", "body-confidence",
+                        "ball-height"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

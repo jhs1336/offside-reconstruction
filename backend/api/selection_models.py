@@ -55,9 +55,15 @@ class AddedPerson(_Model):
 
 
 class BallCorrection(_Model):
-    #: The ball's centre in the image, and its height above the pitch (m).
+    #: The ball's centre in the image.
     image: ImagePoint
-    height_m: float
+    #: Its centre's height above the pitch (m), set by the user; ``None``:
+    #: the system's (its path through the neighbouring frames, else the
+    #: pitch). Ignored when ``under_image`` is set.
+    height_m: float | None = None
+    #: The pitch point under the ball, clicked in the image: the ball is
+    #: where its ray passes over that point.
+    under_image: ImagePoint | None = None
 
 
 class SelectionRecord(_Model):
@@ -86,6 +92,12 @@ class SelectionInputs(_Model):
     #: positions of these detections and this calibration.
     placement: Literal["ground_positions", "boxes"]
     ground_positions_created_at: datetime | None = None
+    #: The tracked ground positions used for who is in the air
+    #: (``player_track_positions.json``), and the ball and camera tracks
+    #: used for the ball's height, when they were.
+    track_positions_created_at: datetime | None = None
+    ball_track_created_at: datetime | None = None
+    camera_track_created_at: datetime | None = None
 
 
 class SelectionStatus(_Model):
@@ -120,10 +132,13 @@ class PlacementChange(_Model):
 
 
 class BallChange(_Model):
-    """Either or both; a missing one keeps the ball's current value."""
+    """Any of them; a missing one keeps the ball's current value. A height
+    replaces a point under the ball, and the other way round."""
 
     image: ImagePoint | None = None
     height_m: Annotated[float, Field(ge=0, le=40)] | None = None
+    #: The pitch point under the ball, clicked in the image.
+    under_image: ImagePoint | None = None
 
 
 class PersonInput(_Model):

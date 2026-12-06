@@ -355,7 +355,9 @@ def _appearance_inputs(ctx, scene, wanted: set[str], landmark_record) -> list[Pe
         if lm is not None:
             points = np.array([(np.nan, np.nan, 0.0) if q is None else q for q in lm.points], np.float64)
         g = ground.get(d.id)
-        airborne = g.airborne_height_m if g is not None and g.airborne else None
+        # In the air: the selection has it from the person's track.
+        airborne = (sp.airborne_height_m if sp.airborne else
+                    g.airborne_height_m if g is not None and g.airborne else None)
         inputs.append(PersonInput(
             key=d.id, class_name=d.class_name, box=tuple(d.box.as_list()),
             mask=decode(d.mask) if d.mask is not None else None, landmarks=points,
@@ -375,8 +377,12 @@ def _ground_evidence(ctx, scene, wanted: set[str]) -> dict:
         sp = scene[d.id]
         g = ground.get(d.id)
         clicked = sp.method == "clicked"
-        out[d.id] = ground_evidence(None if clicked else g, sp.pitch_m,
-                                    "clicked" if clicked else (None if g else sp.method))
+        evidence = ground_evidence(None if clicked else g, sp.pitch_m,
+                                   "clicked" if clicked else (None if g and not sp.airborne else sp.method))
+        if evidence is not None and sp.airborne and sp.airborne_height_m is not None:
+            # In the air, from the person's track (the selection's ground point is the track's).
+            evidence = replace(evidence, airborne_height_m=sp.airborne_height_m, planted=(False, False))
+        out[d.id] = evidence
     return out
 
 
