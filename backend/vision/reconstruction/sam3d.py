@@ -47,6 +47,8 @@ DEFAULT_VARIANT = "sam-3d-body-dinov3"
 LICENCE = "SAM License"
 #: People run through the model together.
 BATCH_SIZE = 8
+#: MHR's facial expression parameters (left at zero).
+_EXPRESSION = 72
 
 log = logging.getLogger(__name__)
 
@@ -138,6 +140,7 @@ class SamBodyEstimator:
         self._transform = None
         self._on_device = False
         self.faces: np.ndarray | None = None
+        self._parts = None
 
     # --- loading ---------------------------------------------------------
 
@@ -340,6 +343,34 @@ class SamBodyEstimator:
 
         self.load()
         return MhrBodies(self._model.head_pose, estimates)
+
+    def vertex_parts(self, like: dict[str, list[float]]):
+        """Which body part each vertex of this model's meshes belongs to
+        (``parts.VertexParts``), found once on the mean body in the rest
+        pose, where the limbs are apart. ``like`` is any estimate's
+        parameters (``BodyEstimate.params``): it gives their sizes."""
+        if self._parts is None:
+            import torch
+
+            from .mhr import to_canonical
+            from .parts import nearest_segments
+
+            self.load()
+            head = self._model.head_pose
+            device = next(head.parameters()).device
+
+            def zeros(size: int):
+                return torch.zeros((1, size), device=device)
+
+            with torch.no_grad():
+                verts, keypoints = head.mhr_forward(
+                    global_trans=zeros(3), global_rot=zeros(3), body_pose_params=zeros(len(like["body_pose"])),
+                    hand_pose_params=zeros(len(like["hand"])), scale_params=zeros(len(like["scale"])),
+                    shape_params=zeros(len(like["shape"])), expr_params=zeros(_EXPRESSION),
+                    return_keypoints=True)
+            self._parts = nearest_segments(verts[0].float().cpu().numpy(),
+                                           to_canonical(keypoints[0, :70].float().cpu().numpy()))
+        return self._parts
 
     @staticmethod
     def _person(mhr: dict, i: int) -> dict:

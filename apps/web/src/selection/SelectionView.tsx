@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BodyOverlay, BodyPanel } from '../bodies/BodyPanel';
+import { thresholds } from '../bodies/confidence';
 import { sceneBodies } from '../bodies/scene-bodies';
 import { useBodies } from '../bodies/use-bodies';
 import type { BodyApproach } from '../bodies/bodies-api';
@@ -38,6 +39,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
   const bodyState = useBodies(incident.id, bodyApproach);
   const [showBodies, setShowBodies] = useState(true);
   const [showBodyOverlay, setShowBodyOverlay] = useState(false);
+  const [highlightUncertain, setHighlightUncertain] = useState(false);
   const [chosen, setSelectedKey] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [addTeam, setAddTeam] = useState<TeamId | null>(null);
@@ -53,6 +55,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
     () => (showBodies ? sceneBodies(bodyRecord, bodyState.meshes) : null),
     [showBodies, bodyRecord, bodyState.meshes],
   );
+  const confidenceThresholds = useMemo(() => thresholds(bodyRecord?.result.confidence), [bodyRecord]);
   // A chosen object that is gone (removed, detected again) is not selected.
   const selectedKey =
     chosen !== null && selection !== null && (chosen === BALL_KEY ? selection.ball !== null : people.has(chosen))
@@ -182,7 +185,13 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
                 <>
                   <SelectionOverlay width={width} height={height} selection={selection} selectedKey={selectedKey} />
                   {showBodyOverlay && bodyRecord !== null ? (
-                    <BodyOverlay record={bodyRecord} width={width} height={height} selectedKey={selectedKey} />
+                    <BodyOverlay
+                      record={bodyRecord}
+                      width={width}
+                      height={height}
+                      selectedKey={selectedKey}
+                      highlight={highlightUncertain}
+                    />
                   ) : null}
                 </>
               ) : undefined
@@ -201,6 +210,8 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               aspect={width / height}
               active={active}
               bodies={bodies}
+              highlightUncertain={highlightUncertain}
+              thresholds={confidenceThresholds}
             />
           ) : (
             <p className="frame-panel__note">{state.busy ? 'Placing the people…' : ''}</p>
@@ -313,6 +324,8 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               onShowBodies={setShowBodies}
               showOverlay={showBodyOverlay}
               onShowOverlay={setShowBodyOverlay}
+              highlight={highlightUncertain}
+              onHighlight={setHighlightUncertain}
               approach={bodyApproach}
               onApproach={setBodyApproach}
             />

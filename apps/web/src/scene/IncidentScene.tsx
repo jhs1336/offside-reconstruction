@@ -6,6 +6,7 @@ import { Goal } from './Goal';
 import { Player, DEFAULT_PLAYER_HEIGHT } from './Player';
 import { Ball } from './Ball';
 import { BodyMesh } from '../bodies/BodyMesh';
+import { LEVEL_COLOUR, LEVEL_LABEL, LEVEL_MARK, LEVELS, type Thresholds } from '../bodies/confidence';
 import { cameraPresetFor } from './camera-presets';
 import type { PitchDimensions } from './pitch-dimensions';
 import {
@@ -32,6 +33,9 @@ interface IncidentSceneProps {
   readonly active?: boolean;
   /** Reconstructed bodies by person key, drawn instead of the simple figures. */
   readonly bodies?: ReadonlyMap<string, SceneBody> | null;
+  /** Colour the bodies' parts by confidence (grey high, amber medium, red low), with a legend. */
+  readonly highlightUncertain?: boolean;
+  readonly thresholds?: Thresholds;
 }
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
@@ -121,18 +125,23 @@ function Figure({
   hovered,
   onPick,
   onHover,
+  highlight,
+  thresholds,
 }: {
   readonly figure: SceneFigure;
   readonly hovered: boolean;
   readonly onPick: (key: string) => void;
   readonly onHover: (key: string | null) => void;
+  readonly highlight: boolean;
+  readonly thresholds?: Thresholds;
 }) {
   const [x, , z] = figure.position;
   const click = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
     if (event.delta <= CLICK_SLOP_PX) onPick(figure.key);
   };
-  const tag = figure.role !== null ? `${ROLE_TAG[figure.role]} ${figure.key}` : figure.key;
+  const name = figure.role !== null ? `${ROLE_TAG[figure.role]} ${figure.key}` : figure.key;
+  const tag = highlight && figure.quality !== null ? `${name} · quality ${Math.round(figure.quality * 100)}%` : name;
   return (
     <group
       onClick={click}
@@ -143,7 +152,7 @@ function Figure({
       onPointerOut={() => onHover(null)}
     >
       {figure.body !== null ? (
-        <BodyMesh geometry={figure.body} colour={figure.colour} />
+        <BodyMesh geometry={figure.body} colour={figure.colour} highlight={highlight} thresholds={thresholds} />
       ) : (
         <Player position={[...figure.position]} rotation={[...figure.rotation]} teamColor={figure.colour} />
       )}
@@ -175,6 +184,20 @@ function Figure({
   );
 }
 
+/** What the body colours mean while the uncertain parts are highlighted. */
+function ConfidenceLegend() {
+  return (
+    <ul className="incident-scene__legend" aria-label="Body part confidence">
+      {LEVELS.map((level) => (
+        <li key={level}>
+          <span className="incident-scene__swatch" style={{ background: LEVEL_COLOUR[level] }} aria-hidden="true" />
+          {LEVEL_MARK[level]} {LEVEL_LABEL[level]}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * The incident in 3D: the calibration's pitch, every person of the
  * selection at their pitch position in their team's colour (their
@@ -182,7 +205,16 @@ function Figure({
  * their role's colour under each selected one, and the ball. Clicking a
  * person or the ball picks the same object as clicking it on the frame.
  */
-export function IncidentScene({ selection, selectedKey, onPick, aspect, active = true, bodies = null }: IncidentSceneProps) {
+export function IncidentScene({
+  selection,
+  selectedKey,
+  onPick,
+  aspect,
+  active = true,
+  bodies = null,
+  highlightUncertain = false,
+  thresholds,
+}: IncidentSceneProps) {
   const pitch = useMemo(() => scenePitch(selection.dimensions), [selection.dimensions]);
   const figures = useMemo(() => sceneFigures(selection, selectedKey, bodies), [selection, selectedKey, bodies]);
   const ball = useMemo(() => sceneBall(selection, selectedKey), [selection, selectedKey]);
@@ -208,7 +240,15 @@ export function IncidentScene({ selection, selectedKey, onPick, aspect, active =
         <Goal dimensions={pitch} end="near" />
         <Goal dimensions={pitch} end="far" />
         {figures.map((f) => (
-          <Figure key={f.key} figure={f} hovered={hovered === f.key} onPick={onPick} onHover={setHovered} />
+          <Figure
+            key={f.key}
+            figure={f}
+            hovered={hovered === f.key}
+            onPick={onPick}
+            onHover={setHovered}
+            highlight={highlightUncertain}
+            thresholds={thresholds}
+          />
         ))}
         {ball !== null ? (
           <group
@@ -252,6 +292,7 @@ export function IncidentScene({ selection, selectedKey, onPick, aspect, active =
         ) : null}
         <IncidentCameraRig pitch={pitch} view={view.view} nonce={view.nonce} source={source} lineX={lineX} />
       </Canvas>
+      {highlightUncertain && bodies !== null && bodies.size > 0 ? <ConfidenceLegend /> : null}
       <div className="incident-scene__views" role="group" aria-label="3D views">
         {views.map((v) => (
           <button

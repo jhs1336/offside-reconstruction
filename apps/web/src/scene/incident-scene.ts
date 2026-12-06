@@ -22,10 +22,12 @@ export const VIEW_LABEL: Record<IncidentView, string> = {
   line: 'Along the line',
 };
 
-/** A reconstructed body (`bodies`): its mesh in world metres, and where its feet are. */
+/** A reconstructed body (`bodies`): its mesh in world metres, where its feet are, and its quality score. */
 export interface SceneBody {
   readonly geometry: BodyGeometry;
   readonly support: Point2;
+  /** 0-1, when the record has summaries. */
+  readonly quality?: number | null;
 }
 
 export interface SceneFigure {
@@ -34,6 +36,8 @@ export interface SceneFigure {
   readonly position: Vector3;
   /** The reconstructed body drawn instead of the simple figure. */
   readonly body: BodyGeometry | null;
+  /** The body's quality score (0-1), when known. */
+  readonly quality: number | null;
   /** Facing the ball (or the attacked goal without one). */
   readonly rotation: Vector3;
   readonly colour: string;
@@ -92,6 +96,7 @@ export function sceneFigures(
       key: p.key,
       position: [at[0], 0, at[1]],
       body: body?.geometry ?? null,
+      quality: body?.quality ?? null,
       rotation: [0, yaw, 0],
       colour: personColour(p),
       role,

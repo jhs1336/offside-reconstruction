@@ -21,6 +21,10 @@ top-left corner, lens included).
   fitted (its placement, size, orientation and, a little, its pose) to the
   2D landmarks, the pitch, the ground position and a stature prior: the
   same realistic body, corrected where the evidence allows.
+
+Every approach's person carries the same ``summary`` (``PersonSummary``,
+``reconstruction.summary``): method, ground position, scale, orientation,
+each landmark's confidence and a quality score.
 """
 
 from __future__ import annotations
@@ -111,6 +115,140 @@ class Reprojection(_Model):
     errors: list[LandmarkError]
 
 
+# ------------------------------------------------- shared: summary, confidence
+
+#: ``visible``: in the frame, in front; ``self_occluded``: behind the
+#: person's own body (by the reconstruction); ``occluded``: behind another
+#: person nearer the camera (their mask in the frame, or their
+#: reconstructed body); ``outside``: outside the frame.
+Visibility = Literal["visible", "self_occluded", "occluded", "outside"]
+#: ``high``: seen, and where the frame shows it; ``medium``: weakly seen,
+#: behind the own body, or a little off the 2D landmark; ``low``: hidden
+#: behind another person, outside the frame or not found (placed by the
+#: model or the priors), or far from where the frame shows it.
+ConfidenceLevel = Literal["high", "medium", "low"]
+
+
+class LandmarkConfidence(_Model):
+    """How surely one body part of the reconstruction is where it is
+    (``reconstruction.confidence``)."""
+
+    name: str
+    #: 0-1: the product of the factors below (see ``ConfidenceInfo``).
+    confidence: float
+    level: ConfidenceLevel
+    visibility: Visibility
+    #: The person in front of it (their key) when ``occluded``; the own
+    #: body part in front when ``self_occluded`` (``left thigh``...).
+    occluder: str | None = None
+    #: The 2D model's confidence in its landmark (0 when it gave none).
+    detector: float
+    #: The reconstruction's projection from the 2D landmark, in box heights
+    #: (when compared: the 2D landmark was confident enough).
+    error_fraction: float | None = None
+    #: Approach B: what saw the joint (``seen``, ``neighbours``, ``prior``)
+    #: and its spread about the pelvis or to another solution (m).
+    evidence: str | None = None
+    spread_m: float | None = None
+    #: The main reason it is not confident (``None`` when it is).
+    reason: str | None = None
+
+
+class QualityScore(_Model):
+    """One number for the whole reconstruction of a person, from parts that
+    need no 3D truth. A heuristic: the weights are not fitted to labels."""
+
+    #: 0-1, the weighted mean of the available ``components``.
+    score: float
+    grade: Literal["good", "fair", "poor"]
+    #: Each 0-1 (1: best): ``landmarks`` (mean landmark confidence),
+    #: ``fit`` (projection vs 2D landmarks), ``silhouette`` (vs the mask),
+    #: ``ground`` (feet vs ground position), ``plausibility`` (height and
+    #: lean), ``placement`` (spread along the camera ray). Missing: not
+    #: available for this person or approach.
+    components: dict[str, float]
+    #: The component that lowers the score most.
+    weakest: str | None = None
+
+
+class ReconstructionMethod(_Model):
+    approach: Approach
+    label: str
+    #: The learned body model (approaches A and C), the 2D landmarks' model.
+    body_model: str | None = None
+    landmark_model: str | None = None
+    #: How it was run (placement, window, offsets...), in words.
+    details: list[str] = []
+
+
+class GroundSummary(_Model):
+    #: Where the feet are (their horizontal centre, pitch metres).
+    support_pitch_m: Point2
+    #: The person's ground position (``ground_positions.json`` or the
+    #: user's placement), how it was found, and how far the feet are from it.
+    ground_pitch_m: Point2 | None = None
+    method: str | None = None
+    offset_m: float | None = None
+    lowest_m: float
+    #: One-sigma spread of the body's position (approaches B and C).
+    sigma_m: float | None = None
+
+
+class ScaleSummary(_Model):
+    stature_m: float
+    stature_sigma_m: float | None = None
+    #: The body model's own estimate of the height (approaches A and C), and
+    #: the placed body's size against it.
+    model_stature_m: float | None = None
+    scale: float | None = None
+
+
+class OrientationSummary(_Model):
+    """Which way the torso faces, on the pitch: 0° towards +x (the right
+    goal), 90° towards +z (the near touchline)."""
+
+    facing_deg: float | None
+    #: Angle of the trunk (pelvis to neck) and of the feet-to-neck line
+    #: from the vertical.
+    trunk_lean_deg: float | None
+    lean_deg: float | None
+    #: Mean confidence of the hips and shoulders the facing is taken from.
+    confidence: float | None
+
+
+class PersonSummary(_Model):
+    """What every approach's person carries, the same way: how it was made,
+    where it stands, its size and turn, how sure each body part is, and
+    one quality score. The pose itself is ``keypoints_world`` (and the body
+    model's ``params``); the mesh is the glTF node named ``mesh``, whose
+    vertices carry their part's confidence (``_CONFIDENCE``)."""
+
+    method: ReconstructionMethod
+    ground: GroundSummary
+    scale: ScaleSummary
+    orientation: OrientationSummary
+    landmarks: list[LandmarkConfidence]
+    #: Mean confidence of the parts that count for offside (not the arms).
+    offside_confidence: float | None
+    quality: QualityScore
+
+
+class ConfidenceInfo(_Model):
+    """How the landmark confidences and quality scores were made."""
+
+    #: ``confidence = detector * agreement * visibility * spread``, each 0-1.
+    detector_full: float
+    agreement_sigma: float
+    visibility_factors: dict[str, float]
+    spread_scale_m: float
+    #: Confidence thresholds of the levels ``high`` and ``medium``.
+    high: float
+    medium: float
+    quality_weights: dict[str, float]
+    #: The meshes' vertices carry their part's confidence.
+    vertex_confidence: bool
+
+
 class PersonBody(_Model):
     #: The detection's ID (``det_000``).
     key: str
@@ -137,6 +275,8 @@ class PersonBody(_Model):
     #: The body model's parameters, for fitting later.
     params: dict[str, list[float]]
     notes: list[str] = []
+    #: Method, ground, scale, orientation, landmark confidence, quality.
+    summary: PersonSummary | None = None
 
 
 class SkippedPerson(_Model):
@@ -160,6 +300,7 @@ class FrameBodies(_Model):
     #: Canonical landmark names, in the order of ``keypoints_world``.
     landmarks: list[str]
     elapsed_s: float
+    confidence: ConfidenceInfo | None = None
 
 
 # ------------------------------------------------------------ approach B
@@ -278,6 +419,7 @@ class PersonSkeleton(_Model):
     alternatives: list[SkeletonAlternative]
     elapsed_s: float
     notes: list[str] = []
+    summary: PersonSummary | None = None
 
 
 class FrameSkeletons(_Model):
@@ -294,6 +436,7 @@ class FrameSkeletons(_Model):
     skipped: list[SkippedPerson] = []
     landmarks: list[str]
     elapsed_s: float
+    confidence: ConfidenceInfo | None = None
 
 
 # ------------------------------------------------------------ approach C
@@ -439,6 +582,7 @@ class PersonHybrid(_Model):
     notes: list[str] = []
     #: Set when fitted over neighbouring frames.
     sequence: PersonSequenceInfo | None = None
+    summary: PersonSummary | None = None
 
 
 class FrameHybrid(_Model):
@@ -460,6 +604,7 @@ class FrameHybrid(_Model):
     evaluations: int
     #: Fitted over neighbouring frames (``frames`` > 0), or why not.
     sequence: SequenceInfo | None = None
+    confidence: ConfidenceInfo | None = None
 
 
 FrameReconstruction = Annotated[FrameBodies | FrameSkeletons | FrameHybrid, Field(discriminator="approach")]

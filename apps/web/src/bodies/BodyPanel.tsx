@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { PoseOverlay } from '../pose/PoseOverlay';
-import type { PersonLandmarks } from '../pose/pose-api';
+import { BONES, type PersonLandmarks } from '../pose/pose-api';
 import {
   APPROACH_LABEL,
   bodyPeople,
@@ -16,19 +16,77 @@ import {
   type PlacementMode,
   type PromptMode,
 } from './bodies-api';
+import { LEVEL_COLOUR, LEVEL_LABEL, LEVEL_MARK, LEVELS } from './confidence';
 import { HybridDetails, HybridOptions, hybridSummary } from './HybridPanel';
 import { SkeletonDetails, SkeletonOptions } from './SkeletonPanel';
+import { SummaryDetails } from './SummaryPanel';
 import { median, skeletonSummary } from './skeleton-summary';
 import type { BodiesState } from './use-bodies';
 
 const fixed = (v: number | null | undefined, digits = 2, unit = '') => (v === null || v === undefined ? '—' : `${v.toFixed(digits)}${unit}`);
 
-/** The bodies' keypoints projected into the frame, drawn as stick figures (as the 2D landmarks are). */
-export function BodyOverlay({ record, width, height, selectedKey }: {
+/**
+ * The bodies' keypoints projected into the frame, as their body parts'
+ * confidence: grey dots high, amber half-filled medium, red rings low
+ * (hidden, outside the frame, or off), on a faint stick figure.
+ */
+function ConfidenceOverlay({ record, width, height, selectedKey }: {
   readonly record: BodyRecord;
   readonly width: number;
   readonly height: number;
   readonly selectedKey: string | null;
+}) {
+  const unit = Math.max(width, height) / 1280;
+  const index = new Map(record.result.landmarks.map((name, i) => [name, i]));
+  return (
+    <svg className="pose-overlay" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-label="Body part confidence" role="img">
+      {bodyPeople(record.result).map((p) => {
+        const levels = new Map((p.summary?.landmarks ?? []).map((lm) => [lm.name, lm.level]));
+        const at = (name: string) => {
+          const i = index.get(name);
+          return i === undefined ? null : (p.keypoints_image[i] ?? null);
+        };
+        const picked = selectedKey === p.key;
+        return (
+          <g key={p.key} opacity={selectedKey === null || picked ? 1 : 0.5} data-testid="confidence-person">
+            {BONES.map(([a, b]) => {
+              const pa = at(a);
+              const pb = at(b);
+              if (pa === null || pb === null) return null;
+              return (
+                <line key={`${a}-${b}`} x1={pa[0]} y1={pa[1]} x2={pb[0]} y2={pb[1]} stroke="#e2e8f0" strokeOpacity={0.5}
+                  strokeWidth={0.6 * unit} />
+              );
+            })}
+            {record.result.landmarks.map((name) => {
+              const q = at(name);
+              const level = levels.get(name);
+              if (q === null || level === undefined) return null;
+              const r = (picked ? 1.6 : 1.3) * unit;
+              return (
+                <g key={name} data-testid={`part-${level}`}>
+                  <circle cx={q[0]} cy={q[1]} r={r} fill={level === 'low' ? 'none' : LEVEL_COLOUR[level]}
+                    stroke={LEVEL_COLOUR[level]} strokeWidth={(level === 'low' ? 0.8 : 0.3) * unit}
+                    fillOpacity={level === 'medium' ? 0.55 : 1} />
+                  <title>{`${p.key} ${name.replace(/_/g, ' ')}: ${LEVEL_LABEL[level].toLowerCase()}`}</title>
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** The bodies' keypoints projected into the frame, drawn as stick figures (as the 2D landmarks are). */
+export function BodyOverlay({ record, width, height, selectedKey, highlight = false }: {
+  readonly record: BodyRecord;
+  readonly width: number;
+  readonly height: number;
+  readonly selectedKey: string | null;
+  /** Colour each projected part by its confidence instead. */
+  readonly highlight?: boolean;
 }) {
   const people = useMemo<PersonLandmarks[]>(
     () =>
@@ -40,6 +98,9 @@ export function BodyOverlay({ record, width, height, selectedKey }: {
       })),
     [record],
   );
+  if (highlight && bodyPeople(record.result).some((p) => p.summary)) {
+    return <ConfidenceOverlay record={record} width={width} height={height} selectedKey={selectedKey} />;
+  }
   return (
     <PoseOverlay
       width={width}
@@ -104,6 +165,9 @@ interface BodyPanelProps {
   readonly onShowBodies: (show: boolean) => void;
   readonly showOverlay: boolean;
   readonly onShowOverlay: (show: boolean) => void;
+  /** Colour the body parts by confidence, in 3D and on the frame. */
+  readonly highlight?: boolean;
+  readonly onHighlight?: (highlight: boolean) => void;
   /** The reconstruction style shown (each is saved apart). */
   readonly approach?: BodyApproach;
   readonly onApproach?: (approach: BodyApproach) => void;
@@ -158,7 +222,8 @@ export function BodyPanel(props: BodyPanelProps) {
 }
 
 /** Approach B: fit, summary, the selected person's skeleton. */
-function GeometricSection({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
+function GeometricSection(props: BodyPanelProps) {
+  const { state, selectedKey } = props;
   const [people, setPeople] = useState<BodyPeople>('all');
   const status = state.status;
   const record = status?.record ?? null;
@@ -190,9 +255,12 @@ function GeometricSection({ state, selectedKey, showBodies, onShowBodies, showOv
             {skeletonSummary(result)}
             {result.skipped.length ? ` Skipped: ${result.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}.` : ''}
           </p>
-          <ShowToggles showBodies={showBodies} onShowBodies={onShowBodies} showOverlay={showOverlay} onShowOverlay={onShowOverlay} />
+          <ShowToggles {...props} />
           {person !== null ? (
-            <SkeletonDetails person={person} />
+            <>
+              <SummaryDetails summary={person.summary} />
+              <SkeletonDetails person={person} />
+            </>
           ) : (
             <p className="selection__note">Select a person to see their skeleton’s placement, uncertainty and checks.</p>
           )}
@@ -205,7 +273,8 @@ function GeometricSection({ state, selectedKey, showBodies, onShowBodies, showOv
 }
 
 /** Approach C: A's body, fitted; the start beside the fit. */
-function HybridSection({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
+function HybridSection(props: BodyPanelProps) {
+  const { state, selectedKey } = props;
   const models = useBodyModels();
   const status = state.status;
   const record = status?.record ?? null;
@@ -236,9 +305,12 @@ function HybridSection({ state, selectedKey, showBodies, onShowBodies, showOverl
             {hybridSummary(result)}
             {result.skipped.length ? ` Skipped: ${result.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}.` : ''}
           </p>
-          <ShowToggles showBodies={showBodies} onShowBodies={onShowBodies} showOverlay={showOverlay} onShowOverlay={onShowOverlay} />
+          <ShowToggles {...props} />
           {person !== null ? (
-            <HybridDetails person={person} />
+            <>
+              <SummaryDetails summary={person.summary} />
+              <HybridDetails person={person} />
+            </>
           ) : (
             <p className="selection__note">Select a person to see their body’s start, fit and corrections.</p>
           )}
@@ -250,22 +322,48 @@ function HybridSection({ state, selectedKey, showBodies, onShowBodies, showOverl
   );
 }
 
-function ShowToggles({ showBodies, onShowBodies, showOverlay, onShowOverlay }: Pick<BodyPanelProps, 'showBodies' | 'onShowBodies' | 'showOverlay' | 'onShowOverlay'>) {
+function ShowToggles({
+  showBodies,
+  onShowBodies,
+  showOverlay,
+  onShowOverlay,
+  highlight = false,
+  onHighlight,
+}: Pick<BodyPanelProps, 'showBodies' | 'onShowBodies' | 'showOverlay' | 'onShowOverlay' | 'highlight' | 'onHighlight'>) {
   return (
-    <div className="selection__actions">
-      <label>
-        <input type="checkbox" checked={showBodies} onChange={(e) => onShowBodies(e.target.checked)} /> Bodies in 3D
-      </label>
-      <label>
-        <input type="checkbox" checked={showOverlay} onChange={(e) => onShowOverlay(e.target.checked)} /> Projected on the
-        frame
-      </label>
-    </div>
+    <>
+      <div className="selection__actions">
+        <label>
+          <input type="checkbox" checked={showBodies} onChange={(e) => onShowBodies(e.target.checked)} /> Bodies in 3D
+        </label>
+        <label>
+          <input type="checkbox" checked={showOverlay} onChange={(e) => onShowOverlay(e.target.checked)} /> Projected on
+          the frame
+        </label>
+        {onHighlight ? (
+          <label>
+            <input type="checkbox" checked={highlight} onChange={(e) => onHighlight(e.target.checked)} /> Highlight
+            uncertain body parts
+          </label>
+        ) : null}
+      </div>
+      {highlight ? (
+        <ul className="bodies__key" aria-label="Confidence colours">
+          {LEVELS.map((l) => (
+            <li key={l}>
+              <span className="bodies__swatch" style={{ background: LEVEL_COLOUR[l] }} aria-hidden="true" />
+              {LEVEL_MARK[l]} {LEVEL_LABEL[l]}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
   );
 }
 
 /** Approach A: SAM 3D Body, its prompts and placement. */
-function AppearanceSection({ state, selectedKey, showBodies, onShowBodies, showOverlay, onShowOverlay }: BodyPanelProps) {
+function AppearanceSection(props: BodyPanelProps) {
+  const { state, selectedKey } = props;
   const models = useBodyModels();
   const [picked, setModel] = useState<string>('');
   const [prompts, setPrompts] = useState<PromptMode>('worst');
@@ -378,9 +476,12 @@ function AppearanceSection({ state, selectedKey, showBodies, onShowBodies, showO
             {summary.fallbacks ? `; ${summary.fallbacks} placed the other way (see each person)` : ''}.
             {record.result.skipped.length ? ` Skipped: ${record.result.skipped.map((s) => `${s.key} (${s.reason})`).join(', ')}.` : ''}
           </p>
-          <ShowToggles showBodies={showBodies} onShowBodies={onShowBodies} showOverlay={showOverlay} onShowOverlay={onShowOverlay} />
+          <ShowToggles {...props} />
           {person !== null ? (
-            <PersonDetails person={person} />
+            <>
+              <SummaryDetails summary={person.summary} />
+              <PersonDetails person={person} />
+            </>
           ) : (
             <p className="selection__note">Select a person to see their body’s placement and checks.</p>
           )}

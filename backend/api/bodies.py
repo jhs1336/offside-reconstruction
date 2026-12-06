@@ -36,6 +36,13 @@ positions, or the user's corrected placement: A's ``anchored`` placement,
 B's and C's ground terms). Approach B also uses, when the incident has them, the
 player tracks, their keypoints, the camera track and the tracked ground
 positions for the neighbouring frames (``body_windows``).
+
+Every approach's people are then summarised the same way
+(``reconstruction.summary``): method, ground position, scale,
+orientation, each landmark's confidence (seen, behind the own body,
+behind another person, outside the frame) and a quality score; each mesh
+vertex carries its body part's confidence (``_CONFIDENCE`` in the glTF
+file) for the viewer to show the uncertain parts.
 """
 
 from __future__ import annotations
@@ -65,6 +72,8 @@ from backend.vision.reconstruction.hybrid import reconstruct as reconstruct_hybr
 from backend.vision.reconstruction.hybrid.offsets import load as load_offsets
 from backend.vision.reconstruction.models import Approach
 from backend.vision.reconstruction.placement import GroundAnchor
+from backend.vision.reconstruction.geometric import mannequin
+from backend.vision.reconstruction.summary import FramePerson, annotate
 from backend.vision.reconstruction.prompts import PromptSettings
 from backend.vision.reconstruction.sam3d import (
     DEFAULT_VARIANT,
@@ -264,7 +273,13 @@ def reconstruct_bodies(
     else:
         def run():
             return reconstruct(image, camera, inputs, service.model(model), appearance, landmark_model)
-    result = _on_gpu(request, service, run)
+
+    def run_with_parts():
+        done = run()
+        return done, _rest_parts(service.model(model), done.bodies)
+
+    result, parts = _on_gpu(request, service, run_with_parts)
+    annotated = annotate(result.bodies, result.meshes, camera, _frame_people(ctx, landmark_record), parts)
     sequence = getattr(result.bodies, "sequence", None)
     used = sequence is not None and sequence.used
     record = BodyRecord(
@@ -275,8 +290,29 @@ def reconstruct_bodies(
         ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
         tracks_created_at=_get(store.get_player_tracks, incident_id).created_at if used else None,
         camera_track_created_at=_get(store.get_camera_track, incident_id).created_at if used else None,
-        people=people, result=result.bodies)
-    return store.save_bodies(record, write_glb(result.meshes, result.faces))
+        people=people, result=annotated.bodies)
+    return store.save_bodies(record, write_glb(result.meshes, result.faces, attributes=annotated.attributes))
+
+
+def _rest_parts(estimator, bodies):
+    """The body model's vertex parts (its rest body), when it offers them."""
+    find = getattr(estimator, "vertex_parts", None)
+    if find is None or not bodies.people:
+        return None
+    return find(bodies.people[0].params)
+
+
+def _frame_people(ctx, landmark_record, landmarks: dict[str, np.ndarray] | None = None) -> list[FramePerson]:
+    """Every detected person of the frame (reconstructed or not): box, mask
+    and 2D landmarks, for the summaries' occlusion and detector evidence."""
+    if landmarks is None:
+        landmarks = {}
+        if landmark_record is not None:
+            for lm in landmark_record.result.people:
+                landmarks[lm.id] = np.array([(np.nan, np.nan, 0.0) if q is None else q for q in lm.points],
+                                            np.float64)
+    return [FramePerson(key=d.id, box=tuple(d.box.as_list()), mask=decode(d.mask) if d.mask is not None else None,
+                        landmarks=landmarks.get(d.id)) for d in ctx.people]
 
 
 def _temporal(request: Request, store: IncidentStore, incident_id: str, image, camera, inputs, estimator, grounds,
@@ -400,6 +436,8 @@ def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wante
         settings = replace(settings, proportions=measured)
     result = reconstruct_geometric(windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes,
                                    proportions_model=landmark_model if measured else None)
+    annotated = annotate(result.bodies, result.meshes, camera, _frame_people(ctx, None, landmarks),
+                         mannequin.vertex_parts())
     record = BodyRecord(
         incident_id=incident_id, created_at=now_utc(), detections_created_at=ctx.detections.created_at,
         detections_corrected_at=ctx.detections.corrected_at, pixel_sha256=ctx.detections.frame.pixel_sha256,
@@ -408,5 +446,5 @@ def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wante
         ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
         tracks_created_at=sources.tracks.created_at if info.used else None,
         camera_track_created_at=sources.camera.created_at if info.used else None,
-        people=people, result=result.bodies)
-    return store.save_bodies(record, write_glb(result.meshes, result.faces))
+        people=people, result=annotated.bodies)
+    return store.save_bodies(record, write_glb(result.meshes, result.faces, attributes=annotated.attributes))

@@ -122,3 +122,29 @@ def vertices(joints: np.ndarray, thin: np.ndarray, stature_m: float) -> np.ndarr
         out.append(joints[INDEX[n]] + _SPHERE_V * widest[n] * 1.05)
     out.append(head + _SPHERE_V * HEAD_RADIUS * scale * (THIN if head_thin else 1.0))
     return np.concatenate(out)
+
+
+def vertex_parts():
+    """Which joints each vertex of a mannequin belongs to (``parts.VertexParts``):
+    a rod's rings are its two joints, a ball its joint, the head the head top
+    and the ears."""
+    from ..parts import VertexParts
+
+    def index(n: str) -> int:
+        return INDEX["head_top"] if n == "head" else INDEX[n]
+
+    a, b, t = [], [], []
+    for p, q, _ in RODS:
+        for end in (0.0, 1.0):
+            a += [index(p)] * _SIDES
+            b += [index(q)] * _SIDES
+            t += [end] * _SIDES
+    for n in BALLS:
+        a += [INDEX[n]] * len(_SPHERE_V)
+        b += [INDEX[n]] * len(_SPHERE_V)
+        t += [0.0] * len(_SPHERE_V)
+    # The head ball: between the head top and the ears' middle (the left ear stands for both).
+    a += [INDEX["head_top"]] * len(_SPHERE_V)
+    b += [INDEX["left_ear"]] * len(_SPHERE_V)
+    t += [0.5] * len(_SPHERE_V)
+    return VertexParts(a=np.array(a), b=np.array(b), t=np.array(t, np.float64))

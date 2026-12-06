@@ -288,8 +288,11 @@ def main(argv: list[str] | None = None) -> int:
     from .temporal_body_benchmark import add_parser as _temporal_body_parser
 
     _temporal_body_parser(sub)
+    from .body_confidence_benchmark import add_parser as _body_confidence_parser
+
+    _body_confidence_parser(sub)
     args = parser.parse_args(argv)
-    if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies"):
+    if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies", "body-confidence"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

@@ -1,8 +1,10 @@
 /**
  * A small reader for the body meshes' glTF binary files (written by the
  * backend's `reconstruction/glb.py`): float positions and normals per
- * mesh, and the shared unsigned-int triangle list. Not a general glTF
- * loader: no textures, materials, transforms or other component types.
+ * mesh, its body part confidence per vertex (the custom `_CONFIDENCE`
+ * attribute, when written), and the shared unsigned-int triangle list. Not
+ * a general glTF loader: no textures, materials, transforms or other
+ * component types.
  */
 
 const MAGIC = 0x46546c67;
@@ -15,6 +17,8 @@ export interface BodyGeometry {
   readonly positions: Float32Array;
   readonly normals: Float32Array | null;
   readonly indices: Uint32Array;
+  /** Each vertex's body part confidence, 0-1 (NaN: unknown); null when not written. */
+  readonly confidence: Float32Array | null;
 }
 
 interface Accessor {
@@ -67,10 +71,12 @@ export function parseGlb(buffer: ArrayBuffer): Map<string, BodyGeometry> {
       sharedIndex = prim.indices;
     }
     const normal = prim.attributes.NORMAL;
+    const confidence = prim.attributes._CONFIDENCE;
     out.set(mesh.name, {
       positions: accessor(prim.attributes.POSITION) as Float32Array,
       normals: normal === undefined ? null : (accessor(normal) as Float32Array),
       indices: shared as Uint32Array,
+      confidence: confidence === undefined ? null : (accessor(confidence) as Float32Array),
     });
   }
   return out;

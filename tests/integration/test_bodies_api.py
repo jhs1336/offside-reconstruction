@@ -60,6 +60,30 @@ class BoxModel:
         return out
 
 
+def _check_summaries(result: dict, glb: bytes, approach: str) -> None:
+    """Every person carries the shared summary, and every mesh vertex its
+    part's confidence."""
+    assert result["confidence"]["vertex_confidence"] is True
+    _, positions, _ = read_glb(glb)
+    _, confidence, _ = read_glb(glb, "_CONFIDENCE")
+    assert set(confidence) == set(positions)
+    for person in result["people"]:
+        s = person["summary"]
+        assert s["method"]["approach"] == approach
+        assert s["ground"]["support_pitch_m"] == person["placement"]["support_pitch_m"]
+        assert s["scale"]["stature_m"] == person["placement"]["stature_m"]
+        assert 0 <= s["quality"]["score"] <= 1 and s["quality"]["grade"] in ("good", "fair", "poor")
+        assert set(s["quality"]["components"]) <= {"landmarks", "fit", "silhouette", "ground", "plausibility",
+                                                   "placement"}
+        for lm in s["landmarks"]:
+            assert 0 <= lm["confidence"] <= 1
+            assert lm["level"] in ("high", "medium", "low")
+            assert (lm["reason"] is None) == (lm["level"] == "high")
+        values = confidence[person["mesh"]]
+        assert len(values) == len(positions[person["mesh"]])
+        assert np.all((values[np.isfinite(values)] >= 0) & (values[np.isfinite(values)] <= 1))
+
+
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
 def test_reconstruct_save_and_serve(client: TestClient) -> None:  # noqa: F811
     from backend.api.main import app
@@ -90,6 +114,7 @@ def test_reconstruct_save_and_serve(client: TestClient) -> None:  # noqa: F811
     assert glb.status_code == 200 and glb.headers["content-type"] == "model/gltf-binary"
     _, meshes, faces = read_glb(glb.content)
     assert set(meshes) == {p["key"] for p in result["people"]} and faces.shape == (12, 3)
+    _check_summaries(result, glb.content, "appearance")
 
     # Roles only: the selection's passer, attackers and defenders.
     roles = {m["key"] for m in selection["selection"]["members"] if m["role"]}
@@ -188,6 +213,10 @@ def test_geometric_skeletons(client: TestClient, poses) -> None:  # noqa: F811
     glb = client.get(f"{base}/bodies/geometric.glb")
     _, meshes, _ = read_glb(glb.content)
     assert set(meshes) == {p["key"] for p in result["people"]}
+    _check_summaries(result, glb.content, "geometric")
+    # All 26 joints have a place, and B says what saw each.
+    assert len(person["summary"]["landmarks"]) == 26
+    assert all(lm["evidence"] in ("seen", "neighbours", "prior") for lm in person["summary"]["landmarks"])
     assert client.post(f"{base}/bodies?approach=geometric&window=11").status_code == 422
     assert client.post(f"{base}/bodies?approach=geometric&w_pose=-1").status_code == 422
     assert client.post(f"{base}/bodies?approach=geometric&proportions=other").status_code == 422
@@ -249,8 +278,10 @@ def test_hybrid_bodies(client: TestClient, poses) -> None:  # noqa: F811
     assert any("No usable 2D landmarks" in n for n in person["notes"])
     assert client.get(f"{base}/bodies?approach=hybrid").json()["state"] == "current"
     assert client.get(f"{base}/bodies").json()["state"] == "none"
-    _, meshes, faces = read_glb(client.get(f"{base}/bodies/hybrid.glb").content)
+    glb = client.get(f"{base}/bodies/hybrid.glb").content
+    _, meshes, faces = read_glb(glb)
     assert set(meshes) == {p["key"] for p in result["people"]} and faces.shape == (12, 3)
+    _check_summaries(result, glb, "hybrid")
     assert client.post(f"{base}/bodies?approach=hybrid&w_upright=-1").status_code == 422
     assert client.post(f"{base}/bodies?approach=hybrid&model=nope").status_code == 422
     assert result["sequence"] is None

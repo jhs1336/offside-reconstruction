@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { parseGlb } from './glb';
-import { BodyPanel } from './BodyPanel';
+import { BodyOverlay, BodyPanel } from './BodyPanel';
 import { sequenceSummary } from './HybridPanel';
 import { sceneBodies } from './scene-bodies';
 import type { BodyRecord, FrameHybrid, PersonBody, PersonHybrid, PersonSkeleton } from './bodies-api';
 import type { BodiesState } from './use-bodies';
 
 /** A glTF binary as the backend writes it: shared indices, one mesh per person. */
-function glb(meshes: Record<string, number[]>, indices: number[]): ArrayBuffer {
+function glb(meshes: Record<string, number[]>, indices: number[], confidence: Record<string, number[]> = {}): ArrayBuffer {
   const parts: Uint8Array[] = [];
   const views: object[] = [];
   const accessors: object[] = [];
@@ -24,7 +24,11 @@ function glb(meshes: Record<string, number[]>, indices: number[]): ArrayBuffer {
   const gl: object[] = [];
   for (const [name, positions] of Object.entries(meshes)) {
     const pos = add(new Uint8Array(new Float32Array(positions).buffer), { componentType: 5126, count: positions.length / 3, type: 'VEC3' });
-    gl.push({ name, primitives: [{ attributes: { POSITION: pos }, indices: idx, mode: 4 }] });
+    const attributes: Record<string, number> = { POSITION: pos };
+    if (confidence[name]) {
+      attributes._CONFIDENCE = add(new Uint8Array(new Float32Array(confidence[name]).buffer), { componentType: 5126, count: confidence[name].length, type: 'SCALAR' });
+    }
+    gl.push({ name, primitives: [{ attributes, indices: idx, mode: 4 }] });
   }
   let json = JSON.stringify({ asset: { version: '2.0' }, accessors, bufferViews: views, meshes: gl, buffers: [{ byteLength: offset }] });
   while (json.length % 4) json += ' ';
@@ -107,6 +111,14 @@ describe('glb', () => {
     expect([...meshes.get('det_001')!.positions]).toEqual([5, 0, 5, 6, 0, 5, 5, 1, 5]);
     expect([...meshes.get('det_000')!.indices]).toEqual([0, 1, 2]);
     expect(meshes.get('det_000')!.normals).toBeNull();
+    expect(meshes.get('det_000')!.confidence).toBeNull();
+  });
+
+  it('reads the vertices’ confidence when written', () => {
+    const meshes = parseGlb(glb({ det_000: [0, 0, 0, 1, 0, 0, 0, 1, 0] }, [0, 1, 2], { det_000: [1, 0.5, Number.NaN] }));
+    const c = meshes.get('det_000')!.confidence!;
+    expect([c[0], c[1]]).toEqual([1, 0.5]);
+    expect(Number.isNaN(c[2])).toBe(true);
   });
 
   it('refuses other files', () => {
@@ -119,6 +131,7 @@ describe('scene bodies', () => {
     const meshes = parseGlb(glb({ det_001: [0, 0, 0, 1, 0, 0, 0, 1, 0] }, [0, 1, 2]));
     const bodies = sceneBodies(RECORD, meshes)!;
     expect(bodies.get('det_001')!.support).toEqual([50, 30]);
+    expect(bodies.get('det_001')!.quality).toBeNull(); // a record made before the summaries
     expect(sceneBodies(RECORD, null)).toBeNull();
   });
 });
@@ -409,5 +422,71 @@ describe('approach C', () => {
     const alone: FrameHybrid = { ...over, sequence: { ...over.sequence!, used: false, reason: 'No player tracks.' } };
     expect(sequenceSummary(alone)).toBe(' Incident frame alone: No player tracks.');
     expect(sequenceSummary(HYBRIDS.result as FrameHybrid)).toBe('');
+  });
+});
+
+describe('body part confidence', () => {
+  const summary = {
+    method: { approach: 'hybrid', label: 'C: hybrid', body_model: 'sam-3d-body-dinov3', landmark_model: 'rtmpose-l-halpe26', details: [] },
+    ground: { support_pitch_m: [30, 10], ground_pitch_m: [30, 10.1], method: 'feet', offset_m: 0.1, lowest_m: 0, sigma_m: 0.05 },
+    scale: { stature_m: 1.79, stature_sigma_m: 0.04, model_stature_m: 1.71, scale: 1.05 },
+    orientation: { facing_deg: 10, trunk_lean_deg: 4, lean_deg: 5, confidence: 0.9 },
+    landmarks: [
+      { name: 'left_ankle', confidence: 0.92, level: 'high', visibility: 'visible', occluder: null, detector: 0.9, error_fraction: 0.01, evidence: null, spread_m: null, reason: null },
+      { name: 'right_ankle', confidence: 0.15, level: 'low', visibility: 'occluded', occluder: 'det_004', detector: 0.76, error_fraction: 0.03, evidence: null, spread_m: null, reason: 'hidden behind det_004' },
+    ],
+    offside_confidence: 0.6,
+    quality: { score: 0.81, grade: 'good', components: { landmarks: 0.54, fit: 0.97 }, weakest: 'landmarks' },
+  } as const;
+  const names = ['left_ankle', 'right_ankle'];
+  const record = {
+    ...HYBRIDS,
+    result: {
+      ...HYBRIDS.result,
+      landmarks: names,
+      people: [{ ...HYBRID, keypoints_image: [[20, 100], [30, 100]], summary }],
+    },
+  } as BodyRecord;
+
+  it('carries the quality score into the scene', () => {
+    const meshes = parseGlb(glb({ det_003: [0, 0, 0, 1, 0, 0, 0, 1, 0] }, [0, 1, 2]));
+    expect(sceneBodies(record, meshes)!.get('det_003')!.quality).toBe(0.81);
+  });
+
+  it('shows the summary of the selected person and toggles the highlight', () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('[]')));
+    const onHighlight = vi.fn();
+    const state: BodiesState = {
+      status: { state: 'current', approach: 'hybrid', record, reason: null },
+      meshes: null,
+      busy: false,
+      error: null,
+      reconstruct: async () => undefined,
+      reload: async () => undefined,
+    };
+    const { rerender } = render(
+      <BodyPanel state={state} selectedKey="det_003" showBodies onShowBodies={() => undefined} showOverlay onShowOverlay={() => undefined}
+        approach="hybrid" highlight={false} onHighlight={onHighlight} />,
+    );
+    expect(screen.getByText('Quality 0.81 (good)')).toBeInTheDocument();
+    expect(screen.getByText('hidden behind det_004')).toBeInTheDocument();
+    screen.getByRole('checkbox', { name: 'Highlight uncertain body parts' }).click();
+    expect(onHighlight).toHaveBeenCalledWith(true);
+    expect(screen.queryByRole('list', { name: 'Confidence colours' })).toBeNull();
+    rerender(
+      <BodyPanel state={state} selectedKey="det_003" showBodies onShowBodies={() => undefined} showOverlay onShowOverlay={() => undefined}
+        approach="hybrid" highlight onHighlight={onHighlight} />,
+    );
+    expect(screen.getByRole('list', { name: 'Confidence colours' })).toHaveTextContent('Low');
+  });
+
+  it('marks the projected parts by level on the frame', () => {
+    const { container, rerender } = render(<BodyOverlay record={record} width={1280} height={720} selectedKey={null} highlight />);
+    expect(container.querySelectorAll('[data-testid="part-high"]')).toHaveLength(1);
+    const low = container.querySelectorAll('[data-testid="part-low"] circle');
+    expect(low).toHaveLength(1);
+    expect(low[0].getAttribute('fill')).toBe('none'); // a ring: not seen
+    rerender(<BodyOverlay record={record} width={1280} height={720} selectedKey={null} />);
+    expect(container.querySelectorAll('[data-testid^="part-"]')).toHaveLength(0);
   });
 });

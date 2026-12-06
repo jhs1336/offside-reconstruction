@@ -568,6 +568,8 @@ On held-out 2D landmarks over 65 tracked players:
 - smoothing SAM 3D Body's own pose (the SAM-Body4D recipe) at 8 Hz, with one size, is just as free;
 - 2D-to-3D lifting networks (VideoPose3D, MotionBERT), tried and since removed, were smooth but 2-5 times further from the image.
 
+**Confidence and quality, every approach** ([`reconstruction/summary.py`](./backend/vision/reconstruction/summary.py), [`confidence.py`](./backend/vision/reconstruction/confidence.py)). Each reconstructed person carries the same `summary`: the method, the ground position, the scale, the orientation (facing on the pitch, lean), a quality score (0-1, with its components) and each landmark's confidence. A landmark's confidence multiplies the 2D model's confidence, the body's agreement with the 2D landmark, its visibility (behind the own body, behind a nearer person's mask or body, outside the frame) and, for B, its spread. It is high, medium or low, with the reason. Every mesh vertex carries its part's confidence (`_CONFIDENCE` in the glTF file). **Highlight uncertain body parts** in the panel colours the bodies by it (grey high, amber medium, red low), in 3D and on the frame. On the 30 hand-labelled players done so far, it finds the parts the labeller marked hidden far better than the 2D model's confidence (AUROC 0.69 against 0.51) and ranks the projected errors (0.80); its constants wait for more labels.
+
 **Setup.** The model code is vendored in `third_party/sam_3d_body` (changed to run on any device and without PyTorch Lightning) and needs the `body3d` extra (`uv sync --extra xpu --extra body3d`). The checkpoints (`facebook/sam-3d-body-dinov3`, the default, and `facebook/sam-3d-body-vith`) are gated on Hugging Face. Request access with your account, log in (`hf auth login`), and the first reconstruction downloads them (about 3 GB). The model takes about 2.5 GB of GPU memory (2.9 GB at its peak). When the GPU is full, the backend's other idle models (detector, pose networks) are released and reload on their next use.
 
 | Endpoint | What it does |
@@ -604,9 +606,13 @@ uv run --no-sync python -m backend.vision.evaluation hybrid-bodies labelled
 uv run --no-sync python -m backend.vision.evaluation temporal-bodies prepare
 uv run --no-sync python -m backend.vision.evaluation temporal-bodies holdout --report data/reports/temporal-holdout.json
 uv run --no-sync python -m backend.vision.evaluation temporal-bodies labelled
+
+# Body part confidence: does it rank the errors, and find the parts labelled hidden?
+uv run --no-sync python -m backend.vision.evaluation body-confidence labelled --report data/reports/body-confidence.json
+uv run --no-sync python -m backend.vision.evaluation body-confidence report
 ```
 
-The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A), [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B), [`docs/experiments/body-hybrid.md`](./docs/experiments/body-hybrid.md) (approach C) and [`docs/experiments/body-temporal.md`](./docs/experiments/body-temporal.md) (over consecutive frames).
+The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A), [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B), [`docs/experiments/body-hybrid.md`](./docs/experiments/body-hybrid.md) (approach C), [`docs/experiments/body-temporal.md`](./docs/experiments/body-temporal.md) (over consecutive frames) and [`docs/experiments/body-confidence.md`](./docs/experiments/body-confidence.md) (confidence, quality, the uncertainty view).
 
 ## Ball detection and tracking
 

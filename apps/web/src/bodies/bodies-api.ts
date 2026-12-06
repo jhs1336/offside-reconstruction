@@ -18,6 +18,11 @@
  * slightly re-posed to meet the 2D landmarks, the pitch, the ground
  * position, a height prior and an upright trunk. The record keeps the
  * start (A) beside the fit, and what changed.
+ *
+ * Every approach's person also carries the same `summary` (method, ground
+ * position, scale, orientation, each landmark's confidence, a quality
+ * score), and each mesh vertex its body part's confidence (`_CONFIDENCE`
+ * in the glTF file).
  */
 import type { Point2, Vector3 } from '../selection/selection-api';
 import { requestJson } from '../video/api';
@@ -68,6 +73,86 @@ export interface Reprojection {
   readonly errors: readonly LandmarkError[];
 }
 
+export type Visibility = 'visible' | 'self_occluded' | 'occluded' | 'outside';
+export type ConfidenceLevel = 'high' | 'medium' | 'low';
+
+/** How surely one body part is where the reconstruction put it. */
+export interface LandmarkConfidence {
+  readonly name: string;
+  /** 0-1: detector × agreement × visibility × spread. */
+  readonly confidence: number;
+  readonly level: ConfidenceLevel;
+  readonly visibility: Visibility;
+  /** The person in front of it (`occluded`), or the own body part (`self_occluded`). */
+  readonly occluder: string | null;
+  /** The 2D model's confidence in its landmark (0: none). */
+  readonly detector: number;
+  /** The projection from the 2D landmark, in box heights (when compared). */
+  readonly error_fraction: number | null;
+  /** Approach B: what saw the joint, and its spread (m). */
+  readonly evidence: Evidence | null;
+  readonly spread_m: number | null;
+  /** The main reason it is not high (null when it is). */
+  readonly reason: string | null;
+}
+
+export type QualityComponent = 'landmarks' | 'fit' | 'silhouette' | 'ground' | 'plausibility' | 'placement';
+
+export interface QualityScore {
+  readonly score: number;
+  readonly grade: 'good' | 'fair' | 'poor';
+  readonly components: Readonly<Partial<Record<QualityComponent, number>>>;
+  readonly weakest: QualityComponent | null;
+}
+
+/** What every approach's person carries, the same way. */
+export interface PersonSummary {
+  readonly method: {
+    readonly approach: BodyApproach;
+    readonly label: string;
+    readonly body_model: string | null;
+    readonly landmark_model: string | null;
+    readonly details: readonly string[];
+  };
+  readonly ground: {
+    readonly support_pitch_m: Point2;
+    readonly ground_pitch_m: Point2 | null;
+    readonly method: string | null;
+    readonly offset_m: number | null;
+    readonly lowest_m: number;
+    readonly sigma_m: number | null;
+  };
+  readonly scale: {
+    readonly stature_m: number;
+    readonly stature_sigma_m: number | null;
+    readonly model_stature_m: number | null;
+    readonly scale: number | null;
+  };
+  /** Facing on the pitch: 0° towards +x (the right goal), 90° towards +z (the near touchline). */
+  readonly orientation: {
+    readonly facing_deg: number | null;
+    readonly trunk_lean_deg: number | null;
+    readonly lean_deg: number | null;
+    readonly confidence: number | null;
+  };
+  readonly landmarks: readonly LandmarkConfidence[];
+  /** Mean confidence of the parts that count for offside (not the arms). */
+  readonly offside_confidence: number | null;
+  readonly quality: QualityScore;
+}
+
+/** How the confidences and quality scores were made. */
+export interface ConfidenceInfo {
+  readonly detector_full: number;
+  readonly agreement_sigma: number;
+  readonly visibility_factors: Readonly<Record<Visibility, number>>;
+  readonly spread_scale_m: number;
+  readonly high: number;
+  readonly medium: number;
+  readonly quality_weights: Readonly<Record<QualityComponent, number>>;
+  readonly vertex_confidence: boolean;
+}
+
 export interface PersonBody {
   readonly key: string;
   readonly class_name: string;
@@ -82,6 +167,8 @@ export interface PersonBody {
   readonly keypoints_world: readonly (Vector3 | null)[];
   readonly keypoints_image: readonly (Point2 | null)[];
   readonly notes: readonly string[];
+  /** Missing in records made before the summaries. */
+  readonly summary?: PersonSummary | null;
 }
 
 export interface FrameAppearance {
@@ -103,6 +190,7 @@ export interface FrameAppearance {
   /** Canonical landmark names, in the order of `keypoints_world`. */
   readonly landmarks: readonly string[];
   readonly elapsed_s: number;
+  readonly confidence?: ConfidenceInfo | null;
 }
 
 export type Evidence = 'seen' | 'neighbours' | 'prior';
@@ -163,6 +251,7 @@ export interface PersonSkeleton {
   readonly alternatives: readonly SkeletonAlternative[];
   readonly elapsed_s: number;
   readonly notes: readonly string[];
+  readonly summary?: PersonSummary | null;
 }
 
 export interface FrameSkeletons {
@@ -193,6 +282,7 @@ export interface FrameSkeletons {
   readonly skipped: readonly { readonly key: string; readonly reason: string }[];
   readonly landmarks: readonly string[];
   readonly elapsed_s: number;
+  readonly confidence?: ConfidenceInfo | null;
 }
 
 export type HybridTerm = 'reprojection' | 'ground' | 'stature' | 'upright' | 'pose';
@@ -262,6 +352,7 @@ export interface PersonHybrid {
   readonly notes: readonly string[];
   /** Set when fitted over neighbouring frames. */
   readonly sequence?: PersonSequenceInfo | null;
+  readonly summary?: PersonSummary | null;
 }
 
 /** Approach C fitted over one person's neighbouring frames. */
@@ -310,6 +401,7 @@ export interface FrameHybrid {
   readonly fit_elapsed_s: number;
   readonly evaluations: number;
   readonly sequence?: SequenceInfo | null;
+  readonly confidence?: ConfidenceInfo | null;
 }
 
 export type FrameBodies = FrameAppearance | FrameSkeletons | FrameHybrid;
