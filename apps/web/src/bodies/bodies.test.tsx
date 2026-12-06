@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { parseGlb } from './glb';
 import { BodyPanel } from './BodyPanel';
+import { sequenceSummary } from './HybridPanel';
 import { sceneBodies } from './scene-bodies';
-import type { BodyRecord, PersonBody, PersonHybrid, PersonSkeleton } from './bodies-api';
+import type { BodyRecord, FrameHybrid, PersonBody, PersonHybrid, PersonSkeleton } from './bodies-api';
 import type { BodiesState } from './use-bodies';
 
 /** A glTF binary as the backend writes it: shared indices, one mesh per person. */
@@ -379,7 +380,34 @@ describe('approach C', () => {
     await waitFor(() => expect(screen.getByRole('option', { name: 'sam-3d-body-dinov3' })).toBeInTheDocument());
     screen.getByRole('button', { name: 'Fit again' }).click();
     expect(reconstruct).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'sam-3d-body-dinov3', prompts: 'worst', mask: true, offsets: 'measured', w_stature: 1, w_upright: 1, w_ground: 1, people: 'all' }),
+      expect.objectContaining({ model: 'sam-3d-body-dinov3', prompts: 'worst', mask: true, offsets: 'measured', w_stature: 1, w_upright: 1, w_ground: 1, people: 'all', frames: 0 }),
     );
+  });
+
+  it('says what the fit over neighbouring frames did, or why there was none', () => {
+    const over: FrameHybrid = {
+      ...(HYBRIDS.result as FrameHybrid),
+      sequence: { used: true, reason: null, frames: 4, landmark_model: 'rtmpose-l-halpe26', accel_sigma: 100, frames_read: 8, bodies: 7 },
+      people: [
+        {
+          ...HYBRID,
+          sequence: {
+            frames: [34, 35, 36, 37, 38, 39, 40, 41, 42],
+            stature_m: 1.78,
+            per_frame_stature_m: 1.74,
+            per_frame_stature_sd_m: 0.05,
+            pose_accel_start: 21,
+            pose_accel: 9,
+            root_accel_start: 48,
+            root_accel: 12,
+          },
+        },
+      ],
+    };
+    expect(sequenceSummary(over)).toMatch(/Fitted over ±4 frames \(8 read, 7 more bodies, 2D by rtmpose-l-halpe26\)/);
+    expect(sequenceSummary(over)).toMatch(/pose jitter 21 → 9 m\/s², body 48 → 12 m\/s²/);
+    const alone: FrameHybrid = { ...over, sequence: { ...over.sequence!, used: false, reason: 'No player tracks.' } };
+    expect(sequenceSummary(alone)).toBe(' Incident frame alone: No player tracks.');
+    expect(sequenceSummary(HYBRIDS.result as FrameHybrid)).toBe('');
   });
 });

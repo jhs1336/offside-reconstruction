@@ -378,6 +378,42 @@ class HybridCorrection(_Model):
     pose_max_deg: float
 
 
+class PersonSequenceInfo(_Model):
+    """Approach C fitted over this person's neighbouring frames
+    (``reconstruction.temporal``)."""
+
+    #: The frames fitted together (indices in the video), the incident frame among them.
+    frames: list[int]
+    #: The person's one height over those frames, and approach A's heights
+    #: in the same frames (median and spread): what one size replaced.
+    stature_m: float
+    per_frame_stature_m: float
+    per_frame_stature_sd_m: float
+    #: Median acceleration (m/s²) of the landmarks about the pelvis (the
+    #: pose's jitter) and of the pelvis (the body's), approach A frame by
+    #: frame and fitted.
+    pose_accel_start: float | None = None
+    pose_accel: float | None = None
+    root_accel_start: float | None = None
+    root_accel: float | None = None
+
+
+class SequenceInfo(_Model):
+    """Whether approach C used neighbouring frames, and from where."""
+
+    used: bool
+    reason: str | None = None
+    #: Frames each side asked for.
+    frames: int = 0
+    #: The 2D landmark model run on the neighbouring frames.
+    landmark_model: str | None = None
+    #: The landmarks' acceleration spread of the fit (m/s²).
+    accel_sigma: float | None = None
+    #: Neighbouring frames read, and bodies estimated in them.
+    frames_read: int = 0
+    bodies: int = 0
+
+
 class PersonHybrid(_Model):
     key: str
     class_name: str
@@ -401,6 +437,8 @@ class PersonHybrid(_Model):
     #: posed body in the world: ``world = pivot + scale * R (body - body_pivot)``.
     params: dict[str, list[float]]
     notes: list[str] = []
+    #: Set when fitted over neighbouring frames.
+    sequence: PersonSequenceInfo | None = None
 
 
 class FrameHybrid(_Model):
@@ -420,6 +458,8 @@ class FrameHybrid(_Model):
     fit_elapsed_s: float
     #: Energy evaluations the fit used (all people together).
     evaluations: int
+    #: Fitted over neighbouring frames (``frames`` > 0), or why not.
+    sequence: SequenceInfo | None = None
 
 
 FrameReconstruction = Annotated[FrameBodies | FrameSkeletons | FrameHybrid, Field(discriminator="approach")]

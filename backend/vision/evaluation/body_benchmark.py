@@ -67,8 +67,9 @@ DEFAULT_LANDMARKS = "rtmpose-l-halpe26"
 #: Fewer people labelled ``done`` than this: report counts, not scores.
 MIN_PEOPLE = 30
 MATCH_IOU = 0.5
-#: Cached runs that cover only the people of calibrated incidents (B, C).
-_COVERED = ("geometric", "hybrid")
+#: Cached runs that cover only the people of calibrated incidents (B, C,
+#: and the temporal methods: incidents with tracks and a camera track).
+_COVERED = ("geometric", "hybrid", "temporal")
 
 
 def _frame_inputs(incident: Path):
@@ -220,7 +221,8 @@ def print_report(result: dict) -> None:
     print(f"{done} people labelled done; within 10% / 5% of the box height.")
     sections = [("3D bodies, projected", result["bodies"]), ("2D pose models", result["landmarks_2d"])]
     for name, g in result.get("geometric", {}).items():
-        label = "Approach C" if name.startswith("hybrid") else "Approach B"
+        label = ("Approach C" if name.startswith("hybrid") else "Temporal" if name.startswith("temporal")
+                 else "Approach B")
         sections.append((f"{label} ({name}) and the others on the {g['skeleton']['people']} people it fitted",
                          {name: g["skeleton"], **g["same_people"]}))
     for title, rows in sections:

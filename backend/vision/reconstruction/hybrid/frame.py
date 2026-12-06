@@ -165,9 +165,17 @@ def from_estimates(shape: tuple[int, int], camera: Camera, est: Estimated, estim
                    offsets_model: str | None = None) -> HybridResult:
     """The fit and the record, from the body model's estimates (``estimate``)."""
     start = time.perf_counter() if started is None else started
-    h, w = shape
+    targets, starts, fallback = start_targets(camera, est, grounds)
+    result = (fit(lambda rows: estimator.posable([est.estimates[r] for r in rows]), camera, targets, settings,
+                  fallback) if targets else FitResult([], 0, 0.0))
+    return build(shape, camera, est, targets, starts, result.people, settings, appearance, landmark_model, start,
+                 offsets_model, result.elapsed_s, result.evaluations)
+
+
+def start_targets(camera: Camera, est: Estimated, grounds: dict[str, GroundEvidence] | None = None):
+    """Each estimated person's fit target, approach A's ``contact``
+    placement of them (the start) and its projection (the 2D stand-in)."""
     grounds = grounds or {}
-    faces = est.faces
     targets: list[FitTarget] = []
     starts, fallback = [], []
     for p, e in zip(est.people, est.estimates):
@@ -182,9 +190,19 @@ def from_estimates(shape: tuple[int, int], camera: Camera, est: Estimated, estim
                                  ground=grounds.get(p.key), start=Start(translation=np.asarray(translation, np.float64),
                                                                         scale=placed.scale, shift=shift,
                                                                         rest_height_m=e.rest_height_m)))
-    result = (fit(lambda rows: estimator.posable([est.estimates[r] for r in rows]), camera, targets, settings,
-                  fallback) if targets else FitResult([], 0, 0.0))
-    fits = result.people
+    return targets, starts, fallback
+
+
+def build(shape: tuple[int, int], camera: Camera, est: Estimated, targets: list[FitTarget], starts: list,
+          fits: list[PersonFit], settings: HybridSettings, appearance: AppearanceSettings, landmark_model: str | None,
+          started: float, offsets_model: str | None, fit_elapsed_s: float, evaluations: int,
+          sequences: dict | None = None, sequence_info=None) -> HybridResult:
+    """The record and meshes of fitted people (``fits`` in ``est.people``
+    order); ``sequences`` is per key what a fit over neighbouring frames
+    adds (``PersonSequenceInfo``), ``sequence_info`` the record's."""
+    h, w = shape
+    faces = est.faces
+    sequences = sequences or {}
     records: list[PersonHybrid] = []
     meshes: list[tuple[str, np.ndarray]] = []
     for i, (p, e, req, mask, t, placed, f) in enumerate(zip(est.people, est.estimates, est.requests, est.refined,
@@ -238,13 +256,13 @@ def from_estimates(shape: tuple[int, int], camera: Camera, est: Estimated, estim
             reprojection=reprojection_report(errors, box_height), silhouette_iou=_opt(iou1),
             keypoints_world=[None if not np.isfinite(q).all() else _r(q) for q in world26],
             keypoints_image=[None if not np.isfinite(q).all() else _r(q, 2) for q in image26],
-            params=params, notes=_notes(f, t, corr, start_px, fit_px, offset)))
+            params=params, notes=_notes(f, t, corr, start_px, fit_px, offset), sequence=sequences.get(p.key)))
         meshes.append((p.key, f.vertices.astype(np.float32)))
     bodies = FrameHybrid(
         approach="hybrid", created_at=datetime.now(timezone.utc), width=w, height=h, model=est.info,
         prompts=prompt_info(appearance.prompts, est.info, landmark_model),
         settings=settings_info(settings, offsets_model),
-        people=records, skipped=est.skipped, landmarks=list(LANDMARKS), elapsed_s=round(time.perf_counter() - start, 3),
-        fit_elapsed_s=round(result.elapsed_s, 3), evaluations=result.evaluations)
+        people=records, skipped=est.skipped, landmarks=list(LANDMARKS), elapsed_s=round(time.perf_counter() - started, 3),
+        fit_elapsed_s=round(fit_elapsed_s, 3), evaluations=evaluations, sequence=sequence_info)
     return HybridResult(bodies, meshes, faces, fits)
 

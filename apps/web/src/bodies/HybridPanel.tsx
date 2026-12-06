@@ -42,7 +42,24 @@ export function hybridSummary(result: FrameHybrid): string {
     `bodies moved ${fixed(moved, 2, ' m')}.${noted ? ` ${noted} with a note (see each person).` : ''} ` +
     (result.settings.offsets_model
       ? `2D landmarks moved to the body model’s definitions (offsets measured for ${result.settings.offsets_model}).`
-      : '2D landmarks as given.')
+      : '2D landmarks as given.') +
+    sequenceSummary(result)
+  );
+}
+
+/** What the fit over neighbouring frames did, or why there was none. */
+export function sequenceSummary(result: FrameHybrid): string {
+  const s = result.sequence;
+  if (!s) return '';
+  if (!s.used) return ` Incident frame alone: ${s.reason ?? 'no neighbouring frames.'}`;
+  const ps = result.people.flatMap((p) => (p.sequence ? [p.sequence] : []));
+  const med = (f: (q: NonNullable<PersonHybrid['sequence']>) => number | null) =>
+    median(ps.flatMap((q) => (f(q) === null ? [] : [f(q) as number])));
+  return (
+    ` Fitted over ±${s.frames} frames (${s.frames_read} read, ${s.bodies} more bodies, 2D by ${s.landmark_model ?? '—'}), ` +
+    `one height per person; medians, A frame by frame → fitted: pose jitter ${fixed(med((q) => q.pose_accel_start), 0)} → ` +
+    `${fixed(med((q) => q.pose_accel), 0, ' m/s²')}, body ${fixed(med((q) => q.root_accel_start), 0)} → ` +
+    `${fixed(med((q) => q.root_accel), 0, ' m/s²')}.`
   );
 }
 
@@ -63,6 +80,7 @@ export function HybridOptions({
   const [people, setPeople] = useState<BodyPeople>('all');
   const [mask, setMask] = useState(true);
   const [offsets, setOffsets] = useState<'measured' | 'none'>('measured');
+  const [frames, setFrames] = useState(0);
   const [weights, setWeights] = useState<Record<HybridTerm, number>>({
     reprojection: 1,
     ground: 1,
@@ -116,6 +134,15 @@ export function HybridOptions({
           </select>
         </label>
         <label>
+          Neighbouring frames{' '}
+          <select value={frames} onChange={(e) => setFrames(Number(e.target.value))} aria-label="Neighbouring frames">
+            <option value={0}>None: the incident frame alone</option>
+            <option value={2}>±2 frames (slower)</option>
+            <option value={4}>±4 frames (slower)</option>
+            <option value={8}>±8 frames (slowest)</option>
+          </select>
+        </label>
+        <label>
           <input type="checkbox" checked={mask} onChange={(e) => setMask(e.target.checked)} /> Give the person’s mask
         </label>
         <fieldset className="bodies__weights">
@@ -147,6 +174,7 @@ export function HybridOptions({
               people,
               mask,
               offsets,
+              frames,
               w_reprojection: weights.reprojection,
               w_ground: weights.ground,
               w_stature: weights.stature,
@@ -157,7 +185,11 @@ export function HybridOptions({
         >
           {again ? 'Fit again' : 'Reconstruct and fit the bodies'}
         </button>
-        {busy ? <span role="status">Reconstructing and fitting…</span> : null}
+        {busy ? (
+          <span role="status">
+            {frames > 0 ? 'Reading the neighbouring frames, reconstructing and fitting…' : 'Reconstructing and fitting…'}
+          </span>
+        ) : null}
       </div>
     </>
   );
@@ -220,6 +252,22 @@ export function HybridDetails({ person }: { readonly person: PersonHybrid }) {
         </dd>
         <dt>Clicks</dt>
         <dd>{person.clicks.length ? person.clicks.join(', ') : (person.prompt_note ?? 'none')}</dd>
+        {person.sequence ? (
+          <>
+            <dt>Frames</dt>
+            <dd>
+              {person.sequence.frames.length} fitted together ({person.sequence.frames[0]}–
+              {person.sequence.frames[person.sequence.frames.length - 1]}); one height {person.sequence.stature_m.toFixed(2)} m, where
+              A frame by frame gave {person.sequence.per_frame_stature_m.toFixed(2)} ± {person.sequence.per_frame_stature_sd_m.toFixed(2)} m
+            </dd>
+            <dt>Jitter</dt>
+            <dd>
+              pose {fixed(person.sequence.pose_accel_start, 0)} → {fixed(person.sequence.pose_accel, 0, ' m/s²')}, body{' '}
+              {fixed(person.sequence.root_accel_start, 0)} → {fixed(person.sequence.root_accel, 0, ' m/s²')} (A frame by frame →
+              fitted; medians)
+            </dd>
+          </>
+        ) : null}
       </dl>
       <h5>Energy (weighted), start → fitted</h5>
       <dl className="bodies__facts">

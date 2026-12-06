@@ -127,6 +127,12 @@ class DetectionService:
         finally:
             self._warming = False
 
+    def detect_image(self, image_rgb: np.ndarray, pitch: PitchFrame | None = None) -> FrameDetections:
+        """Detect in an RGB image (a video frame that is not stored)."""
+        with self._lock:
+            detector = self._load()
+            return detector.detect(image_rgb, pitch=pitch)
+
     def detect(self, frame_path: Path, pitch: PitchFrame | None = None) -> FrameDetections:
         """Detect in a stored frame; ``pitch`` (from the frame's calibration)
         lets the detector use pitch positions to tell goalkeepers from

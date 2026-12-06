@@ -260,6 +260,31 @@ export interface PersonHybrid {
   readonly keypoints_world: readonly (Vector3 | null)[];
   readonly keypoints_image: readonly (Point2 | null)[];
   readonly notes: readonly string[];
+  /** Set when fitted over neighbouring frames. */
+  readonly sequence?: PersonSequenceInfo | null;
+}
+
+/** Approach C fitted over one person's neighbouring frames. */
+export interface PersonSequenceInfo {
+  readonly frames: readonly number[];
+  readonly stature_m: number;
+  readonly per_frame_stature_m: number;
+  readonly per_frame_stature_sd_m: number;
+  readonly pose_accel_start: number | null;
+  readonly pose_accel: number | null;
+  readonly root_accel_start: number | null;
+  readonly root_accel: number | null;
+}
+
+/** Whether approach C used neighbouring frames, and why not. */
+export interface SequenceInfo {
+  readonly used: boolean;
+  readonly reason: string | null;
+  readonly frames: number;
+  readonly landmark_model: string | null;
+  readonly accel_sigma: number | null;
+  readonly frames_read: number;
+  readonly bodies: number;
 }
 
 export interface FrameHybrid {
@@ -284,6 +309,7 @@ export interface FrameHybrid {
   readonly elapsed_s: number;
   readonly fit_elapsed_s: number;
   readonly evaluations: number;
+  readonly sequence?: SequenceInfo | null;
 }
 
 export type FrameBodies = FrameAppearance | FrameSkeletons | FrameHybrid;
@@ -342,6 +368,8 @@ export interface ReconstructOptions {
   readonly w_upright?: number;
   /** `measured`: the 2D model's definition offsets against the body model (when measured); `none`: the landmarks as given. */
   readonly offsets?: 'measured' | 'none';
+  /** Neighbouring frames each side to fit each person over (0: the incident frame alone). */
+  readonly frames?: number;
 }
 
 export const APPROACH_LABEL: Record<BodyApproach, string> = {

@@ -17,9 +17,12 @@ on the pitch through the calibration (``backend.vision.reconstruction``).
   proportions measured for the landmark model, when there are;
   ``template``: the anthropometric template); for C the energy's weights
   ``w_reprojection``, ``w_ground``, ``w_stature``, ``w_upright``,
-  ``w_pose`` (the same names mean C's terms there), and ``offsets``
+  ``w_pose`` (the same names mean C's terms there), ``offsets``
   (``measured``: the 2D model's definition offsets against the body
-  model's keypoints, when measured; ``none``: the landmarks as given);
+  model's keypoints, when measured; ``none``: the landmarks as given), and
+  ``frames``: fit each person over that many neighbouring frames each side
+  along their player track (``body_sequences``, ``reconstruction.temporal``;
+  0: the incident frame alone);
 - ``GET`` on the same path (``?approach=``) reports whether there is a
   result and whether it is of the current detections and calibration;
 - ``GET .../bodies/{approach}.glb`` serves the meshes (glTF 2.0, world
@@ -202,6 +205,7 @@ def reconstruct_bodies(
     w_stature: float = Query(1.0, ge=0, le=100),
     w_upright: float = Query(1.0, ge=0, le=100),
     offsets: Literal["measured", "none"] = "measured",
+    frames: int = Query(0, ge=0, le=8),
 ) -> BodyRecord:
     """Reconstruct the incident frame's people in 3D and save them.
     ``model``, ``prompts`` and ``mask`` are approach A's and C's,
@@ -249,22 +253,56 @@ def reconstruct_bodies(
                                                         upright=w_upright, pose=w_pose),
                                   landmark_offsets=None if measured is None else tuple(float(v) for v in measured))
         grounds = _ground_evidence(ctx, scene, wanted)
+        offsets_model = landmark_model if measured is not None else None
 
         def run():
-            return reconstruct_hybrid(image, camera, inputs, service.model(model), grounds, settings, appearance,
-                                      landmark_model, landmark_model if measured is not None else None)
+            if frames <= 0:
+                return reconstruct_hybrid(image, camera, inputs, service.model(model), grounds, settings, appearance,
+                                          landmark_model, offsets_model)
+            return _temporal(request, store, incident_id, image, camera, inputs, service.model(model), grounds,
+                             settings, appearance, landmark_model, offsets_model, frames)
     else:
         def run():
             return reconstruct(image, camera, inputs, service.model(model), appearance, landmark_model)
     result = _on_gpu(request, service, run)
+    sequence = getattr(result.bodies, "sequence", None)
+    used = sequence is not None and sequence.used
     record = BodyRecord(
         incident_id=incident_id, created_at=now_utc(), detections_created_at=ctx.detections.created_at,
         detections_corrected_at=ctx.detections.corrected_at, pixel_sha256=ctx.detections.frame.pixel_sha256,
         calibration_updated_at=calibration.updated_at,
         landmarks_created_at=landmark_record.created_at if landmark_record else None,
         ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
+        tracks_created_at=_get(store.get_player_tracks, incident_id).created_at if used else None,
+        camera_track_created_at=_get(store.get_camera_track, incident_id).created_at if used else None,
         people=people, result=result.bodies)
     return store.save_bodies(record, write_glb(result.meshes, result.faces))
+
+
+def _temporal(request: Request, store: IncidentStore, incident_id: str, image, camera, inputs, estimator, grounds,
+              settings, appearance, landmark_model, offsets_model, frames: int):
+    """Approach C over each person's neighbouring frames (``body_sequences``)."""
+    from backend.vision.pose.estimators import DEFAULT_MODEL
+    from backend.vision.reconstruction.temporal import TemporalSettings
+    from backend.vision.reconstruction.temporal.frame import reconstruct as reconstruct_sequence
+
+    from .body_sequences import neighbour_frames
+
+    def load_pose():
+        return request.app.state.pose_landmarks.model(landmark_model or DEFAULT_MODEL)
+
+    detection = getattr(request.app.state, "detection", None)
+    detect = getattr(detection, "detect_image", None)
+    neighbours, info, fi, ti = neighbour_frames(store, incident_id, camera, inputs, frames, load_pose, detect,
+                                                getattr(request.app.state, "video_registry", None))
+    if not neighbours:
+        # The incident frame alone: approach C as usual, saying why.
+        result = reconstruct_hybrid(image, camera, inputs, estimator, grounds, settings, appearance, landmark_model,
+                                    offsets_model)
+        return replace(result, bodies=result.bodies.model_copy(update={"sequence": info}))
+    temporal = TemporalSettings(hybrid=replace(settings, uncertainty=False))
+    return reconstruct_sequence(image, camera, inputs, estimator, grounds, fi, ti, neighbours, temporal, appearance,
+                                landmark_model, offsets_model, info)
 
 
 def _appearance_inputs(ctx, scene, wanted: set[str], landmark_record) -> list[PersonInput]:

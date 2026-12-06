@@ -84,6 +84,15 @@ geometry): on 2D landmarks held out from the model's prompts and the fit,
 and as projected landmarks for ``body report``; see
 ``hybrid_body_benchmark``.
 
+    uv run python -m backend.vision.evaluation temporal-bodies prepare|holdout|report [--methods all]
+        [--designs landmarks,bursts] [--incidents A,B] [--window 8] [--report FILE]
+
+``temporal-bodies`` asks whether reconstructing a person over consecutive
+frames (smoothed SAM 3D Body, approach C fitted over the sequence) beats
+each frame on its own: on 2D
+landmarks held out over the sequence, and on stability and ground contact;
+see ``temporal_body_benchmark``.
+
 ``player-tracking`` compares the multi-object trackers (``tracking``:
 ByteTrack, BoT-SORT and variants) on every frame of SoccerNet GSR clips,
 with HOTA, MOTA and IDF1, from detections cached once per frame
@@ -276,8 +285,11 @@ def main(argv: list[str] | None = None) -> int:
     from .hybrid_body_benchmark import add_parser as _hybrid_body_parser
 
     _hybrid_body_parser(sub)
+    from .temporal_body_benchmark import add_parser as _temporal_body_parser
+
+    _temporal_body_parser(sub)
     args = parser.parse_args(argv)
-    if args.command in ("pose", "body", "geometric", "hybrid-bodies"):
+    if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

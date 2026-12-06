@@ -130,7 +130,7 @@ The offsets include any systematic error of SAM 3D Body's own (its shoulders alw
 
 1. **Hand labels** (`body report`, once about 30 people are labelled): C as run (`hybrid`) and with the landmarks as given (`hybrid-as-given`), against A, B and the 2D models, on the people of calibrated incidents.
 2. **3D:** nothing here checks depth, height or lean against truth. WorldPose-style data would.
-3. **Neighbouring frames:** C fits the incident frame alone. B's window pinned its depth (pelvis spread 0.24 → 0.10 m); C over a window would need SAM 3D Body on each neighbouring frame (about 0.6 s a person a frame) and a temporal term.
+3. **Neighbouring frames:** done in [`body-temporal.md`](./body-temporal.md): C over ±N frames of each person's track (`frames=`), one height and the landmarks' acceleration as a term.
 4. **Facing:** C keeps SAM 3D Body's facing unless the 2D landmarks pull it round. The track's direction of motion is not used: players run backwards and sideways (a defender holding the line). It could be shown beside the fitted facing as a check.
 5. **Planted feet** come from the incident frame's ground position. B also takes them from the tracked ground positions.
 

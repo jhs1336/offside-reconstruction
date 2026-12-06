@@ -559,6 +559,15 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 - **Stature, upright, pose.** A height prior, a softly upright trunk, and the model's own pose and facing as the prior. Shape and proportions are never changed.
 - **Output.** `bodies_hybrid.json`: the start (A) beside the fit; what changed (moved, along the camera ray, size, turn, facing, lean, pose); Laplace spreads of the height and the body's place. `bodies_hybrid.glb` holds the fitted meshes. The panel shows the start and the fit per person, and sets the weights and whether the landmark offsets are used.
 
+**Over neighbouring frames** ([`reconstruction/temporal`](./backend/vision/reconstruction/temporal)). Approach C can fit each person over ±2, ±4 or ±8 frames of their player track (`frames=`, **Neighbouring frames** in the panel; default none). Each frame is read from the video, RTMPose-l and the detector's mask are run on the track's box, and SAM 3D Body on each frame. The person's frames are then fitted together: one height, their shape locked to the mean, and the landmarks' acceleration in the world as an energy term (100 m/s²). The incident frame's body is saved as usual, with the frames used, the one height beside A's frame-by-frame heights, and the jitter before and after. It needs the player tracks, the camera track and the video, and takes about 2-3 s per person per neighbouring frame.
+
+On held-out 2D landmarks over 65 tracked players:
+
+- frame by frame, A's pelvis jitters at 49 m/s² and C's pose at 30 m/s²;
+- over the sequence, C's pose is at 15 m/s² and the pelvis at 13 m/s², and it agrees with the hidden landmarks at least as well as either per-frame method;
+- smoothing SAM 3D Body's own pose (the SAM-Body4D recipe) at 8 Hz, with one size, is just as free;
+- 2D-to-3D lifting networks (VideoPose3D, MotionBERT), tried and since removed, were smooth but 2-5 times further from the image.
+
 **Setup.** The model code is vendored in `third_party/sam_3d_body` (changed to run on any device and without PyTorch Lightning) and needs the `body3d` extra (`uv sync --extra xpu --extra body3d`). The checkpoints (`facebook/sam-3d-body-dinov3`, the default, and `facebook/sam-3d-body-vith`) are gated on Hugging Face. Request access with your account, log in (`hf auth login`), and the first reconstruction downloads them (about 3 GB). The model takes about 2.5 GB of GPU memory (2.9 GB at its peak). When the GPU is full, the backend's other idle models (detector, pose networks) are released and reload on their next use.
 
 | Endpoint | What it does |
@@ -566,7 +575,7 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 | `GET /api/body/models` | The body models, the default first, and whether each can run here |
 | `POST /api/incidents/{id}/bodies[?approach=appearance&model=&prompts=worst\|all\|none&placement=contact\|anchored&people=all\|roles&mask=true]` | Reconstruct the people with approach A (needs detections and a calibration with a full camera) |
 | `POST /api/incidents/{id}/bodies?approach=geometric[&window=3&hypotheses=true&w_reprojection=1&w_bone=1&w_ground=1&w_pose=1&w_temporal=1&proportions=measured\|template&people=all\|roles]` | Fit approach B's skeletons (needs 2D landmarks or ground positions; uses tracks, their keypoints and the camera track when there are) |
-| `POST /api/incidents/{id}/bodies?approach=hybrid[&model=&prompts=worst&mask=true&w_reprojection=1&w_ground=1&w_stature=1&w_upright=1&w_pose=1&offsets=measured\|none&people=all\|roles]` | Reconstruct with approach A's model and fit it (approach C; same needs as A, uses the 2D landmarks and ground positions) |
+| `POST /api/incidents/{id}/bodies?approach=hybrid[&model=&prompts=worst&mask=true&w_reprojection=1&w_ground=1&w_stature=1&w_upright=1&w_pose=1&offsets=measured\|none&frames=0&people=all\|roles]` | Reconstruct with approach A's model and fit it (approach C; same needs as A, uses the 2D landmarks and ground positions; `frames` > 0 fits each person over that many neighbouring frames each side, which needs the player tracks, the camera track and the video) |
 | `GET /api/incidents/{id}/bodies[?approach=appearance\|geometric\|hybrid]` | `none`, `current` or `stale`, with the result |
 | `GET /api/incidents/{id}/bodies/{approach}.glb` | The meshes |
 
@@ -590,9 +599,14 @@ uv run --no-sync python -m backend.vision.evaluation geometric proportions --sav
 uv run --no-sync python -m backend.vision.evaluation hybrid-bodies holdout --report data/reports/hybrid-holdout.json
 uv run --no-sync python -m backend.vision.evaluation hybrid-bodies offsets --save
 uv run --no-sync python -m backend.vision.evaluation hybrid-bodies labelled
+
+# Over consecutive frames: per-frame vs smoothed SAM 3D Body, C over the sequence; then the labelled players
+uv run --no-sync python -m backend.vision.evaluation temporal-bodies prepare
+uv run --no-sync python -m backend.vision.evaluation temporal-bodies holdout --report data/reports/temporal-holdout.json
+uv run --no-sync python -m backend.vision.evaluation temporal-bodies labelled
 ```
 
-The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A), [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B) and [`docs/experiments/body-hybrid.md`](./docs/experiments/body-hybrid.md) (approach C).
+The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A), [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B), [`docs/experiments/body-hybrid.md`](./docs/experiments/body-hybrid.md) (approach C) and [`docs/experiments/body-temporal.md`](./docs/experiments/body-temporal.md) (over consecutive frames).
 
 ## Ball detection and tracking
 

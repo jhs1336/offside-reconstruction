@@ -253,3 +253,12 @@ def test_hybrid_bodies(client: TestClient, poses) -> None:  # noqa: F811
     assert set(meshes) == {p["key"] for p in result["people"]} and faces.shape == (12, 3)
     assert client.post(f"{base}/bodies?approach=hybrid&w_upright=-1").status_code == 422
     assert client.post(f"{base}/bodies?approach=hybrid&model=nope").status_code == 422
+    assert result["sequence"] is None
+    # Neighbouring frames asked for, but the incident has no player tracks:
+    # the incident frame alone, and the record says why.
+    response = client.post(f"{base}/bodies?approach=hybrid&prompts=none&frames=3")
+    assert response.status_code == 200, response.text
+    sequence = response.json()["result"]["sequence"]
+    assert sequence["used"] is False and sequence["frames"] == 3 and "player tracks" in sequence["reason"]
+    assert all(p["sequence"] is None for p in response.json()["result"]["people"])
+    assert client.post(f"{base}/bodies?approach=hybrid&frames=9").status_code == 422
