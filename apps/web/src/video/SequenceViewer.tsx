@@ -327,6 +327,14 @@ export function SequenceViewer({ active = true }: { readonly active?: boolean })
             onOpen={(id) => void open(id)}
           />
           {incident !== null ? (
+            <p className="frame-panel__note" role="note">
+              Run the tracking in this order: the camera first, then the people, then the ball.
+              The camera&apos;s shot cuts split the people&apos;s and ball&apos;s tracks, the
+              people&apos;s ground positions need the camera, and the ball tracker leaves the
+              people out. Run a later step again after re-running an earlier one.
+            </p>
+          ) : null}
+          {incident !== null ? (
             <CameraTrackPanel
               status={cameraTrack.status}
               error={cameraTrack.error}

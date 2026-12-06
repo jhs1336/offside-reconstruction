@@ -115,15 +115,6 @@ class CameraTrackingService:
             store.save_camera_track(CameraTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
                 calibration_updated_at=None if saved_record is None else saved_record.updated_at, track=track))
-            # The tracked people's ground positions go through this camera:
-            # made again now, whichever of the two tracks came first.
-            from .ground_positions import compute_track_positions
-
-            progress("ground positions", 0, 1)
-            try:
-                compute_track_positions(store, incident.id)
-            except LookupError:
-                pass  # no player tracks (or no keypoints) yet: computed when they are made
         except AutomaticCalibrationUnavailable as exc:
             job.error = str(exc)
         except FrameNotFoundError:
