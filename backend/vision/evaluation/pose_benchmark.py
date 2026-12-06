@@ -55,7 +55,10 @@ and the frames of one shot are alike, so it is about 200 people's worth.
 the project's own incident frames, crowded ones included, labelled in the
 web app's "Pose labels" view with the head top, neck and feet. ``sample``
 draws them; ``labelled`` runs the models on them; the report scores the
-people marked done, also on visible and crowded landmarks alone.
+people marked done, also on visible, hidden and crowded landmarks alone,
+debiased (each landmark's constant offset from the labels removed), and
+each model paired against the default with an interval from resampling
+people.
 
 Predictions are cached (``data/reports/pose-cache``), so ``report`` can be
 rerun. COCO-WholeBody is CC BY-NC 4.0 (research only) and stays local under
@@ -71,7 +74,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ..pose.estimators import MODELS, load_model
+from ..pose.estimators import DEFAULT_MODEL, MODELS, load_model
 from ..pose.landmarks import COCO17 as COCO17_NAMES
 from ..pose.landmarks import GROUPS, INDEX, LANDMARKS, to_landmarks
 
@@ -164,28 +167,34 @@ def _auc(score: np.ndarray, good: np.ndarray) -> float:
     return float((ranks[good].sum() - n1 * (n1 + 1) / 2) / (n1 * (len(score) - n1)))
 
 
-def coco_scores(pred: np.ndarray, truth: np.ndarray, heights: np.ndarray) -> dict:
-    """Scores of one scale's predictions ``(P, L, 3)``."""
+def coco_scores(pred: np.ndarray, truth: np.ndarray, heights: np.ndarray, min_per_landmark: int = 20) -> dict:
+    """Scores of one scale's predictions ``(P, L, 3)``. A landmark gets its
+    own entry once ``min_per_landmark`` of it are labelled; the groups and
+    ``all`` pool every labelled landmark the model predicts, so a small
+    subset (the hand-labelled crowded people, the few a 3D approach fits)
+    still has a score."""
     err = np.linalg.norm(pred[..., :2] - truth[..., :2], axis=-1) / heights[:, None]
     labelled = truth[..., 2] > 0
+    # In landmark order (not a set): ``_auc`` breaks confidence ties by order.
+    present = [name for name, i in INDEX.items() if (labelled[:, i] & np.isfinite(err[:, i])).any()]
     per_landmark = {}
     for name, i in INDEX.items():
         m = labelled[:, i] & np.isfinite(err[:, i])
-        if m.sum() < 20:
+        if m.sum() < min_per_landmark:
             continue
         e, c = err[m, i], pred[m, i, 2]
         per_landmark[name] = {"n": int(m.sum()), "pck5": float((e < 0.05).mean()), "pck10": float((e < 0.10).mean()),
                               "median": float(np.median(e)), "auc": _auc(c, e < 0.10)}
     groups = {}
     for group, names in GROUPS.items():
-        idx = [INDEX[n] for n in names if n in per_landmark]
+        idx = [INDEX[n] for n in names if n in present]
         if not idx:
             continue
         m = labelled[:, idx] & np.isfinite(err[:, idx])
         e, c = err[:, idx][m], pred[:, idx, 2][m]
         groups[group] = {"n": int(m.sum()), "pck5": float((e < 0.05).mean()), "pck10": float((e < 0.10).mean()),
                          "median": float(np.median(e)), "auc": _auc(c, e < 0.10)}
-    idx = [INDEX[n] for n in per_landmark]
+    idx = [INDEX[n] for n in present]
     m = labelled[:, idx] & np.isfinite(err[:, idx])
     e, c = err[:, idx][m], pred[:, idx, 2][m]
     return {"all": {"n": int(m.sum()), "pck5": float((e < 0.05).mean()), "pck10": float((e < 0.10).mean()),
@@ -351,21 +360,18 @@ def labelled_scores(pred: np.ndarray, ids: list[str], only: set[str] | None = No
     the confidence threshold recalibrated on them (90% within 5% of the
     height, landmarks left out counting as wrong). ``only``: score just
     these people (task IDs), to compare methods on the same ones."""
-    from ..pose.labels import LABELLED, all_labels, load_sample, truth_array
+    from ..pose.labels import LABELLED
 
-    sample = load_sample()
-    if sample is None:
+    labelled = _labelled_truth(only)
+    if labelled is None:
         return None
-    tasks, truth = truth_array(sample, all_labels(), LANDMARKS)
-    if only is not None:
-        keep = [i for i, t in enumerate(tasks) if t.id in only]
-        tasks, truth = [tasks[i] for i in keep], truth[keep]
-    if not tasks:
-        return None
+    tasks, truth, heights = labelled
     row = {t: i for i, t in enumerate(ids)}
     pred = pred[[row[t.id] for t in tasks]]
-    heights = np.array([t.box[3] - t.box[1] for t in tasks], np.float64)
     out = coco_scores(pred, truth[..., :3], heights)
+    debiased, offset = _debiased(pred, truth[..., :3], heights)
+    out["debiased"] = coco_scores(debiased, truth[..., :3], heights)["all"]
+    out["offsets"] = {n: [round(float(v), 4) for v in offset[INDEX[n]]] for n in LABELLED if offset[INDEX[n]].any()}
     visible = truth[..., :3].copy()
     visible[..., 2] *= truth[..., 3]
     out["visible"] = coco_scores(pred, visible, heights)["all"]
@@ -380,6 +386,87 @@ def labelled_scores(pred: np.ndarray, ids: list[str], only: set[str] | None = No
     out["people"] = len(tasks)
     out["swap_rate"] = dsp_swaps(pred, truth[..., :3])
     out["threshold"] = confidence_threshold(pred, truth[..., :3], heights, names=LABELLED)
+    return out
+
+
+def _labelled_truth(only: set[str] | None = None) -> tuple[list, np.ndarray, np.ndarray] | None:
+    """The people labelled ``done`` (or just ``only`` of them): tasks, truth
+    ``(P, L, 4)`` and box heights."""
+    from ..pose.labels import all_labels, load_sample, truth_array
+
+    sample = load_sample()
+    if sample is None:
+        return None
+    tasks, truth = truth_array(sample, all_labels(), LANDMARKS)
+    if only is not None:
+        keep = [i for i, t in enumerate(tasks) if t.id in only]
+        tasks, truth = [tasks[i] for i in keep], truth[keep]
+    if not tasks:
+        return None
+    return tasks, truth, np.array([t.box[3] - t.box[1] for t in tasks], np.float64)
+
+
+def _debiased(pred: np.ndarray, truth: np.ndarray, heights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``pred`` with each landmark's constant offset from the hand labels
+    removed (the median over people, in box heights): where the labeller
+    and a model each put a hip is a matter of definition, not of the
+    model's scatter. Each person's own error is left out of the offset
+    taken from them (leave one out), so the score is not fitted to itself.
+    Also returns the offset over everyone."""
+    import warnings
+
+    rel = (pred[..., :2] - truth[..., :2]) / heights[:, None, None]
+    out = pred.copy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for p in range(len(pred)):
+            out[p, :, :2] -= np.nan_to_num(np.nanmedian(np.delete(rel, p, axis=0), axis=0)) * heights[p]
+        overall = np.nan_to_num(np.nanmedian(rel, axis=0))
+    return out, overall
+
+
+def labelled_paired(preds: dict[str, tuple[np.ndarray, list[str]]], reference: str,
+                    draws: int = 2000, seed: int = 0) -> dict:
+    """Each model against ``reference`` on the hand-labelled people: the
+    share within 5% / 10% of the height on the landmarks *both* predict
+    (so a model without feet is not compared on feet), raw and debiased,
+    with a 95% interval on the difference from resampling people. With a
+    few dozen people, a difference whose interval holds 0 ranks nothing."""
+    labelled = _labelled_truth()
+    if labelled is None or reference not in preds:
+        return {}
+    tasks, truth, heights = labelled
+    truth = truth[..., :3]
+
+    def aligned(name: str, debias: bool) -> np.ndarray:
+        pred, ids = preds[name]
+        row = {t: i for i, t in enumerate(ids)}
+        pred = pred[[row[t.id] for t in tasks]]
+        return _debiased(pred, truth, heights)[0] if debias else pred
+
+    def errors(pred: np.ndarray) -> np.ndarray:
+        return np.linalg.norm(pred[..., :2] - truth[..., :2], axis=-1) / heights[:, None]
+
+    rng = np.random.default_rng(seed)
+    resample = rng.integers(0, len(tasks), size=(draws, len(tasks)))
+    out = {}
+    for name in preds:
+        if name == reference:
+            continue
+        entry = {}
+        for debias in (False, True):
+            ea, eb = errors(aligned(name, debias)), errors(aligned(reference, debias))
+            m = (truth[..., 2] > 0) & np.isfinite(ea) & np.isfinite(eb)
+            n = m.sum(axis=1)
+            for within in (0.05, 0.10):
+                ha, hb = ((ea < within) & m).sum(axis=1), ((eb < within) & m).sum(axis=1)
+                boot = (ha[resample].sum(axis=1) - hb[resample].sum(axis=1)) / np.maximum(n[resample].sum(axis=1), 1)
+                lo, hi = np.percentile(boot, [2.5, 97.5])
+                key = f"{'debiased_' if debias else ''}pck{int(round(within * 100))}"
+                entry[key] = {"model": float(ha.sum() / n.sum()), "reference": float(hb.sum() / n.sum()),
+                              "difference": float((ha.sum() - hb.sum()) / n.sum()),
+                              "interval": [float(lo), float(hi)], "landmarks": int(n.sum())}
+        out[name] = entry
     return out
 
 
@@ -557,6 +644,7 @@ def report(models: list[str], split: str = "valid", clips: list[str] | None = No
         entry["people_per_second"] = n / secs
         result["gsr"][name] = entry
     dsp = None
+    labelled_preds: dict[str, tuple[np.ndarray, list[str]]] = {}
     for name in models:
         path = cache / "3dsp" / f"{name}.npz"
         if path.exists():
@@ -570,6 +658,9 @@ def report(models: list[str], split: str = "valid", clips: list[str] | None = No
             scores = labelled_scores(z["pred"], [str(i) for i in z["ids"]])
             if scores:
                 result["labelled"][name] = scores
+                labelled_preds[name] = (z["pred"], [str(i) for i in z["ids"]])
+    result["labelled_paired"] = {"reference": DEFAULT_MODEL,
+                                 "models": labelled_paired(labelled_preds, DEFAULT_MODEL)}
     return result
 
 
@@ -585,7 +676,16 @@ def print_report(result: dict) -> None:
                 print(f"  {band:>12}: {v['pck10']:.3f}/{v['pck5']:.3f} ({v['people']})")
             for part in ("debiased", "visible", "hidden", "crowded"):
                 if part in e:
-                    print(f"  {part:>12}: {e[part]['pck10']:.3f}/{e[part]['pck5']:.3f}")
+                    n = f" ({e[part]['people']} people)" if "people" in e[part] else ""
+                    print(f"  {part:>12}: {e[part]['pck10']:.3f}/{e[part]['pck5']:.3f}{n}")
+    paired = result.get("labelled_paired", {})
+    if paired.get("models"):
+        print(f"\nhand-labelled, paired against {paired['reference']} on the landmarks both predict "
+              "(difference, 95% interval from resampling people)")
+        for name, e in paired["models"].items():
+            row = "  ".join(f"{k} {v['model']:.3f} vs {v['reference']:.3f} {v['difference']:+.3f} "
+                            f"[{v['interval'][0]:+.3f}, {v['interval'][1]:+.3f}]" for k, v in e.items())
+            print(f"  {name:<20} {row}")
     for name, entry in result["coco"].items():
         print(f"\n{name}  (COCO-WholeBody, {entry['people']} people, seen at {entry['threshold']:.2f})")
         for scale, s in entry["scales"].items():

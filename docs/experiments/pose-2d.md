@@ -169,9 +169,28 @@ This weakens the case for RTMPose-l as the default. It keeps the feet; ViTPose++
 
 - all labelled landmarks, visible ones only, hidden ones only, and crowded people only;
 - the left/right swap rate;
-- a confidence threshold recalibrated on broadcast frames: 90% within 5%, with left-out landmarks counting as wrong. This replaces COCO's thresholds, which are too strict here (see above).
+- a confidence threshold recalibrated on broadcast frames: 90% within 5%, with left-out landmarks counting as wrong. This replaces COCO's thresholds, which are too strict here (see above);
+- `debiased`: each landmark's constant offset between the labels and the model removed (median over the other people, leave one out). This separates differences in where a hip or neck is defined from the model's scatter;
+- each model paired against the default on the landmarks both predict, with a 95% interval from resampling people. A model without feet is not compared on feet.
 
-Not yet labelled.
+The labels are one person's clicks on 40-145 px players, so they are not exact. Small, random misplacement adds the same error to every model and mostly falls inside 5% of the height. A consistent difference is what `debiased` removes. A gross mistake would show as a point every model disagrees with.
+
+**Interim, 30 people (2026-12-05; 19 crowded, 11 not).** Within 10% / 5% of the height:
+
+| Model | All | Debiased | Crowded (19) | Hidden | Swaps |
+|---|---|---|---|---|---|
+| RTMPose-l | 0.952 / 0.799 | 0.950 / 0.812 | 0.987 / 0.856 | 0.923 / 0.750 | 3.2% |
+| ViTPose++-H (no feet) | 0.947 / 0.810 | 0.950 / 0.854 | 0.964 / 0.829 | 0.837 / 0.721 | 0.0% |
+| RTMPose-x | 0.899 / 0.764 | 0.899 / 0.775 | 0.963 / 0.842 | 0.904 / 0.692 | 6.5% |
+| RTMW-x | 0.820 / 0.689 | 0.838 / 0.705 | 0.864 / 0.738 | 0.846 / 0.692 | 5.4% |
+| SynthPose-H | 0.803 / 0.681 | 0.810 / 0.731 | 0.771 / 0.652 | 0.808 / 0.635 | 6.5% |
+| SynthPose-B | 0.775 / 0.597 | 0.773 / 0.611 | 0.810 / 0.620 | 0.827 / 0.712 | 9.7% |
+
+- **ViTPose++-H and RTMPose-l are not separable yet.** Paired, on shared landmarks, ViTPose++-H is +0.015 within 5% (95% interval −0.046 to +0.095) and +0.044 debiased (−0.006 to +0.112). 3DSP's 12-point lead does not carry over to these frames at this sample size. RTMPose-l is ahead on hidden landmarks and crowded people, which matter for offside, and it has feet.
+- **RTMW-x and both SynthPose models are clearly behind** (intervals exclude 0). RTMPose-x is not better than RTMPose-l.
+- **Hips are the weak point for every model** (0.49-0.67 within 5%, 0.86-0.96 within 10%). Under a shirt, the labeller and the models disagree by a few percent. Models that derive the neck from the shoulders (ViTPose++-H, SynthPose, RTMW) put it about 5% of the height below the labelled neck; that is a definition, not an error.
+- **Points every model misses** (rtmpose-l, -x and ViTPose++-H all over 10% away): 11 of 457. Checked by eye: p042's heel and toe points are RTMPose's mistake (it splits one foot's points across both feet), and the labels are right. p009 (two players overlapping) and p036 (a motion-blurred slide) are genuinely ambiguous. No clear labelling mistake was found.
+- **3D bodies (`body report`):** SAM 3D Body without prompts matches RTMPose-l (0.958 / 0.803); its `worst` and `all` prompts lower the score within 5% (0.770, 0.754). Approaches B and C fit only the 11 people of fully calibrated incidents, which is too few to rank them.
 
 ## Association: do a person's landmarks belong to them?
 
