@@ -249,11 +249,12 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
 
 
 def _ball(ctx: Context, image, height_m: float, **fields) -> SceneBall | None:
-    pitch = _pitch(ctx.projector, image, height_m)
-    if pitch is None:
+    """The ball's centre seen at ``image``, ``height_m`` above the pitch."""
+    world = ctx.projector.to_world(np.array([image], np.float64), height_m)[0]
+    if not np.isfinite(world).all():
         return None
-    return SceneBall(image=tuple(image), height_m=height_m, pitch_m=pitch, world_m=(pitch[0], height_m, pitch[1]),
-                     **fields)
+    x, y, z = (float(v) for v in world)
+    return SceneBall(image=tuple(image), height_m=height_m, pitch_m=(x, z), world_m=(x, y, z), **fields)
 
 
 def _automatic_ball(ctx: Context) -> SceneBall | None:

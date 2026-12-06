@@ -614,6 +614,29 @@ uv run --no-sync python -m backend.vision.evaluation body-confidence report
 
 The design, what is measured and what is not yet are in [`docs/experiments/body-appearance.md`](./docs/experiments/body-appearance.md) (approach A), [`docs/experiments/body-geometric.md`](./docs/experiments/body-geometric.md) (approach B), [`docs/experiments/body-hybrid.md`](./docs/experiments/body-hybrid.md) (approach C), [`docs/experiments/body-temporal.md`](./docs/experiments/body-temporal.md) (over consecutive frames) and [`docs/experiments/body-confidence.md`](./docs/experiments/body-confidence.md) (confidence, quality, the uncertainty view).
 
+## World scene
+
+[`backend/vision/world`](./backend/vision/world) puts every reconstructed object of the incident frame in one world frame, the 3D scene's: `x` along the pitch from the left goal line, `y` up, `z` across from the top touchline, in metres. The conversions between the frames (image, undistorted image, camera, body model, world, pitch) are written once, in `frames.py`, and whole objects move by composable similarity transforms (`transform.py`). Ground projection, body placement and the temporal fits call these functions instead of repeating the algebra.
+
+Each object (person, body, ball) records the steps that took it into the world:
+
+1. where it was seen;
+2. the frame its estimate was in;
+3. the transform into the world;
+4. its root (feet, ball centre) against its estimated pitch position;
+5. the corrections, applied or only reported;
+6. its final world coordinates.
+
+Bodies keep their reconstruction's place by default (`align=image`, the offset from the ground position is reported), or are moved onto their ground positions (`align=ground`). The 3D scene of the Offside selection view draws every object where the world scene puts it.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/incidents/{id}/world[?approach=appearance\|geometric\|hybrid&align=image\|ground]` | The world scene now: the selection's people and ball, the camera and, with `approach`, that reconstruction's current bodies |
+| `POST /api/incidents/{id}/world[?approach=&align=]` | Build it and store it (`world.json`) |
+| `GET /api/incidents/{id}/world/stored` | The stored scene |
+
+The frames, the steps and the choices are in [`docs/experiments/world-coordinates.md`](./docs/experiments/world-coordinates.md).
+
 ## Ball detection and tracking
 
 [`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.

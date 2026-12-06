@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from backend.vision.world.frames import camera_vectors_to_world
+
 from ..hybrid.fit import FitTarget, HybridSettings, Start
 from ..hybrid.fit import fit as fit_frame
 from ..mhr import MHR_INDEX, to_canonical
@@ -62,11 +64,10 @@ def _camera_bodies(seq: PersonSequence, verts: list[np.ndarray], kps: list[np.nd
     """World-axes bodies about their pivots, rays and image-consistent distances."""
     local_v, local_k, rays, dist, low = [], [], [], [], []
     for f, v, k in zip(seq.frames, verts, kps):
-        R = f.camera.rotation
         piv = _pivot(k)
-        local_v.append((v - piv) @ R)
-        local_k.append((k - piv) @ R)
-        d = piv @ R
+        local_v.append(camera_vectors_to_world(f.camera, v - piv))
+        local_k.append(camera_vectors_to_world(f.camera, k - piv))
+        d = camera_vectors_to_world(f.camera, piv)[0]
         n = float(np.linalg.norm(d))
         rays.append(d / n)
         dist.append(n)
@@ -119,7 +120,7 @@ def per_frame_hybrid(posable, sequences: list[PersonSequence], estimates: list[l
             fr = seq.frames[t]
             placed = place(camera, CameraFrameBody(e.vertices, e.keypoints, e.rest_height_m), "contact",
                            _airborne_anchor(seq, t))
-            shift = placed.keypoints[0] - (camera.centre + placed.scale * (e.keypoints[0] @ camera.rotation))
+            shift = placed.shift
             translation = e.translation if e.translation is not None else np.zeros(3)
             targets.append(FitTarget(key=seq.key, class_name=seq.class_name, box=fr.box, landmarks=fr.landmarks,
                                      ground=fr.ground, start=Start(np.asarray(translation, np.float64), placed.scale,

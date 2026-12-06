@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { IncidentRecord } from '../video/incidents-api';
 import { sceneBall, sceneFigures, scenePitch, sourceCameraView, yawTowards } from '../scene/incident-scene';
 import type { OffsideSelection, ScenePerson, SelectionMember, SelectionStatus } from './selection-api';
+import type { WorldObject, WorldScene } from '../world/world-api';
 import { BALL_KEY, byRole, pickAt, ROLE_COLOUR } from './selection';
 import { SelectionOverlay } from './SelectionOverlay';
 import { SelectionEditor } from './SelectionView';
@@ -185,6 +186,38 @@ describe('incident scene', () => {
     expect(sceneBall(selection(), BALL_KEY)).toEqual({ position: [61, 0.11, 30], selected: true, raised: false });
   });
 
+  it('draws every object where the world scene puts it', () => {
+    const at = (key: string, kind: 'person' | 'ball', position: [number, number, number], over: Partial<WorldObject> = {}): WorldObject => ({
+      key, kind, class_name: null, team: null, image: null, source_frame: 'image', method: 'feet', to_world: null,
+      alignment: { root: 'ground_contact', before_m: position, target_pitch_m: null, offset_m: 0, mode: 'exact', applied_m: [0, 0, 0] },
+      corrections: [], position_m: position, pitch_m: [position[0], position[2]], height_m: position[1], facing_deg: null,
+      uncertainty_m: null, body: null, notes: [], ...over,
+    });
+    const world: WorldScene = {
+      schema_version: 1, dimensions: DIMENSIONS, projection: 'camera', camera: null, align: 'ground', approach: 'appearance',
+      objects: [
+        at('det_001', 'person', [90.5, 0, 30.2]),
+        at('det_002', 'person', [88.3, 0.02, 31], {
+          body: { approach: 'appearance', mesh: 'det_002', source_frame: 'camera', to_world: null, scene_offset_m: [0.3, 0, -0.1], stature_m: 1.8, scale: 1, quality: 0.7 },
+        }),
+        at('ball', 'ball', [61.2, 0.5, 30.1]),
+      ],
+      warnings: [],
+    };
+    const geometry = { positions: new Float32Array(3), normals: null, indices: new Uint32Array(3), confidence: null };
+    const bodies = new Map([['det_002', { geometry, support: [88, 31] as const, quality: 0.7 }]]);
+    const figures = new Map(sceneFigures(selection(), null, bodies, world).map((f) => [f.key, f]));
+    expect(figures.get('det_001')!.position).toEqual([90.5, 0, 30.2]);
+    expect(figures.get('det_001')!.bodyOffset).toEqual([0, 0, 0]);
+    expect(figures.get('det_002')!.position).toEqual([88.3, 0.02, 31]);
+    expect(figures.get('det_002')!.bodyOffset).toEqual([0.3, 0, -0.1]);
+    // Not in the world scene yet: their pitch point.
+    expect(figures.get('det_003')!.position).toEqual([85, 0, 30]);
+    // A world placement of a body that is not drawn is not used.
+    expect(sceneFigures(selection(), null, null, world).find((f) => f.key === 'det_002')!.position).toEqual([88, 0, 30]);
+    expect(sceneBall(selection(), null, world)).toEqual({ position: [61.2, 0.5, 30.1], selected: false, raised: true });
+  });
+
   it('uses the calibration pitch size', () => {
     const p = scenePitch({ ...DIMENSIONS, length: 100, width: 64 });
     expect([p.length, p.width, p.penaltyAreaDepth, p.goalHeight]).toEqual([100, 64, 16.5, 2.44]);
@@ -209,6 +242,13 @@ describe('incident scene', () => {
     expect(view.target[2]).toBeCloseTo(80);
     expect(view.fov).toBeCloseTo(90);
     expect(view.aspect).toBeCloseTo(16 / 9);
+    // The world scene's camera, when loaded: its own target and field of view.
+    const camera = { position_m: [52.5, 20, 100] as const, rotation_world_to_camera: [[1, 0, 0], [0, -s, s], [0, -s, -s]] as const, focal_px: 360, image_width: 1280, image_height: 720 };
+    const fromWorld = sourceCameraView(camera, {
+      ...camera, forward: [0, -s, -s], up: [0, s, -s], right: [1, 0, 0], target_m: [52, 0, 81], lens_k: 0, fov_deg: [121, 89],
+    });
+    expect(fromWorld.target).toEqual([52, 0, 81]);
+    expect(fromWorld.fov).toBe(89);
   });
 });
 
@@ -253,6 +293,8 @@ function mockApi(initial: SelectionStatus) {
           return reply({ state: 'current', record: null });
         case `GET /api/incidents/${ID}/selection`:
           return reply(current);
+        case `GET /api/incidents/${ID}/world`:
+          return reply({ state: 'unavailable', reason: 'not in this test', scene: null, stored_at: null, stored_current: null });
         case `PUT /api/incidents/${ID}/selection/attack/direction`:
           current = ready({
             ...current.selection!,

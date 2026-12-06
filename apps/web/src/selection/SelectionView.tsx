@@ -15,6 +15,7 @@ import { BALL_KEY, membersByKey, peopleByKey, pickAt, ROLE_KEYS } from './select
 import { SelectionOverlay } from './SelectionOverlay';
 import { AttackSection, BallInspector, PersonInspector, RoleLists, type Tool } from './SelectionPanel';
 import { useSelection } from './use-selection';
+import { useWorldScene } from '../world/use-world';
 import '../detection/detection.css';
 import '../teams/teams.css';
 import '../video/video.css';
@@ -56,6 +57,10 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
     [showBodies, bodyRecord, bodyState.meshes],
   );
   const confidenceThresholds = useMemo(() => thresholds(bodyRecord?.result.confidence), [bodyRecord]);
+  // Everything in the backend's world frame: built again whenever the selection or the bodies change.
+  const worldApproach = bodies !== null && bodies.size > 0 ? bodyApproach : null;
+  const worldVersion = useMemo(() => ({ selection, bodyRecord }), [selection, bodyRecord]);
+  const world = useWorldScene(incident.id, { approach: worldApproach }, worldVersion);
   // A chosen object that is gone (removed, detected again) is not selected.
   const selectedKey =
     chosen !== null && selection !== null && (chosen === BALL_KEY ? selection.ball !== null : people.has(chosen))
@@ -212,13 +217,14 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               bodies={bodies}
               highlightUncertain={highlightUncertain}
               thresholds={confidenceThresholds}
+              world={world.scene}
             />
           ) : (
             <p className="frame-panel__note">{state.busy ? 'Placing the people…' : ''}</p>
           )}
           <p className="frame-panel__note">
-            The same people and ball in 3D, at their pitch positions (metres, x along the pitch from the left goal
-            line). Drag to orbit, scroll to zoom. “Video camera” looks through the calibrated camera.
+            The same people and ball in 3D, in the world frame (metres, x along the pitch from the left goal line,
+            y up). Drag to orbit, scroll to zoom. “Video camera” looks through the calibrated camera.
           </p>
         </div>
       </div>

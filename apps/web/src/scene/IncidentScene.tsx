@@ -21,6 +21,7 @@ import {
   type SceneFigure,
 } from './incident-scene';
 import type { OffsideSelection } from '../selection/selection-api';
+import type { WorldScene } from '../world/world-api';
 import { BALL_COLOUR, BALL_KEY, ROLE_TAG } from '../selection/selection';
 
 interface IncidentSceneProps {
@@ -36,6 +37,8 @@ interface IncidentSceneProps {
   /** Colour the bodies' parts by confidence (grey high, amber medium, red low), with a legend. */
   readonly highlightUncertain?: boolean;
   readonly thresholds?: Thresholds;
+  /** The backend's world scene: where every object is drawn, once loaded. */
+  readonly world?: WorldScene | null;
 }
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
@@ -152,7 +155,9 @@ function Figure({
       onPointerOut={() => onHover(null)}
     >
       {figure.body !== null ? (
-        <BodyMesh geometry={figure.body} colour={figure.colour} highlight={highlight} thresholds={thresholds} />
+        <group position={[...figure.bodyOffset]}>
+          <BodyMesh geometry={figure.body} colour={figure.colour} highlight={highlight} thresholds={thresholds} />
+        </group>
       ) : (
         <Player position={[...figure.position]} rotation={[...figure.rotation]} teamColor={figure.colour} />
       )}
@@ -214,11 +219,19 @@ export function IncidentScene({
   bodies = null,
   highlightUncertain = false,
   thresholds,
+  world = null,
 }: IncidentSceneProps) {
   const pitch = useMemo(() => scenePitch(selection.dimensions), [selection.dimensions]);
-  const figures = useMemo(() => sceneFigures(selection, selectedKey, bodies), [selection, selectedKey, bodies]);
-  const ball = useMemo(() => sceneBall(selection, selectedKey), [selection, selectedKey]);
-  const source = useMemo(() => (selection.camera ? sourceCameraView(selection.camera) : null), [selection.camera]);
+  const figures = useMemo(
+    () => sceneFigures(selection, selectedKey, bodies, world),
+    [selection, selectedKey, bodies, world],
+  );
+  const ball = useMemo(() => sceneBall(selection, selectedKey, world), [selection, selectedKey, world]);
+  const worldCamera = world?.camera ?? null;
+  const computed = selection.camera ? sourceCameraView(selection.camera, worldCamera) : null;
+  // Kept by value: a refetched selection or world scene with the same camera does not move the view.
+  const sourceKey = computed === null ? '' : JSON.stringify(computed);
+  const source = useMemo(() => (sourceKey === '' ? null : (JSON.parse(sourceKey) as CameraView)), [sourceKey]);
   const [view, setView] = useState<{ view: IncidentView; nonce: number }>(() => ({
     view: source !== null ? 'camera' : 'default',
     nonce: 0,

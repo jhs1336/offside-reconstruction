@@ -39,6 +39,7 @@ from .track_corrections import router as track_corrections_router
 from .video_registry import VideoRegistry
 from .video_store import VideoStore
 from .videos import router as videos_router
+from .world import router as world_router
 
 INCIDENTS_DIR_ENV = "OFFSIDE_INCIDENTS_DIR"
 VIDEOS_DIR_ENV = "OFFSIDE_VIDEOS_DIR"
@@ -114,6 +115,7 @@ app.include_router(bodies_router)
 app.include_router(contact_labels_router)
 app.include_router(pose_labels_router)
 app.include_router(pass_scan_router)
+app.include_router(world_router)
 
 
 @app.get("/health", tags=["meta"])

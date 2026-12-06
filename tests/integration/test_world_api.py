@@ -1,0 +1,102 @@
+"""World scene API: the selection's people and ball, the camera and a
+reconstruction's bodies in the one world frame, built live and stored.
+Over the selection test's synthetic frame and calibration, with the
+bodies test's stand-in body model."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.api.bodies import BodyService
+from backend.vision.reconstruction.glb import read_glb
+from tests.integration.test_bodies_api import BoxModel
+from tests.integration.test_ground_positions_api import _points, poses  # noqa: F401  (fixture)
+from tests.integration.test_selection_api import _ready
+from tests.integration.test_teams_api import FFMPEG, _incident, client  # noqa: F401  (fixture)
+
+
+def test_unknown_incident() -> None:
+    from backend.api.main import app
+
+    with TestClient(app) as c:
+        assert c.get("/api/incidents/inc_" + "0" * 32 + "/world").status_code == 404
+        assert c.get("/api/incidents/inc_" + "0" * 32 + "/world/stored").status_code == 404
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_unavailable_without_detections(client: TestClient) -> None:  # noqa: F811
+    incident, _ = _incident(client)
+    body = client.get(f"/api/incidents/{incident['id']}/world").json()
+    assert body["state"] == "unavailable" and "Detect" in body["reason"]
+    assert client.post(f"/api/incidents/{incident['id']}/world").status_code == 409
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_world_scene(client: TestClient) -> None:  # noqa: F811
+    from backend.api.main import app
+
+    base, selection = _ready(client)
+    client.put(f"{base}/selection/ball", json={"image": [236, 139]})
+    people = {p["key"]: p for p in client.get(f"{base}/selection").json()["selection"]["people"]}
+
+    # No bodies: every person on their pitch position, the ball at its height.
+    body = client.get(f"{base}/world").json()
+    assert body["state"] == "ready" and body["stored_at"] is None
+    scene = body["scene"]
+    assert scene["projection"] == "camera" and scene["approach"] is None and scene["camera"]["target_m"] is not None
+    objects = {o["key"]: o for o in scene["objects"]}
+    assert set(objects) == set(people) | {"ball"}
+    for key, p in people.items():
+        o = objects[key]
+        assert o["pitch_m"] == pytest.approx(p["pitch_m"], abs=1e-3) and o["position_m"][1] == 0.0
+        assert o["alignment"]["mode"] == "exact" and o["source_frame"] == "image" and o["body"] is None
+    ball = objects["ball"]
+    assert ball["height_m"] == pytest.approx(0.11) and ball["method"] == "clicked"
+
+    # Bodies asked for before any exist: said, and left out.
+    body = client.get(f"{base}/world?approach=appearance").json()
+    assert body["scene"]["approach"] is None and any("No appearance bodies" in w for w in body["scene"]["warnings"])
+
+    # With approach A's bodies: their transforms, feet and offsets.
+    app.state.bodies = BodyService(factory=BoxModel)
+    assert client.post(f"{base}/bodies?placement=contact").status_code == 200
+    record = client.get(f"{base}/bodies").json()["record"]
+    _, meshes, _ = read_glb(client.get(f"{base}/bodies/appearance.glb").content)
+    scene = client.get(f"{base}/world?approach=appearance").json()["scene"]
+    assert scene["approach"] == "appearance"
+    objects = {o["key"]: o for o in scene["objects"]}
+    for person in record["result"]["people"]:
+        o = objects[person["key"]]
+        assert o["method"] == "body" and o["source_frame"] == "camera" and o["to_world"] is not None
+        assert o["body"]["mesh"] == person["mesh"] and o["alignment"]["mode"] == "kept"
+        assert o["pitch_m"] == pytest.approx(person["placement"]["support_pitch_m"], abs=1e-3)
+        offset = np.hypot(*(np.array(o["pitch_m"]) - people[o["key"]]["pitch_m"]))
+        assert o["alignment"]["offset_m"] == pytest.approx(offset, abs=2e-3)
+        # The stored mesh is the transform's image of the model's mesh, on the pitch.
+        assert meshes[person["mesh"]][:, 1].min() == pytest.approx(0.0, abs=1e-4)
+
+    # Aligned to the ground positions: the feet move onto them.
+    scene = client.get(f"{base}/world?approach=appearance&align=ground").json()["scene"]
+    for o in scene["objects"]:
+        if o["body"] is not None:
+            assert o["alignment"]["mode"] == "moved"
+            assert o["pitch_m"] == pytest.approx(people[o["key"]]["pitch_m"], abs=2e-3)
+            shift = np.array(o["body"]["scene_offset_m"])
+            assert shift[1] == 0.0 and np.linalg.norm(shift) == pytest.approx(o["alignment"]["offset_m"], abs=2e-3)
+
+    # Stored; a change of the inputs makes the stored scene not current.
+    stored = client.post(f"{base}/world?approach=appearance").json()
+    assert stored["inputs"]["approach"] == "appearance" and stored["inputs"]["bodies_created_at"] is not None
+    assert client.get(f"{base}/world/stored").json() == stored
+    body = client.get(f"{base}/world?approach=appearance").json()
+    assert body["stored_at"] == stored["created_at"] and body["stored_current"] is True
+    assert client.get(f"{base}/world?approach=appearance&align=ground").json()["stored_current"] is False
+    client.put(f"{base}/selection/ball", json={"image": [240, 139]})
+    assert client.get(f"{base}/world?approach=appearance").json()["stored_current"] is False
+
+    # Detecting again leaves the bodies out, with the reason.
+    assert client.post(f"{base}/detection").status_code == 200
+    scene = client.get(f"{base}/world?approach=appearance").json()["scene"]
+    assert scene["approach"] is None and any("left out" in w for w in scene["warnings"])

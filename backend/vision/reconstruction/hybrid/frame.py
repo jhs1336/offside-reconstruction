@@ -183,7 +183,7 @@ def start_targets(camera: Camera, est: Estimated, grounds: dict[str, GroundEvide
         placed = place(camera, body, "contact", p.anchor)
         translation = e.translation if e.translation is not None else np.zeros(3)
         # The shift ``anchored`` added after scaling (zero for ``contact``).
-        shift = placed.keypoints[0] - (camera.centre + placed.scale * (e.keypoints[0] @ camera.rotation))
+        shift = placed.shift
         starts.append(placed)
         fallback.append(to_canonical(project(camera, placed.keypoints)))
         targets.append(FitTarget(key=p.key, class_name=p.class_name, box=p.box, landmarks=p.landmarks,

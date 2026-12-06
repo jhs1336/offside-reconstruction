@@ -26,11 +26,13 @@ from typing import Protocol
 import numpy as np
 import torch
 
+from backend.vision.world.frames import MHR_TO_CAMERA
+
 #: Body pose parameters the fit may change: the joints' rotations, hands excluded.
 FREE_DOFS: tuple[int, ...] = (*range(0, 62), *range(116, 124))
 #: MHR's outputs to OpenCV camera axes (``x`` right, ``y`` down, ``z``
 #: forward): the same flip as the model's head.
-_FLIP = (1.0, -1.0, -1.0)
+_FLIP = tuple(float(v) for v in np.diag(MHR_TO_CAMERA))
 #: Expression parameters (unused: zero).
 _FACE = 72
 

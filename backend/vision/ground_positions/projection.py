@@ -22,6 +22,14 @@ import numpy as np
 
 from backend.vision.calibration.camera_model.camera import Camera
 from backend.vision.calibration.hybrid_calibration.models import map_image_to_pitch, map_pitch_to_image
+from backend.vision.world.frames import (
+    image_to_pitch,
+    image_to_world_at_height,
+    image_to_world_over,
+    pitch_to_world,
+    world_to_image,
+    world_to_pitch,
+)
 
 from .models import ProjectionInfo
 
@@ -53,8 +61,7 @@ class GroundProjector:
         pitch = np.asarray(pitch, np.float64).reshape(-1, 2)
         h = np.broadcast_to(np.asarray(height_m, np.float64), (len(pitch),))
         if self.camera is not None:
-            world = np.column_stack([pitch[:, 0], h, pitch[:, 1]])
-            return self.camera.project(world)[0]
+            return world_to_image(self.camera, pitch_to_world(pitch, h))
         ground = map_pitch_to_image(self.homography, self.lens_k, self.width, self.height, pitch)
         return ground - np.column_stack([np.zeros(len(pitch)), h * self.pixels_per_metre(ground)])
 
@@ -64,12 +71,7 @@ class GroundProjector:
         image = np.asarray(image, np.float64).reshape(-1, 2)
         h = np.broadcast_to(np.asarray(height_m, np.float64), (len(image),))
         if self.camera is not None:
-            cam = self.camera
-            d = cam.rays(image)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                s = (h - cam.centre[1]) / d[:, 1]
-            out = cam.centre[[0, 2]] + s[:, None] * d[:, [0, 2]]
-            return np.where((np.isfinite(s) & (s > 0))[:, None], out, np.nan)
+            return image_to_pitch(self.camera, image, h)
         shifted = image + np.column_stack([np.zeros(len(image)), h * self.pixels_per_metre(image)])
         return map_image_to_pitch(self.homography, self.lens_k, self.width, self.height, shifted)
 
@@ -95,7 +97,7 @@ class GroundProjector:
 
     def camera_ground(self) -> np.ndarray | None:
         """The pitch point under the camera, when there is one."""
-        return None if self.camera is None else self.camera.centre[[0, 2]].copy()
+        return None if self.camera is None else world_to_pitch(self.camera.centre)[0]
 
     def height_above(self, image: np.ndarray, pitch: np.ndarray) -> np.ndarray:
         """Height above the pitch of the point seen at each image pixel
@@ -114,13 +116,14 @@ class GroundProjector:
         """The world points of :meth:`height_above` (camera only)."""
         if self.camera is None:
             return None
+        return image_to_world_over(self.camera, image, pitch)
+
+    def to_world(self, image: np.ndarray, height_m: float | np.ndarray = 0.0) -> np.ndarray:
+        """The world points seen at image points and taken to be ``height_m``
+        above the pitch (with a homography alone, through :meth:`to_pitch`).
+        ``nan`` above the horizon."""
         image = np.asarray(image, np.float64).reshape(-1, 2)
-        pitch = np.asarray(pitch, np.float64).reshape(-1, 2)
-        cam = self.camera
-        rays = cam.rays(image)
-        normal = np.column_stack([pitch[:, 0] - cam.centre[0], np.zeros(len(pitch)), pitch[:, 1] - cam.centre[2]])
-        normal /= np.linalg.norm(normal, axis=1, keepdims=True)
-        point = np.column_stack([pitch[:, 0], np.zeros(len(pitch)), pitch[:, 1]])
-        with np.errstate(invalid="ignore", divide="ignore"):
-            s = np.einsum("ij,ij->i", point - cam.centre, normal) / np.einsum("ij,ij->i", rays, normal)
-        return cam.centre + s[:, None] * rays
+        h = np.broadcast_to(np.asarray(height_m, np.float64), (len(image),))
+        if self.camera is not None:
+            return image_to_world_at_height(self.camera, image, h)
+        return pitch_to_world(self.to_pitch(image, h), h)

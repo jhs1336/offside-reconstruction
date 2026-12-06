@@ -8,7 +8,7 @@ incident frame's teams), ``player_tracks.json`` and
 ``player_track_teams.json``, ``ball_track.json``, ``selection.json``
 (the user's corrections of the offside selection), and each 3D body
 reconstruction's ``bodies_{approach}.json`` with its meshes,
-``bodies_{approach}.glb``.
+``bodies_{approach}.glb``, and the stored world scene (``world.json``).
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
@@ -37,6 +37,7 @@ from .team_models import FrameTeamRecord, TrackTeamRecord
 from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
 from .pose_landmark_models import FrameLandmarkRecord
 from .selection_models import SelectionRecord
+from .world_models import WorldRecord
 from .incident_models import (
     AnnotationPoint,
     Annotations,
@@ -63,6 +64,7 @@ SELECTION_NAME = "selection.json"
 BALL_TRACK_NAME = "ball_track.json"
 BODIES_NAME = "bodies_{approach}.json"
 BODIES_MESH_NAME = "bodies_{approach}.glb"
+WORLD_NAME = "world.json"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -317,6 +319,14 @@ class IncidentStore:
         if not path.is_file():
             raise IncidentNotFoundError(incident_id)
         return path
+
+    def get_world(self, incident_id: str) -> WorldRecord:
+        return WorldRecord.model_validate(json.loads(self._read(incident_id, WORLD_NAME)))
+
+    def save_world(self, record: WorldRecord) -> WorldRecord:
+        """Replace the incident's stored world scene atomically."""
+        self._replace(record.incident_id, WORLD_NAME, record.model_dump_json())
+        return record
 
     def _read(self, incident_id: str, name: str) -> str:
         try:

@@ -4,13 +4,16 @@
  *
  * The backend's pitch frame and the scene's world frame are the same: x
  * along the length from the left goal line, y up, z across from the top
- * (far) touchline, in metres. A person at pitch (x, z) stands at world
- * (x, 0, z), and keeps the key they have on the frame.
+ * (far) touchline, in metres. Where the backend's world scene (`world`)
+ * has an object, its final world position is used as it is; until it has
+ * loaded, a person stands at world (x, 0, z) of their pitch point. Every
+ * object keeps the key it has on the frame.
  */
 import type { BodyGeometry } from '../bodies/glb';
 import type { OffsideRole, OffsideSelection, PitchSize, Point2, SceneCamera, Vector3 } from '../selection/selection-api';
 import { BALL_KEY, membersByKey, personColour, ROLE_COLOUR } from '../selection/selection';
 import { DEFAULT_PITCH, type PitchDimensions } from './pitch-dimensions';
+import { objectsByKey, type WorldCamera, type WorldScene } from '../world/world-api';
 
 export type IncidentView = 'camera' | 'default' | 'top' | 'sideline' | 'line';
 
@@ -36,6 +39,8 @@ export interface SceneFigure {
   readonly position: Vector3;
   /** The reconstructed body drawn instead of the simple figure. */
   readonly body: BodyGeometry | null;
+  /** Added to the body's stored mesh by the world scene's alignment (metres). */
+  readonly bodyOffset: Vector3;
   /** The body's quality score (0-1), when known. */
   readonly quality: number | null;
   /** Facing the ball (or the attacked goal without one). */
@@ -77,12 +82,16 @@ export function yawTowards(from: readonly [number, number], to: readonly [number
   return Math.atan2(to[0] - from[0], to[1] - from[1]);
 }
 
+const NO_OFFSET: Vector3 = [0, 0, 0];
+
 export function sceneFigures(
   selection: OffsideSelection,
   selectedKey: string | null,
   bodies: ReadonlyMap<string, SceneBody> | null = null,
+  world: WorldScene | null = null,
 ): SceneFigure[] {
   const members = membersByKey(selection);
+  const placed = objectsByKey(world);
   const ball = selection.ball?.pitch_m ?? null;
   const goalYaw = selection.attack.direction === 'left' ? -Math.PI / 2 : Math.PI / 2;
   return selection.people.map((p) => {
@@ -91,11 +100,15 @@ export function sceneFigures(
       ? yawTowards(p.pitch_m, ball)
       : goalYaw;
     const body = bodies?.get(p.key) ?? null;
+    // The world scene's placement, when it is of the same body (or of none).
+    const w = placed.get(p.key);
+    const own = w !== undefined && (w.body !== null) === (body !== null) ? w : null;
     const at = body !== null ? body.support : p.pitch_m;
     return {
       key: p.key,
-      position: [at[0], 0, at[1]],
+      position: own !== null ? own.position_m : [at[0], 0, at[1]],
       body: body?.geometry ?? null,
+      bodyOffset: own?.body?.scene_offset_m ?? NO_OFFSET,
       quality: body?.quality ?? null,
       rotation: [0, yaw, 0],
       colour: personColour(p),
@@ -109,10 +122,15 @@ export function sceneFigures(
 /** Balls this high (centre, m) or more are drawn off the ground. */
 const RAISED_M = 0.2;
 
-export function sceneBall(selection: OffsideSelection, selectedKey: string | null): SceneBallFigure | null {
+export function sceneBall(
+  selection: OffsideSelection,
+  selectedKey: string | null,
+  world: WorldScene | null = null,
+): SceneBallFigure | null {
   const ball = selection.ball;
   if (ball === null) return null;
-  return { position: ball.world_m, selected: selectedKey === BALL_KEY, raised: ball.height_m >= RAISED_M };
+  const position = objectsByKey(world).get(BALL_KEY)?.position_m ?? ball.world_m;
+  return { position, selected: selectedKey === BALL_KEY, raised: position[1] >= RAISED_M };
 }
 
 export interface CameraView {
@@ -130,10 +148,20 @@ const FALLBACK_DISTANCE = 60;
 
 /**
  * The view of the calibration's camera, for the scene to be seen as the
- * video sees it. The camera's forward axis in the world is the third row
- * of R (world to camera); the lens distortion and any roll are left out.
+ * video sees it: from the world scene's camera (its target on the pitch
+ * and field of view) when loaded, else from the selection's (the forward
+ * axis is the third row of R, world to camera). The lens distortion and
+ * any roll are left out.
  */
-export function sourceCameraView(camera: SceneCamera): CameraView {
+export function sourceCameraView(camera: SceneCamera, world: WorldCamera | null = null): CameraView {
+  if (world !== null && world.target_m !== null) {
+    return {
+      position: world.position_m,
+      target: world.target_m,
+      fov: world.fov_deg[1],
+      aspect: world.image_width / world.image_height,
+    };
+  }
   const [cx, cy, cz] = camera.position_m;
   const [fx, fy, fz] = camera.rotation_world_to_camera[2];
   const distance = fy < -1e-6 ? -cy / fy : FALLBACK_DISTANCE;

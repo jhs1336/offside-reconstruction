@@ -118,13 +118,15 @@ class Camera:
         d = d @ self.rotation  # R^T d, row-wise
         return d / np.linalg.norm(d, axis=1, keepdims=True)
 
-    def to_plane(self, image: np.ndarray, height_m: float = 0.0) -> np.ndarray:
+    def to_plane(self, image: np.ndarray, height_m: float | np.ndarray = 0.0) -> np.ndarray:
         """Where the rays through image pixels meet the horizontal plane
-        ``Y = height_m``: world points, ``nan`` for rays that do not reach
-        it in front of the camera (above the horizon, for the ground)."""
+        ``Y = height_m`` (one height, or one per pixel): world points,
+        ``nan`` for rays that do not reach it in front of the camera (above
+        the horizon, for the ground)."""
         d = self.rays(image)
+        h = np.broadcast_to(np.asarray(height_m, dtype=np.float64), (len(d),))
         with np.errstate(divide="ignore", invalid="ignore"):
-            s = (height_m - self.centre[1]) / d[:, 1]
+            s = (h - self.centre[1]) / d[:, 1]
         out = self.centre + s[:, None] * d
         return np.where((np.isfinite(s) & (s > 0))[:, None], out, np.nan)
 

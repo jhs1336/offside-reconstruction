@@ -34,6 +34,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..world.models import WorldTransform
+
 SCHEMA_VERSION = 1
 
 Approach = Literal["appearance", "geometric", "hybrid"]
@@ -95,6 +97,10 @@ class BodyPlacement(_Model):
     lowest_m: float
     #: Angle of the feet-to-neck line from the vertical (degrees).
     lean_deg: float | None
+    #: The body model's camera-frame mesh to the placed (world) mesh: the
+    #: calibration's rotation and centre, the scale about the centre, and
+    #: ``anchored``'s shift (``world.transform``). ``None`` in older records.
+    world_transform: WorldTransform | None = None
 
 
 class LandmarkError(_Model):

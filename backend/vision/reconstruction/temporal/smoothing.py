@@ -28,14 +28,13 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from backend.vision.calibration.camera_model.camera import Camera
+from backend.vision.world.frames import MHR_TO_CAMERA, camera_rotation_to_world, world_rotation_to_camera
 
 from ..mhr import MHR_INDEX
 from ..sam3d import BodyEstimate
 from .placement import PlacementSettings
 from .sequence import smooth_cutoff
 
-#: OpenCV camera axes from MHR's (the model head's flip).
-_FLIP = np.diag([1.0, -1.0, -1.0])
 _HIPS = (MHR_INDEX["left_hip"], MHR_INDEX["right_hip"])
 
 
@@ -76,7 +75,7 @@ def world_rotations(estimates: list[BodyEstimate], cameras: list[Camera]) -> np.
     """``(T, 3, 3)``: each body's whole rotation in world axes,
     ``R_cam^T F E(global_rot)``."""
     E = _euler_to_matrix(np.array([e.params["global_rot"] for e in estimates]))
-    return np.stack([c.rotation.T @ _FLIP @ e for c, e in zip(cameras, E)])
+    return np.stack([camera_rotation_to_world(c, MHR_TO_CAMERA @ e) for c, e in zip(cameras, E)])
 
 
 def smooth_rotations(R: np.ndarray, times: np.ndarray, cutoff_hz: float) -> np.ndarray:
@@ -102,7 +101,8 @@ def smooth_params(estimates: list[BodyEstimate], cameras: list[Camera], times: n
         out = [replace(e, params={**e.params, "body_pose": [float(v) for v in p]}) for e, p in zip(out, pose)]
     if settings.rotation_cutoff_hz is not None and len(out) > 2:
         W = smooth_rotations(world_rotations(out, cameras), times, settings.rotation_cutoff_hz)
-        g = _matrix_to_euler(np.stack([_FLIP @ c.rotation @ w for c, w in zip(cameras, W)]))
+        # The flip is its own inverse: camera axes back to MHR's.
+        g = _matrix_to_euler(np.stack([MHR_TO_CAMERA @ world_rotation_to_camera(c, w) for c, w in zip(cameras, W)]))
         out = [replace(e, params={**e.params, "global_rot": [float(v) for v in a]}) for e, a in zip(out, g)]
     return out
 

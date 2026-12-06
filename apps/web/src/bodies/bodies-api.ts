@@ -26,6 +26,7 @@
  */
 import type { Point2, Vector3 } from '../selection/selection-api';
 import { requestJson } from '../video/api';
+import type { WorldTransform } from '../world/world-api';
 
 export type BodyApproach = 'appearance' | 'geometric' | 'hybrid';
 export type PromptMode = 'worst' | 'all' | 'none';
@@ -56,6 +57,8 @@ export interface BodyPlacement {
   readonly ground_offset_m: number | null;
   readonly lowest_m: number;
   readonly lean_deg: number | null;
+  /** The model's camera-frame mesh to the placed mesh (absent in older records). */
+  readonly world_transform?: WorldTransform | null;
 }
 
 export interface LandmarkError {

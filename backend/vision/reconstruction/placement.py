@@ -44,6 +44,8 @@ from typing import Literal
 import numpy as np
 
 from backend.vision.calibration.camera_model.camera import Camera
+from backend.vision.world.frames import camera_vectors_to_world, world_to_pitch
+from backend.vision.world.transform import Similarity
 
 from .mhr import MHR_INDEX, SUPPORT
 
@@ -100,19 +102,19 @@ class PlacedBody:
     lean_deg: float
     #: Horizontal distance from ``support_pitch_m`` to the ground position.
     ground_offset_m: float | None
+    #: Camera-frame points to these world points: the calibration's
+    #: rotation and centre, the scale about the centre, then ``shift``.
+    to_world: Similarity = field(default_factory=Similarity)
+    #: The translation ``anchored`` added after scaling (zero for ``contact``).
+    shift: np.ndarray = field(default_factory=lambda: np.zeros(3))
     notes: tuple[str, ...] = field(default_factory=tuple)
-
-
-def _offsets(camera: Camera, points_cam: np.ndarray) -> np.ndarray:
-    """World offsets from the camera centre of camera-frame points: ``R^T p``."""
-    return np.asarray(points_cam, np.float64) @ camera.rotation
 
 
 def contact_scale(camera: Camera, body: CameraFrameBody, height_m: float = 0.0) -> float | None:
     """The scale about the camera centre that puts the body's lowest vertex
     at ``height_m`` above the pitch, or ``None`` when no vertex is below
     the camera (the body cannot reach that height on its rays)."""
-    lowest = float(_offsets(camera, body.vertices)[:, 1].min())
+    lowest = float(camera_vectors_to_world(camera, body.vertices)[:, 1].min())
     drop = height_m - float(camera.centre[1])
     if lowest >= -1e-9 or drop >= 0:
         return None
@@ -157,20 +159,29 @@ def place(camera: Camera, body: CameraFrameBody, mode: PlacementMode,
                                  "may be off the ground, or its feet wrong.")
     if mode == "anchored":
         scale = 1.0
-    offsets = _offsets(camera, body.vertices) * scale
-    kp_offsets = _offsets(camera, body.keypoints) * scale
-    vertices = camera.centre + offsets
-    keypoints = camera.centre + kp_offsets
+    # Camera frame -> world, then along the rays (about the camera centre).
+    to_world = Similarity.camera_to_world(camera).then(Similarity.scaling_about(camera.centre, scale))
+    vertices = to_world.apply(body.vertices)
+    keypoints = to_world.apply(body.keypoints)
+    shift = np.zeros(3)
     if mode == "anchored":
+        # Root alignment: the feet onto the ground position, the lowest point onto its height.
         assert anchor is not None
-        support = keypoints[list(SUPPORT)][:, [0, 2]].mean(axis=0)
-        shift = np.array([anchor.pitch_m[0] - support[0], height - vertices[:, 1].min(), anchor.pitch_m[1] - support[1]])
+        support = _support(keypoints)
+        shift = np.array([anchor.pitch_m[0] - support[0], height - vertices[:, 1].min(),
+                          anchor.pitch_m[1] - support[1]])
+        to_world = to_world.then(Similarity.translation_of(shift))
         vertices = vertices + shift
         keypoints = keypoints + shift
-    support = keypoints[list(SUPPORT)][:, [0, 2]].mean(axis=0)
+    support = _support(keypoints)
     offset = None if anchor is None else float(np.hypot(*(support - np.asarray(anchor.pitch_m))))
     return PlacedBody(
         mode=mode, vertices=vertices, keypoints=keypoints, scale=float(scale), contact_scale=s_contact,
         stature_m=float(scale * body.rest_height_m), support_pitch_m=(float(support[0]), float(support[1])),
         lowest_m=float(vertices[:, 1].min()), lean_deg=_lean_deg(keypoints), ground_offset_m=offset,
-        notes=tuple(notes))
+        to_world=to_world, shift=shift, notes=tuple(notes))
+
+
+def _support(keypoints: np.ndarray) -> np.ndarray:
+    """The feet's horizontal centre (ankles, heels, toes), pitch metres."""
+    return world_to_pitch(keypoints[list(SUPPORT)]).mean(axis=0)
