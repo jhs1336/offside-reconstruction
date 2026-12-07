@@ -1,0 +1,249 @@
+/* The 3D viewer: incidents | the scene and the footage | the scene's details. */
+.viewer-page__layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(280px, 340px);
+  gap: 12px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+@media (max-width: 1300px) {
+  .viewer-page__layout {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  }
+  .viewer-page__list {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 900px) {
+  .viewer-page__layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.viewer-page__incidents {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 70vh;
+  overflow: auto;
+}
+
+.viewer-page__incidents button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  text-align: left;
+  font-size: 12px;
+}
+
+.viewer-page__incidents button[aria-current='true'] {
+  outline: 2px solid #ffeb3b;
+  outline-offset: -2px;
+}
+
+.viewer-page__incident-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-page__ready {
+  color: #9ca3af;
+}
+
+.viewer-page__ready--ok,
+.viewer-page__component--ok > span {
+  color: #4ade80;
+}
+
+.viewer-page__ready--partial,
+.viewer-page__component--partial > span {
+  color: #fbbf24;
+}
+
+.viewer-page__component--missing > span {
+  color: #f87171;
+}
+
+.viewer-page__main {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.viewer-page__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 13px;
+}
+
+.viewer-page__toolbar a {
+  color: #93c5fd;
+}
+
+.viewer-page__stored {
+  color: #9ca3af;
+}
+
+/* The 3D scene and the footage side by side, the same shape. */
+.viewer-page__views {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.viewer-page__views--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 1700px) {
+  .viewer-page__views {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.viewer-page__view {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.viewer-page__view .frame-viewport-wrap {
+  position: relative;
+}
+
+.viewer-page__footage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.viewer-page__footage-controls label,
+.viewer-page__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.viewer-page__panel {
+  display: grid;
+  gap: 4px;
+}
+
+.viewer-page__section + .viewer-page__section {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  margin-top: 6px;
+}
+
+.viewer-page__plane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-page__fact {
+  display: contents;
+}
+
+.viewer-page__components,
+.viewer-page__checks {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.viewer-page__component {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 6px;
+}
+
+.viewer-page__component div {
+  display: grid;
+}
+
+.viewer-page__component div span {
+  color: #cbd5e1;
+}
+
+.viewer-page__count {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.viewer-page__check {
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-left: 3px solid #94a3b8;
+  border-radius: 4px;
+  font-size: 12px;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+button.viewer-page__check {
+  width: 100%;
+}
+
+/* Also on the buttons, over the page's button border. */
+.viewer-page__panel .viewer-page__check--warning {
+  border-left: 3px solid #f87171;
+}
+
+.viewer-page__panel .viewer-page__check--info {
+  border-left: 3px solid #fbbf24;
+}
+
+/* The 3D scene over the whole page below the app's tabs, centred, the frame's shape. */
+.viewer-page__view--expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 64px 8px 8px;
+  box-sizing: border-box;
+  background: #05070f;
+}
+
+.incident-scene__corner {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 21;
+  display: flex;
+  gap: 4px;
+}
+
+/* Below the corner's controls. */
+.incident-scene--cornered .reprojection__legend {
+  top: 44px;
+}
+
+.frame-tool .viewer-page__expand {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background: rgba(10, 12, 20, 0.7);
+}

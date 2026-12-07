@@ -72,6 +72,13 @@ def _build(store: IncidentStore, incident_id: str, approach: Approach | None, al
     ctx = selection_api._context(store, incident_id)
     if isinstance(ctx, str):
         return WorldStatus(state="unavailable", reason=ctx)
+    return assemble(store, incident_id, ctx, approach, align)[0]
+
+
+def assemble(store: IncidentStore, incident_id: str, ctx: selection_api.Context, approach: Approach | None,
+             align: AlignMode):
+    """The world scene of a ready selection context, with the selection it
+    was built from and the body record used (``None``: none)."""
     sel = selection_api._status(ctx)
     warnings: list[str] = []
     record = None
@@ -89,7 +96,7 @@ def _build(store: IncidentStore, incident_id: str, approach: Approach | None, al
     stored = _get(store.get_world, incident_id)
     return WorldStatus(state="ready", inputs=inputs, scene=scene, reprojection=reprojection,
                        stored_at=stored.created_at if stored is not None else None,
-                       stored_current=None if stored is None else stored.inputs == inputs)
+                       stored_current=None if stored is None else stored.inputs == inputs), sel, record
 
 
 # --- the reprojection check ------------------------------------------------------

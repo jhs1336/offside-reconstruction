@@ -33,6 +33,7 @@ from .bodies import BodyService
 from .bodies import router as bodies_router
 from .player_tracking import PlayerTrackingService, default_embedder
 from .player_tracking import router as player_tracking_router
+from .scene import router as scene_router
 from .selection import router as selection_router
 from .teams import router as teams_router
 from .track_corrections import router as track_corrections_router
@@ -116,6 +117,7 @@ app.include_router(contact_labels_router)
 app.include_router(pose_labels_router)
 app.include_router(pass_scan_router)
 app.include_router(world_router)
+app.include_router(scene_router)
 
 
 @app.get("/health", tags=["meta"])

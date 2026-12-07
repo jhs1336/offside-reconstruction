@@ -53,6 +53,15 @@ export function OffsidePlane({
     ],
     [x, planeWidth],
   );
+  // Its upright edges over both touchlines: the plane seen edge-on (from
+  // the side, or standing on it) is these lines, its fill having no area.
+  const edges = useMemo<[number, number, number][][]>(
+    () => [0, planeWidth].map((z) => [
+      [x, 0, z],
+      [x, planeHeight, z],
+    ]),
+    [x, planeWidth, planeHeight],
+  );
 
   return (
     <group>
@@ -69,6 +78,9 @@ export function OffsidePlane({
       {showGroundMarker ? (
         <Line points={markerPoints} color={color} lineWidth={3} />
       ) : null}
+      {edges.map((points, i) => (
+        <Line key={i} points={points} color={color} lineWidth={2} />
+      ))}
     </group>
   );
 }

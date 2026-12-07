@@ -671,6 +671,33 @@ With a full camera, the world scene is drawn back into the frame it was built fr
 
 The **Reprojection check** panel of the Offside selection view lists the people to look at and the selected person's numbers. **Show on the frame** draws each projected joint, its landmark and the line between them, coloured and styled by how far apart they are. The same overlay is available in the 3D scene's **Video camera** view (**Reprojection**). This is a consistency check: a body that cannot redraw its player is wrong somewhere, while one that can may still be at the wrong depth. The bodies were also fitted to these landmarks. Results: [`docs/experiments/world-reprojection.md`](./docs/experiments/world-reprojection.md).
 
+### The final scene and the 3D viewer
+
+The **final scene** ([`backend/api/scene.py`](./backend/api/scene.py)) is one self-contained document per incident. It holds the world scene, the selection's people, roles and ball, the bodies' meshes and the frame it shows. It also lists each part it was made from (frame, calibration, camera, detections, tracks, bodies, ball, goals, offside reference), each `ok`, `partial` or `missing` with why, and the **checks** it fails ([`world/coherence.py`](./backend/vision/world/coherence.py)): people inside each other, off the pitch, in the ground or floating, implausible statures, bodies standing far from the feet seen, players the reprojection does not redraw. A scene needs detections and a calibration; everything else is used when present and reported when missing. Bodies default to the first current reconstruction of hybrid, appearance and geometric.
+
+The **3D viewer** tab loads it and shows the reconstruction next to the footage:
+
+- **Video camera** looks through the recording camera.
+- **Free 3D** goes anywhere (double-click to orbit about a point).
+- **Top-down** and **Side-on** have no perspective, so positions and the offside plane are to scale. Side-on looks across the pitch with the plane edge-on.
+- **Along the line** stands on the plane.
+
+The plane starts at the selection's reference line and has a slider. The footage can show it through the camera's lens, with the people, their roles and the reprojection check. Click a person, the ball or a check to inspect it. **Store this scene** keeps it with a copy of its meshes.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/incidents/{id}/scene[?approach=auto\|none\|appearance\|geometric\|hybrid]` | The final scene now, with `stored_current` |
+| `POST /api/incidents/{id}/scene[?approach=]` | Build and store it (`scene.json`, `scene_bodies.glb`) |
+| `GET /api/incidents/{id}/scene/stored`, `.../scene/stored/bodies.glb` | The stored scene and its meshes |
+| `GET /api/scenes` | Every incident with what it has towards a scene |
+
+```powershell
+# Every saved incident's scene: its parts, checks and reprojection error (--store to store them)
+uv run --no-sync python -m backend.vision.evaluation final-scenes --report data/reports/final-scenes.json
+```
+
+Details and results on the saved incidents: [`docs/experiments/final-scene.md`](./docs/experiments/final-scene.md).
+
 ## Ball detection and tracking
 
 [`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.

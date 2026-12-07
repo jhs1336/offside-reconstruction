@@ -131,6 +131,12 @@ path (``world.ball``): synthetic flights through the saved incidents' real
 camera tracks, and what the saved incidents' own tracks give
 (``ball_height_benchmark``).
 
+    uv run python -m backend.vision.evaluation final-scenes [--approach auto] [--store] [--report FILE]
+
+``final-scenes`` builds every saved incident's final 3D scene (``api.scene``)
+and summarises it: its parts, its coherence checks and how well it redraws
+the frame (``final_scene_report``).
+
     uv run python -m backend.vision.evaluation pass-detection [--split valid|test] [--ball tracker|truth]
         [--stage a|ab] [--rule trajectory|interaction|combined] [--tolerance N] [--settings K=V,...]
         [--sweep "K=A,B;K2=C,D"] [--fit] [--build-poses] [--dump FILE] [--report FILE]
@@ -301,9 +307,12 @@ def main(argv: list[str] | None = None) -> int:
     from .ball_height_benchmark import add_parser as _ball_height_parser
 
     _ball_height_parser(sub)
+    from .final_scene_report import add_parser as _final_scene_parser
+
+    _final_scene_parser(sub)
     args = parser.parse_args(argv)
     if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies", "body-confidence",
-                        "ball-height"):
+                        "ball-height", "final-scenes"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

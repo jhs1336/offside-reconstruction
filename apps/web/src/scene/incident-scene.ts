@@ -20,15 +20,111 @@ import { BALL_KEY, membersByKey, personColour, ROLE_COLOUR } from '../selection/
 import { DEFAULT_PITCH, type PitchDimensions } from './pitch-dimensions';
 import { objectsByKey, type WorldCamera, type WorldScene } from '../world/world-api';
 
-export type IncidentView = 'camera' | 'default' | 'top' | 'sideline' | 'line';
+/**
+ * The ways of looking at the scene: through the recording camera (`camera`,
+ * to compare with the video), from anywhere (`free`: orbit, pan, zoom),
+ * straight down without perspective (`top`), side-on without perspective
+ * with the offside plane edge-on (`side`: every x where it is, whatever its
+ * distance), and standing on the plane at the touchline (`line`).
+ */
+export type IncidentView = 'camera' | 'free' | 'top' | 'side' | 'line';
 
 export const VIEW_LABEL: Record<IncidentView, string> = {
   camera: 'Video camera',
-  default: 'Overview',
+  free: 'Free 3D',
   top: 'Top-down',
-  sideline: 'Sideline',
+  side: 'Side-on',
   line: 'Along the line',
 };
+
+export const VIEW_HINT: Record<IncidentView, string> = {
+  camera: 'Through the recording camera: its position, rotation, focal length and lens',
+  free: 'Drag to orbit, right-drag to pan, scroll to zoom; double-click a point to orbit about it',
+  top: 'Straight down, without perspective: positions on the pitch to scale',
+  side: 'From the side, without perspective, the offside plane edge-on: every x to scale whatever its distance',
+  line: 'Standing on the offside plane at the touchline, looking along it',
+};
+
+/** Views drawn without perspective (an orthographic camera), and without orbiting. */
+export const ORTHOGRAPHIC: ReadonlySet<IncidentView> = new Set<IncidentView>(['top', 'side']);
+
+export interface ViewPreset {
+  readonly position: Vector3;
+  readonly target: Vector3;
+  /** Pixels per metre of an orthographic view (null: perspective). */
+  readonly zoom: number | null;
+}
+
+/** The side-on view spans this much of the pitch's length (m) across the canvas. */
+export const SIDE_SPAN_M = 24;
+/** And puts the pitch this far up from the bottom of the canvas (share of its height), above the buttons. */
+const SIDE_GROUND = 0.22;
+/** The top-down view leaves this much around the pitch (m). */
+const TOP_MARGIN_M = 6;
+/** Along the line: the people this near the plane (m) are the ones to see ... */
+const LINE_NEAR_M = 15;
+/** ... and the camera stands this far beyond the nearest of them, towards its touchline (m). */
+const LINE_BACK_M = 12;
+
+/**
+ * Where each view puts the camera. `side` is +1 when the recording camera
+ * is beyond the bottom touchline (z > width), -1 beyond the top: the
+ * views look from the camera's side so left and right are the video's.
+ * `size` is the canvas's, in pixels (for the orthographic zoom). `people`
+ * are the pitch points (x, z) of everyone in the scene: the free view
+ * starts over them, and along the line stands just beyond those near it.
+ */
+export function viewPreset(
+  view: Exclude<IncidentView, 'camera'>,
+  pitch: PitchDimensions,
+  lineX: number,
+  side: 1 | -1,
+  size: { readonly width: number; readonly height: number },
+  people: readonly Point2[] = [],
+): ViewPreset {
+  const L = pitch.length;
+  const W = pitch.width;
+  const cx = L / 2;
+  const cz = W / 2;
+  const x = Math.min(Math.max(lineX, 0), L);
+  const width = Math.max(size.width, 1);
+  const height = Math.max(size.height, 1);
+  // Beyond the near (camera's) touchline: +z for side 1.
+  const near = (d: number) => (side > 0 ? W + d : -d);
+  switch (view) {
+    case 'free': {
+      if (people.length === 0) return { position: [cx, 55, near(60)], target: [cx, 0, cz], zoom: null };
+      const ax = people.reduce((sum, p) => sum + p[0], 0) / people.length;
+      const az = people.reduce((sum, p) => sum + p[1], 0) / people.length;
+      return { position: [ax, 24, az + side * 40], target: [ax, 0, az], zoom: null };
+    }
+    case 'top': {
+      const zoom = Math.min(width / (L + 2 * TOP_MARGIN_M), height / (W + 2 * TOP_MARGIN_M));
+      // A hair towards the camera's side, so its touchline is at the bottom of the screen.
+      return { position: [cx, 150, cz + side * 0.001], target: [cx, 0, cz], zoom };
+    }
+    case 'side': {
+      const zoom = width / SIDE_SPAN_M;
+      const y = (height / zoom) * (0.5 - SIDE_GROUND);
+      return { position: [x, y, near(120)], target: [x, y, cz], zoom };
+    }
+    case 'line': {
+      const zs = people.filter((p) => Math.abs(p[0] - x) <= LINE_NEAR_M).map((p) => p[1]);
+      // Beyond the touchline at most, nearer when everyone near the line is further away.
+      const z = zs.length === 0
+        ? near(8)
+        : side > 0
+          ? Math.min(Math.max(...zs) + LINE_BACK_M, W + 8)
+          : Math.max(Math.min(...zs) - LINE_BACK_M, -8);
+      return { position: [x, 1.8, z], target: [x, 1.2, near(-W - 16)], zoom: null };
+    }
+  }
+}
+
+/** Which side of the pitch the recording camera is on (+1: beyond the bottom touchline). */
+export function cameraSide(cameraZ: number | null, pitch: PitchDimensions): 1 | -1 {
+  return cameraZ === null || cameraZ >= pitch.width / 2 ? 1 : -1;
+}
 
 /** A reconstructed body (`bodies`): its mesh in world metres, where its feet are, and its quality score. */
 export interface SceneBody {
@@ -204,4 +300,18 @@ export function sourceCameraView(camera: SceneCamera, world: WorldCamera | null 
     fov: (2 * Math.atan(camera.image_height / 2 / camera.focal_px) * 180) / Math.PI,
     aspect: camera.image_width / camera.image_height,
   };
+}
+
+/**
+ * The bodies of a world scene as scene bodies, by person key: each object's
+ * mesh (by its name in the scene's GLB), at its placed feet, with its quality.
+ */
+export function worldBodies(world: WorldScene | null, meshes: ReadonlyMap<string, BodyGeometry> | null): Map<string, SceneBody> | null {
+  if (world === null || meshes === null) return null;
+  const out = new Map<string, SceneBody>();
+  for (const o of world.objects) {
+    const geometry = o.body ? meshes.get(o.body.mesh) : undefined;
+    if (o.body && geometry) out.set(o.key, { geometry, support: o.pitch_m, quality: o.body.quality ?? null });
+  }
+  return out;
 }

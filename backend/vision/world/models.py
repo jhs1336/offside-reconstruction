@@ -668,3 +668,24 @@ class WorldScene(_Model):
 
     def object(self, key: str) -> WorldObject | None:
         return next((o for o in self.objects if o.key == key), None)
+
+
+# --- coherence ---------------------------------------------------------------------
+
+#: ``warning``: very likely a mistake in the scene; ``info``: worth a look.
+CheckSeverity = Literal["warning", "info"]
+CheckKind = Literal["overlap", "off_pitch", "below_ground", "floating", "stature", "body_offset",
+                    "reprojection", "ball_height", "ball_unknown", "camera"]
+
+
+class SceneCheck(_Model):
+    """One thing in the scene that does not fit with the rest
+    (``world.coherence``): rules of thumb, not measured error rates."""
+
+    kind: CheckKind
+    severity: CheckSeverity
+    #: The objects concerned (``camera`` for the recording camera).
+    keys: list[str]
+    #: The measured value the rule compared (metres, or a count), when one.
+    value: float | None = None
+    detail: str

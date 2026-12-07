@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
-import { Html, Line, OrbitControls, PerspectiveCamera } from '@react-three/drei';
+import { Html, Line, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei';
+import type { OrthographicCamera as OrthographicCameraImpl } from 'three';
+import { OffsidePlane } from './OffsidePlane';
 import { Pitch } from './Pitch';
 import { Goal } from './Goal';
 import { WorldGoals } from './WorldGoals';
@@ -10,20 +12,23 @@ import { Player, DEFAULT_PLAYER_HEIGHT } from './Player';
 import { Ball } from './Ball';
 import { BodyMesh } from '../bodies/BodyMesh';
 import { LEVEL_COLOUR, LEVEL_LABEL, LEVEL_MARK, LEVELS, type Thresholds } from '../bodies/confidence';
-import { cameraPresetFor } from './camera-presets';
 import type { PitchDimensions } from './pitch-dimensions';
 import {
+  cameraSide,
+  ORTHOGRAPHIC,
   sceneBall,
   sceneFigures,
   scenePitch,
   sourceCameraView,
+  viewPreset,
+  VIEW_HINT,
   VIEW_LABEL,
   type CameraView,
   type IncidentView,
   type SceneBody,
   type SceneFigure,
 } from './incident-scene';
-import type { OffsideSelection } from '../selection/selection-api';
+import type { OffsideSelection, Point2 } from '../selection/selection-api';
 import type { SceneReprojection, WorldScene } from '../world/world-api';
 import { ReprojectionLegend, ReprojectionOverlay } from '../world/ReprojectionOverlay';
 import { BALL_COLOUR, BALL_KEY, ROLE_TAG } from '../selection/selection';
@@ -47,6 +52,16 @@ interface IncidentSceneProps {
   readonly frameSrc?: string | null;
   /** The scene drawn back into the frame: shown over the recording camera's view on demand. */
   readonly reprojection?: SceneReprojection | null;
+  /** World x of an offside plane to draw (null: none). The side-on and along-the-line views stand on it. */
+  readonly plane?: number | null;
+  /** Name every person, or only those with a role (and the selected and hovered one). */
+  readonly labels?: 'roles' | 'all';
+  /** The view to open in (default: the video camera when there is one, else free). */
+  readonly initialView?: IncidentView;
+  /** The most of the page's height the scene may take (CSS), its width following the frame's shape. */
+  readonly fitHeight?: string;
+  /** Controls drawn in the scene's top-right corner (above the reprojection legend). */
+  readonly corner?: ReactNode;
 }
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
@@ -55,61 +70,114 @@ const CLICK_SLOP_PX = 4;
 const DEFAULT_FOV = 45;
 const DOUBLE_SIDE = 2;
 
+/** A double-clicked point: the orbit turns about it from then on. */
+interface Focus {
+  readonly point: readonly [number, number, number];
+  readonly nonce: number;
+}
+
 function IncidentCameraRig({
   pitch,
   view,
   nonce,
   source,
   lineX,
+  side,
+  people,
   locked,
+  focus,
 }: {
   readonly pitch: PitchDimensions;
   readonly view: IncidentView;
   readonly nonce: number;
   readonly source: CameraView | null;
   readonly lineX: number;
+  readonly side: 1 | -1;
+  /** Everyone's pitch point (x, z), read when a view is applied. */
+  readonly people: readonly Point2[];
   /** Looking through the recording camera: no orbiting. */
   readonly locked: boolean;
+  readonly focus: Focus | null;
 }) {
-  const { camera } = useThree();
+  const camera = useThree((state) => state.camera);
+  const size = useThree((state) => state.size);
+  // Read when a view is applied: resizing the canvas does not reset the view.
+  const sizeNow = useRef(size);
+  // Likewise people moving (a correction) does not move the view.
+  const peopleNow = useRef(people);
+  useEffect(() => {
+    sizeNow.current = size;
+    peopleNow.current = people;
+  }, [size, people]);
+  // An orthographic view keeps showing the same span when the canvas
+  // changes size (filling the page and back): its zoom is pixels per metre.
+  const shownWidth = useRef(size.width);
+  useEffect(() => {
+    const before = shownWidth.current;
+    shownWidth.current = size.width;
+    if (before > 0 && size.width > 0 && before !== size.width && (camera as OrthographicCameraImpl).isOrthographicCamera) {
+      Object.assign(camera, { zoom: camera.zoom * (size.width / before) });
+      camera.updateProjectionMatrix();
+    }
+  }, [size.width, camera]);
   const controls = useRef<OrbitControlsImpl | null>(null);
   const cx = pitch.length / 2;
   const cz = pitch.width / 2;
+  const orthographic = ORTHOGRAPHIC.has(view);
 
   useEffect(() => {
     let position: readonly [number, number, number];
     let target: readonly [number, number, number];
+    let zoom: number | null = null;
     if (view === 'camera' && source !== null) {
       ({ position, target } = source);
     } else {
-      const preset = cameraPresetFor(
-        view === 'line' ? 'offside' : view === 'camera' ? 'default' : view,
-        pitch,
-        lineX,
-      );
-      ({ position, target } = preset);
+      ({ position, target, zoom } = viewPreset(view === 'camera' ? 'free' : view, pitch, lineX, side, sizeNow.current, peopleNow.current));
     }
     camera.position.set(position[0], position[1], position[2]);
+    if (zoom !== null && (camera as OrthographicCameraImpl).isOrthographicCamera) {
+      // Pixels per metre: the orthographic camera's scale.
+      Object.assign(camera, { zoom });
+      camera.updateProjectionMatrix();
+    }
     if (controls.current) {
       controls.current.target.set(target[0], target[1], target[2]);
       controls.current.update();
     } else {
       camera.lookAt(target[0], target[1], target[2]);
     }
-    // nonce: the same view re-applies on a repeat click.
-  }, [view, nonce, source, lineX, pitch, camera]);
+    // nonce: the same view re-applies on a repeat click. camera: switching
+    // between perspective and orthographic puts the new camera in place.
+  }, [view, nonce, source, lineX, side, pitch, camera]);
+
+  // Orbit about the double-clicked point, the camera keeping its offset from it.
+  useEffect(() => {
+    const c = controls.current;
+    if (focus === null || c === null) return;
+    const [x, y, z] = focus.point;
+    const dx = x - c.target.x;
+    const dy = y - c.target.y;
+    const dz = z - c.target.z;
+    c.target.set(x, y, z);
+    camera.position.set(camera.position.x + dx, camera.position.y + dy, camera.position.z + dz);
+    c.update();
+  }, [focus, camera]);
 
   return (
     <OrbitControls
       ref={controls}
       makeDefault
       enabled={!locked}
+      // Top-down and side-on stay so: pan and zoom only.
+      enableRotate={!orthographic}
       enableDamping
       target={[cx, 0, cz]}
       minPolarAngle={0}
-      maxPolarAngle={Math.PI / 2 - 0.02}
+      maxPolarAngle={view === 'side' ? Math.PI / 2 : Math.PI / 2 - 0.02}
       minDistance={2}
       maxDistance={400}
+      minZoom={1}
+      maxZoom={400}
     />
   );
 }
@@ -142,6 +210,7 @@ function Figure({
   onHover,
   highlight,
   thresholds,
+  named,
 }: {
   readonly figure: SceneFigure;
   readonly hovered: boolean;
@@ -149,6 +218,8 @@ function Figure({
   readonly onHover: (key: string | null) => void;
   readonly highlight: boolean;
   readonly thresholds?: Thresholds;
+  /** Always name them (else only with a role, selected or hovered). */
+  readonly named: boolean;
 }) {
   // The rings go on the pitch under the person as drawn: their reconstructed
   // body's feet (wherever its reconstruction put it), else their ground position.
@@ -206,7 +277,7 @@ function Figure({
           className={figure.selected ? 'scene-label scene-label--selected' : 'scene-label'}
           style={{
             borderColor: figure.roleColour ?? figure.colour,
-            display: figure.role !== null || figure.selected || hovered ? undefined : 'none',
+            display: named || figure.role !== null || figure.selected || hovered ? undefined : 'none',
           }}
         >
           <span className="scene-label__id">{figure.airborne ? `${tag} · in the air` : tag}</span>
@@ -249,6 +320,11 @@ export function IncidentScene({
   world = null,
   frameSrc = null,
   reprojection = null,
+  plane = null,
+  labels = 'roles',
+  initialView,
+  fitHeight = '68vh',
+  corner = null,
 }: IncidentSceneProps) {
   const pitch = useMemo(() => scenePitch(selection.dimensions), [selection.dimensions]);
   const figures = useMemo(
@@ -262,9 +338,10 @@ export function IncidentScene({
   const sourceKey = computed === null ? '' : JSON.stringify(computed);
   const source = useMemo(() => (sourceKey === '' ? null : (JSON.parse(sourceKey) as CameraView)), [sourceKey]);
   const [view, setView] = useState<{ view: IncidentView; nonce: number }>(() => ({
-    view: source !== null ? 'camera' : 'default',
+    view: initialView ?? (source !== null ? 'camera' : 'free'),
     nonce: 0,
   }));
+  const [focus, setFocus] = useState<Focus | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [showCamera, setShowCamera] = useState(true);
   const [lens, setLens] = useState(true);
@@ -280,27 +357,50 @@ export function IncidentScene({
   // In frame pixels (lens included): lines up only at the camera's own pose.
   const reprojecting = looking && !orbit && showReprojection && reprojection !== null && worldCamera !== null;
   const goals = world?.goals ?? [];
-  const lineX = selection.line?.x_m ?? pitch.length / 2;
+  const lineX = plane ?? selection.line?.x_m ?? pitch.length / 2;
+  const side = cameraSide(worldCamera?.position_m[2] ?? selection.camera?.position_m[2] ?? null, pitch);
   // The video camera's field of view; the others use the default.
   const fov = view.view === 'camera' && source !== null ? source.fov : DEFAULT_FOV;
-  const views: IncidentView[] = source !== null ? ['camera', 'default', 'top', 'sideline', 'line'] : ['default', 'top', 'sideline', 'line'];
+  const orthographic = ORTHOGRAPHIC.has(view.view);
+  // The recording camera over the scene: from free and top-down (side-on and along the line, its rays cross the sky).
+  const cameraShown = view.view === 'free' || view.view === 'top';
+  const peoplePoints = useMemo(() => figures.map((f) => [f.position[0], f.position[2]] as const), [figures]);
+  const views: IncidentView[] = source !== null ? ['camera', 'free', 'top', 'side', 'line'] : ['free', 'top', 'side', 'line'];
+  // Double-click: orbit about that point (not through the recording camera, which stays put).
+  const refocus = (event: ThreeEvent<MouseEvent>) => {
+    if (looking && !orbit) return;
+    event.stopPropagation();
+    setFocus((prev) => ({ point: [event.point.x, event.point.y, event.point.z], nonce: (prev?.nonce ?? 0) + 1 }));
+  };
 
   return (
     <div
       // Reprojecting: the floating name labels would cover the joints.
-      className={reprojecting ? 'incident-scene incident-scene--reprojecting' : 'incident-scene'}
+      className={[
+        'incident-scene',
+        reprojecting ? 'incident-scene--reprojecting' : null,
+        corner !== null ? 'incident-scene--cornered' : null,
+      ]
+        .filter(Boolean)
+        .join(' ')}
       // The frame's shape exactly, also when the height limit binds: the virtual camera needs it.
       style={{
         aspectRatio: String(aspect),
-        width: `min(100%, calc(68vh * ${aspect}))`,
+        width: `min(100%, calc(${fitHeight} * ${aspect}))`,
+        maxHeight: fitHeight,
         cursor: hovered ? 'pointer' : undefined,
       }}
     >
       <Canvas shadows dpr={[1, 2]} frameloop={active ? 'always' : 'never'}>
-        <PerspectiveCamera makeDefault fov={fov} near={0.1} far={1000} position={[pitch.length / 2, 55, pitch.width + 60]} />
+        {orthographic ? (
+          <OrthographicCamera key="orthographic" makeDefault near={0.1} far={1000} position={[pitch.length / 2, 150, pitch.width / 2]} />
+        ) : (
+          <PerspectiveCamera key="perspective" makeDefault fov={fov} near={0.1} far={1000} position={[pitch.length / 2, 55, pitch.width + 60]} />
+        )}
         <color attach="background" args={['#0b1020']} />
         <ambientLight intensity={0.6} />
         <directionalLight position={[pitch.length / 2 + 40, 80, pitch.width / 2 - 80]} intensity={1.1} castShadow />
+        <group onDoubleClick={refocus}>
         <Pitch dimensions={pitch} />
         {goals.length > 0 ? (
           <WorldGoals goals={goals} />
@@ -310,7 +410,7 @@ export function IncidentScene({
             <Goal dimensions={pitch} end="far" />
           </>
         )}
-        {worldCamera !== null && showCamera && view.view !== 'camera' ? <RecordingCamera camera={worldCamera} /> : null}
+        {worldCamera !== null && showCamera && cameraShown ? <RecordingCamera camera={worldCamera} /> : null}
         {figures.map((f) => (
           <Figure
             key={f.key}
@@ -320,6 +420,7 @@ export function IncidentScene({
             onHover={setHovered}
             highlight={highlightUncertain}
             thresholds={thresholds}
+            named={labels === 'all'}
           />
         ))}
         {ball !== null ? (
@@ -371,13 +472,18 @@ export function IncidentScene({
             </Html>
           </group>
         ) : null}
+        </group>
+        {plane !== null ? <OffsidePlane dimensions={pitch} x={plane} /> : null}
         <IncidentCameraRig
           pitch={pitch}
           view={view.view}
           nonce={view.nonce}
           source={source}
           lineX={lineX}
+          side={side}
+          people={peoplePoints}
           locked={looking && !orbit}
+          focus={focus}
         />
         {looking ? <VirtualCamera camera={worldCamera} lens={lens} follow={!orbit} /> : null}
       </Canvas>
@@ -403,12 +509,14 @@ export function IncidentScene({
         </>
       ) : null}
       {highlightUncertain && bodies !== null && bodies.size > 0 ? <ConfidenceLegend /> : null}
+      {corner !== null ? <div className="incident-scene__corner">{corner}</div> : null}
       <div className="incident-scene__bar">
         <div className="incident-scene__views" role="group" aria-label="3D views">
           {views.map((v) => (
             <button
               key={v}
               type="button"
+              title={VIEW_HINT[v]}
               aria-pressed={view.view === v}
               onClick={() => setView((prev) => ({ view: v, nonce: prev.nonce + 1 }))}
             >
@@ -465,7 +573,7 @@ export function IncidentScene({
                 Orbit
               </label>
             </>
-          ) : worldCamera !== null ? (
+          ) : worldCamera !== null && cameraShown ? (
             <label>
               <input type="checkbox" checked={showCamera} onChange={(e) => setShowCamera(e.target.checked)} />
               Recording camera

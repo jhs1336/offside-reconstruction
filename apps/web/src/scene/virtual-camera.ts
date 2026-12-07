@@ -178,3 +178,30 @@ void main() {
   gl_FragColor = texture2D(tDiffuse, src);
 }
 `;
+
+/**
+ * An undistorted pixel (the pinhole render's, `renderPixel`) moved through
+ * the lens into the frame: the inverse of `lensSource`'s division model
+ * (r_u = r_d / (1 + k r_d² / s²) about the frame centre). Null where the
+ * lens folds back (a strong barrel lens, far outside the frame).
+ */
+export function distortPixel(pixel: readonly [number, number], k: FrameIntrinsics): [number, number] | null {
+  const cx = k.width / 2;
+  const cy = k.height / 2;
+  const dx = pixel[0] - cx;
+  const dy = pixel[1] - cy;
+  const ru = Math.hypot(dx, dy);
+  if (k.lensK === 0 || ru === 0) return [pixel[0], pixel[1]];
+  const s2 = (k.width * k.width + k.height * k.height) / 4;
+  const a = (k.lensK * ru) / s2;
+  const disc = 1 - 4 * a * ru;
+  if (disc < 0) return null;
+  const rd = (1 - Math.sqrt(disc)) / (2 * a);
+  return [cx + (dx * rd) / ru, cy + (dy * rd) / ru];
+}
+
+/** A world point's pixel in the video frame (lens included). Null behind the camera. */
+export function framePixel(camera: WorldCamera, point: Vector3): [number, number] | null {
+  const p = renderPixel(camera, point);
+  return p === null ? null : distortPixel(p, intrinsicsOf(camera));
+}

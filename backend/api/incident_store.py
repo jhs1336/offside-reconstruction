@@ -38,6 +38,7 @@ from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackP
 from .pose_landmark_models import FrameLandmarkRecord
 from .selection_models import SelectionRecord
 from .world_models import WorldRecord
+from .scene_models import FinalSceneRecord
 from .incident_models import (
     AnnotationPoint,
     Annotations,
@@ -65,6 +66,8 @@ BALL_TRACK_NAME = "ball_track.json"
 BODIES_NAME = "bodies_{approach}.json"
 BODIES_MESH_NAME = "bodies_{approach}.glb"
 WORLD_NAME = "world.json"
+SCENE_NAME = "scene.json"
+SCENE_MESH_NAME = "scene_bodies.glb"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
 
 
@@ -327,6 +330,33 @@ class IncidentStore:
         """Replace the incident's stored world scene atomically."""
         self._replace(record.incident_id, WORLD_NAME, record.model_dump_json())
         return record
+
+    def get_final_scene(self, incident_id: str) -> FinalSceneRecord:
+        return FinalSceneRecord.model_validate(json.loads(self._read(incident_id, SCENE_NAME)))
+
+    def save_final_scene(self, record: FinalSceneRecord, meshes_glb: bytes | None) -> FinalSceneRecord:
+        """Replace the incident's final scene: a copy of its bodies' meshes
+        first (removed when it has none), then the scene, each atomically,
+        so a later reconstruction does not change the stored scene."""
+        with self._lock:
+            folder = self._folder(record.incident_id)
+            if not (folder / RECORD_NAME).is_file():
+                raise IncidentNotFoundError(record.incident_id)
+            path = folder / SCENE_MESH_NAME
+            if meshes_glb is None:
+                path.unlink(missing_ok=True)
+            else:
+                temp = path.with_suffix(".glb.tmp")
+                temp.write_bytes(meshes_glb)
+                os.replace(temp, path)
+        self._replace(record.incident_id, SCENE_NAME, record.model_dump_json())
+        return record
+
+    def final_scene_mesh_path(self, incident_id: str) -> Path:
+        path = self._folder(incident_id) / SCENE_MESH_NAME
+        if not path.is_file():
+            raise IncidentNotFoundError(incident_id)
+        return path
 
     def _read(self, incident_id: str, name: str) -> str:
         try:
