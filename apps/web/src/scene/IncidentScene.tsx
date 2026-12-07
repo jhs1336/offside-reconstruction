@@ -3,6 +3,9 @@ import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Html, Line, OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { Pitch } from './Pitch';
 import { Goal } from './Goal';
+import { WorldGoals } from './WorldGoals';
+import { RecordingCamera } from './RecordingCamera';
+import { VirtualCamera } from './VirtualCamera';
 import { Player, DEFAULT_PLAYER_HEIGHT } from './Player';
 import { Ball } from './Ball';
 import { BodyMesh } from '../bodies/BodyMesh';
@@ -39,6 +42,8 @@ interface IncidentSceneProps {
   readonly thresholds?: Thresholds;
   /** The backend's world scene: where every object is drawn, once loaded. */
   readonly world?: WorldScene | null;
+  /** The video frame, to compare with the scene seen through the recording camera. */
+  readonly frameSrc?: string | null;
 }
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
@@ -53,12 +58,15 @@ function IncidentCameraRig({
   nonce,
   source,
   lineX,
+  locked,
 }: {
   readonly pitch: PitchDimensions;
   readonly view: IncidentView;
   readonly nonce: number;
   readonly source: CameraView | null;
   readonly lineX: number;
+  /** Looking through the recording camera: no orbiting. */
+  readonly locked: boolean;
 }) {
   const { camera } = useThree();
   const controls = useRef<OrbitControlsImpl | null>(null);
@@ -92,6 +100,7 @@ function IncidentCameraRig({
     <OrbitControls
       ref={controls}
       makeDefault
+      enabled={!locked}
       enableDamping
       target={[cx, 0, cz]}
       minPolarAngle={0}
@@ -235,6 +244,7 @@ export function IncidentScene({
   highlightUncertain = false,
   thresholds,
   world = null,
+  frameSrc = null,
 }: IncidentSceneProps) {
   const pitch = useMemo(() => scenePitch(selection.dimensions), [selection.dimensions]);
   const figures = useMemo(
@@ -252,21 +262,47 @@ export function IncidentScene({
     nonce: 0,
   }));
   const [hovered, setHovered] = useState<string | null>(null);
+  const [showCamera, setShowCamera] = useState(true);
+  const [lens, setLens] = useState(true);
+  const [videoOpacity, setVideoOpacity] = useState(0);
+  const [difference, setDifference] = useState(false);
+  const [orbit, setOrbit] = useState(false);
+  // Through the recording camera exactly (rotation, principal point, lens) once the world scene has it.
+  const looking = view.view === 'camera' && worldCamera !== null;
+  // The video lines up with the render only at the camera's own pose: not while orbiting.
+  const comparing = looking && !orbit && frameSrc !== null;
+  const videoShown = comparing && (difference || videoOpacity > 0);
+  const goals = world?.goals ?? [];
   const lineX = selection.line?.x_m ?? pitch.length / 2;
   // The video camera's field of view; the others use the default.
   const fov = view.view === 'camera' && source !== null ? source.fov : DEFAULT_FOV;
   const views: IncidentView[] = source !== null ? ['camera', 'default', 'top', 'sideline', 'line'] : ['default', 'top', 'sideline', 'line'];
 
   return (
-    <div className="incident-scene" style={{ aspectRatio: String(aspect), cursor: hovered ? 'pointer' : undefined }}>
+    <div
+      className="incident-scene"
+      // The frame's shape exactly, also when the height limit binds: the virtual camera needs it.
+      style={{
+        aspectRatio: String(aspect),
+        width: `min(100%, calc(68vh * ${aspect}))`,
+        cursor: hovered ? 'pointer' : undefined,
+      }}
+    >
       <Canvas shadows dpr={[1, 2]} frameloop={active ? 'always' : 'never'}>
         <PerspectiveCamera makeDefault fov={fov} near={0.1} far={1000} position={[pitch.length / 2, 55, pitch.width + 60]} />
         <color attach="background" args={['#0b1020']} />
         <ambientLight intensity={0.6} />
         <directionalLight position={[pitch.length / 2 + 40, 80, pitch.width / 2 - 80]} intensity={1.1} castShadow />
         <Pitch dimensions={pitch} />
-        <Goal dimensions={pitch} end="near" />
-        <Goal dimensions={pitch} end="far" />
+        {goals.length > 0 ? (
+          <WorldGoals goals={goals} />
+        ) : (
+          <>
+            <Goal dimensions={pitch} end="near" />
+            <Goal dimensions={pitch} end="far" />
+          </>
+        )}
+        {worldCamera !== null && showCamera && view.view !== 'camera' ? <RecordingCamera camera={worldCamera} /> : null}
         {figures.map((f) => (
           <Figure
             key={f.key}
@@ -327,20 +363,84 @@ export function IncidentScene({
             </Html>
           </group>
         ) : null}
-        <IncidentCameraRig pitch={pitch} view={view.view} nonce={view.nonce} source={source} lineX={lineX} />
+        <IncidentCameraRig
+          pitch={pitch}
+          view={view.view}
+          nonce={view.nonce}
+          source={source}
+          lineX={lineX}
+          locked={looking && !orbit}
+        />
+        {looking ? <VirtualCamera camera={worldCamera} lens={lens} follow={!orbit} /> : null}
       </Canvas>
+      {videoShown ? (
+        <img
+          className="incident-scene__video"
+          src={frameSrc}
+          alt=""
+          // Difference: the whole frame against the render (black where they agree).
+          style={difference ? { opacity: 1, mixBlendMode: 'difference' } : { opacity: videoOpacity }}
+        />
+      ) : null}
       {highlightUncertain && bodies !== null && bodies.size > 0 ? <ConfidenceLegend /> : null}
-      <div className="incident-scene__views" role="group" aria-label="3D views">
-        {views.map((v) => (
-          <button
-            key={v}
-            type="button"
-            aria-pressed={view.view === v}
-            onClick={() => setView((prev) => ({ view: v, nonce: prev.nonce + 1 }))}
-          >
-            {VIEW_LABEL[v]}
-          </button>
-        ))}
+      <div className="incident-scene__bar">
+        <div className="incident-scene__views" role="group" aria-label="3D views">
+          {views.map((v) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={view.view === v}
+              onClick={() => setView((prev) => ({ view: v, nonce: prev.nonce + 1 }))}
+            >
+              {VIEW_LABEL[v]}
+            </button>
+          ))}
+        </div>
+        <div className="incident-scene__compare" role="group" aria-label="Recording camera">
+          {looking ? (
+            <>
+              {frameSrc !== null ? (
+                <>
+                  <label title={orbit ? 'Turn Orbit off to compare: the video lines up only at the camera' : undefined}>
+                    Video
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={videoOpacity}
+                      disabled={!comparing || difference}
+                      aria-label="Video over the render"
+                      onChange={(e) => setVideoOpacity(Number(e.target.value))}
+                    />
+                  </label>
+                  <label title="The video against the render: black where they agree">
+                    <input
+                      type="checkbox"
+                      checked={difference}
+                      disabled={!comparing}
+                      onChange={(e) => setDifference(e.target.checked)}
+                    />
+                    Difference
+                  </label>
+                </>
+              ) : null}
+              <label title="The calibration's lens distortion, applied after rendering">
+                <input type="checkbox" checked={lens} onChange={(e) => setLens(e.target.checked)} />
+                Lens
+              </label>
+              <label title="Orbit from the recording camera; turn off to go back to its exact view">
+                <input type="checkbox" checked={orbit} onChange={(e) => setOrbit(e.target.checked)} />
+                Orbit
+              </label>
+            </>
+          ) : worldCamera !== null ? (
+            <label>
+              <input type="checkbox" checked={showCamera} onChange={(e) => setShowCamera(e.target.checked)} />
+              Recording camera
+            </label>
+          ) : null}
+        </div>
       </div>
     </div>
   );

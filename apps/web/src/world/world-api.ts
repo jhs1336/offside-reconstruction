@@ -1,7 +1,8 @@
 /**
  * Client for the world scene (the backend's `world`): every object of the
- * incident (people, their reconstructed bodies, the ball, the camera) in
- * the one world frame of the 3D scene, with how each got there.
+ * incident (people, their reconstructed bodies, the ball, the goals, the
+ * recording camera) in the one world frame of the 3D scene, with how each
+ * got there.
  *
  * World metres: x along the length from the left goal line, y up, z across
  * from the top touchline; a pitch point (x, z) is world (x, 0, z). Each
@@ -26,8 +27,28 @@ export interface WorldTransform {
   readonly translation: Vector3;
 }
 
+/** What the recording camera sees: the rays through the frame's corners and the pitch inside the frame (lens included). */
+export interface CameraFrustum {
+  /** Unit world directions through the corners: top-left, top-right, bottom-right, bottom-left. */
+  readonly corner_rays: readonly Vector3[];
+  /** Where each corner's ray meets the pitch (null: above the horizon). */
+  readonly corner_pitch_m: readonly (Point2 | null)[];
+  /** The pitch plane inside the frame, cut to the pitch and `footprint_margin_m` round it: pitch (x, z). */
+  readonly footprint_m: readonly Point2[];
+  readonly footprint_margin_m: number;
+  readonly horizon_in_frame: boolean;
+}
+
+/**
+ * The recording camera (the calibration's). A world point P is at
+ * p = R (P - C) in OpenCV camera axes (x right, y down, z forward), at the
+ * undistorted pixel (focal p.x / p.z + cx, focal p.y / p.z + cy), and the
+ * lens (division model about the frame centre o, s half the diagonal) puts
+ * a frame pixel d at the undistorted o + (d - o) / (1 + k |(d - o) / s|²).
+ */
 export interface WorldCamera {
   readonly position_m: Vector3;
+  /** R: world axes to camera axes (rows: the camera's right, down and forward in the world). */
   readonly rotation_world_to_camera: Matrix3;
   readonly forward: Vector3;
   readonly up: Vector3;
@@ -39,6 +60,51 @@ export interface WorldCamera {
   readonly image_height: number;
   readonly lens_k: number;
   readonly fov_deg: readonly [number, number];
+  /** Null in older records: the frame centre. */
+  readonly principal_point_px?: Point2 | null;
+  readonly lens_model?: 'division';
+  readonly pan_deg?: number | null;
+  readonly tilt_deg?: number | null;
+  readonly roll_deg?: number | null;
+  readonly frustum?: CameraFrustum | null;
+}
+
+/** One bar of a goal: a cylinder along a centreline. */
+export interface GoalMember {
+  readonly name: string;
+  readonly kind: 'post' | 'crossbar' | 'support';
+  readonly a_m: Vector3;
+  readonly b_m: Vector3;
+  readonly diameter_m: number;
+  /** Fixed by the Laws of the Game (posts, crossbar); false: assumed (the net's supports). */
+  readonly standard: boolean;
+}
+
+export interface GoalNetPanel {
+  readonly name: 'roof' | 'back' | 'side_top' | 'side_bottom';
+  readonly corners_m: readonly Vector3[];
+}
+
+/** The net (assumed: a box from the back of the posts and crossbar). */
+export interface GoalNet {
+  readonly depth_top_m: number;
+  readonly depth_bottom_m: number;
+  readonly mesh_m: number;
+  readonly panels: readonly GoalNetPanel[];
+  /** The strings: segments in world metres. */
+  readonly lines: readonly (readonly [Vector3, Vector3])[];
+}
+
+/** A goal anchored to the pitch: on its goal line, centred across the width, the net away from the pitch. */
+export interface WorldGoal {
+  readonly side: 'left' | 'right';
+  readonly goal_line_x_m: number;
+  readonly centre_m: Vector3;
+  readonly outward: Vector3;
+  readonly width_m: number;
+  readonly height_m: number;
+  readonly members: readonly GoalMember[];
+  readonly net: GoalNet;
 }
 
 export interface RootAlignment {
@@ -204,6 +270,8 @@ export interface WorldScene {
   readonly dimensions: PitchSize;
   readonly projection: 'camera' | 'homography';
   readonly camera: WorldCamera | null;
+  /** Both goals, from the pitch's dimensions (missing in older records). */
+  readonly goals?: readonly WorldGoal[];
   readonly align: AlignMode;
   readonly approach: BodyApproach | null;
   readonly objects: readonly WorldObject[];

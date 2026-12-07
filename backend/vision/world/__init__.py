@@ -1,6 +1,8 @@
 """The shared world frame: the coordinate frames and the conversions
 between them (``frames``), similarity transforms (``transform``), and the
-incident's objects put in the world (``models``; built by ``scene``).
+incident's objects put in the world (``models``; built by ``scene``):
+people (``people``), the ball (``ball``), the goals (``goals``) and the
+recording camera (``camera``).
 
 ``scene`` is not imported here: it depends on ``ground_positions``, which
 uses ``frames``. Import it as ``backend.vision.world.scene``.

@@ -46,6 +46,13 @@ def test_world_scene(client: TestClient) -> None:  # noqa: F811
     assert body["state"] == "ready" and body["stored_at"] is None
     scene = body["scene"]
     assert scene["projection"] == "camera" and scene["approach"] is None and scene["camera"]["target_m"] is not None
+    # Both goals, from the pitch's dimensions, and the camera's frustum.
+    goals = scene["goals"]
+    assert [g["side"] for g in goals] == ["left", "right"]
+    assert goals[1]["goal_line_x_m"] == scene["dimensions"]["length"] and goals[0]["net"]["lines"]
+    camera = scene["camera"]
+    assert camera["principal_point_px"] == [camera["image_width"] / 2, camera["image_height"] / 2]
+    assert len(camera["frustum"]["corner_rays"]) == 4 and len(camera["frustum"]["footprint_m"]) >= 3
     objects = {o["key"]: o for o in scene["objects"]}
     assert set(objects) == set(people) | {"ball"}
     for key, p in people.items():

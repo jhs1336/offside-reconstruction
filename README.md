@@ -659,6 +659,12 @@ uv run --no-sync python -m backend.vision.evaluation ball-height incidents
 
 The design and the measurements are in [`docs/experiments/world-objects.md`](./docs/experiments/world-objects.md).
 
+### Goals and the recording camera
+
+The world scene has both goals ([`world/goals.py`](./backend/vision/world/goals.py)), built from the calibration's pitch size: posts and crossbar where the Laws (and the camera fit's goal frame) put them, and an assumed 2 m box net with its supports. It also has the camera that recorded the video ([`world/camera.py`](./backend/vision/world/camera.py)): its pose, intrinsics, lens, pan, tilt and roll, the rays through the frame's corners and the part of the pitch the frame shows. The goals need only the pitch size; the camera needs a calibration with a full camera.
+
+The 3D scene draws the recording camera where it stood, with its frustum and footprint (**Recording camera** turns it off). **Video camera** looks through it exactly: its rotation (roll included), focal length and principal point, and its lens applied after rendering. There, **Video** fades the incident frame in over the render and **Difference** shows where they disagree, so the calibration and the reconstruction can be checked against the video. **Orbit** moves the view from the camera's position, keeping its focal length and lens. Details and checks: [`docs/experiments/world-goals-camera.md`](./docs/experiments/world-goals-camera.md).
+
 ## Ball detection and tracking
 
 [`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.

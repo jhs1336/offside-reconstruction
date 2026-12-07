@@ -225,13 +225,15 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               highlightUncertain={highlightUncertain}
               thresholds={confidenceThresholds}
               world={world.scene}
+              frameSrc={src}
             />
           ) : (
             <p className="frame-panel__note">{state.busy ? 'Placing the people…' : ''}</p>
           )}
           <p className="frame-panel__note">
             The same people and ball in 3D, in the world frame (metres, x along the pitch from the left goal line,
-            y up). Drag to orbit, scroll to zoom. “Video camera” looks through the calibrated camera.
+            y up), with the goals and the recording camera. Drag to orbit, scroll to zoom. “Video camera” looks
+            through the recording camera (its rotation, focal length and lens): fade the video in over it to compare.
           </p>
         </div>
       </div>

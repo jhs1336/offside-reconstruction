@@ -13,7 +13,12 @@ Each object goes through the steps of ``models`` with the conversions of
   height its path through the neighbouring frames gives (or on the pitch,
   or at the user's height). The pitch homography alone would put a ball
   in the air on the pitch beyond it.
-- **the camera**: the calibration's pose, its axes and where it looks.
+- **the goals** (``goals``): both goals from the pitch's dimensions:
+  posts and crossbar where the Laws (and the camera fit) put them, an
+  assumed box net and its supports.
+- **the camera** (``camera``): the recording camera, the calibration's:
+  its pose, axes, intrinsics, lens and the part of the pitch it sees,
+  enough to draw it and to look through it.
 """
 
 from __future__ import annotations
@@ -22,12 +27,13 @@ from typing import Sequence
 
 import numpy as np
 
-from backend.vision.calibration.camera_model.camera import Camera
 from backend.vision.ground_positions.projection import GroundProjector
 from backend.vision.selection.models import OffsideSelection, SceneBall
 
-from .frames import image_to_world_at_height, world_to_pitch
-from .models import AlignMode, BodyApproach, CoordinateFrame, RootAlignment, WorldCamera, WorldObject, WorldScene
+from .camera import world_camera
+from .frames import world_to_pitch
+from .goals import build_goals
+from .models import AlignMode, BodyApproach, CoordinateFrame, RootAlignment, WorldObject, WorldScene
 from .people import SUNK_TOLERANCE_M, BodyInput, person_object
 from .transform import Similarity
 
@@ -40,22 +46,6 @@ def _v3(v) -> tuple[float, float, float]:
 
 def _p2(v) -> tuple[float, float]:
     return tuple(round(float(x), 4) for x in np.asarray(v, np.float64).reshape(2))  # type: ignore[return-value]
-
-
-# --- the camera ---------------------------------------------------------------
-
-
-def world_camera(camera: Camera) -> WorldCamera:
-    """The calibration's camera in the world: its pose, its axes as world
-    directions, and where its optical axis meets the pitch."""
-    r = camera.rotation
-    target = image_to_world_at_height(camera, np.array([camera.principal_point]), 0.0)[0]
-    return WorldCamera(
-        position_m=_v3(camera.centre), rotation_world_to_camera=tuple(_v3(row) for row in r),
-        forward=_v3(r[2]), up=_v3(-r[1]), right=_v3(r[0]),
-        target_m=_v3(target) if np.isfinite(target).all() else None,
-        focal_px=round(float(camera.focal_px), 3), image_width=camera.width, image_height=camera.height,
-        lens_k=float(camera.lens_k), fov_deg=tuple(round(v, 3) for v in camera.fov_deg))
 
 
 # --- bodies -------------------------------------------------------------------
@@ -142,8 +132,8 @@ def ball_object(ball: SceneBall, projector: GroundProjector) -> WorldObject | No
 
 def build_scene(selection: OffsideSelection, projector: GroundProjector, bodies=None,
                 align: AlignMode = "image", warnings: Sequence[str] = ()) -> WorldScene:
-    """Every person and the ball of the selection, and the camera, in the
-    world. ``bodies`` is a stored reconstruction (any approach) whose people
+    """Every person and the ball of the selection, the goals and the
+    camera, in the world. ``bodies`` is a stored reconstruction (any approach) whose people
     replace the selection's ground positions with their bodies."""
     notes = list(warnings)
     by_key = body_inputs(bodies) if bodies is not None else {}
@@ -166,7 +156,8 @@ def build_scene(selection: OffsideSelection, projector: GroundProjector, bodies=
             notes.append(f"{o.key}: the body's feet are {o.alignment.offset_m:.1f} m from the ground position.")
     return WorldScene(
         dimensions=selection.dimensions, projection="camera" if camera is not None else "homography",
-        camera=world_camera(camera) if camera is not None else None, align=align,
+        camera=world_camera(camera, selection.dimensions) if camera is not None else None,
+        goals=build_goals(selection.dimensions), align=align,
         approach=bodies.approach if by_key else None, objects=objects, warnings=notes)
 
 

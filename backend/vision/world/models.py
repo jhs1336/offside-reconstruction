@@ -73,8 +73,37 @@ class WorldAxes(_Model):
     camera_axes: str = "OpenCV: x right, y down, z forward; a world point P is at R (P - C)"
 
 
+class CameraFrustum(_Model):
+    """What the camera sees, in the world: the rays through the frame's
+    corners and the part of the pitch plane inside the frame. The lens is
+    included: these are the frame's own corners and border."""
+
+    #: Unit world directions of the rays through the frame's corners:
+    #: top-left, top-right, bottom-right, bottom-left.
+    corner_rays: list[Vector3]
+    #: Where each corner's ray meets the pitch plane (``None``: above the horizon).
+    corner_pitch_m: list[Point2 | None]
+    #: The pitch plane inside the frame: the frame's border cast onto it,
+    #: cut to the pitch and ``footprint_margin_m`` round it (rays above the
+    #: horizon reach the cut). Pitch ``(x, z)`` metres, in border order.
+    footprint_m: list[Point2]
+    footprint_margin_m: float
+    #: The horizon crosses the frame (part of its border sees no pitch plane).
+    horizon_in_frame: bool
+
+
 class WorldCamera(_Model):
-    """The calibration's camera in the world."""
+    """The calibration's camera in the world: enough to draw it in the scene
+    and to look through it (a virtual camera that renders the scene as the
+    video sees it).
+
+    Projection: a world point ``P`` is at ``p = R (P - C)`` in camera axes
+    (OpenCV: ``x`` right, ``y`` down, ``z`` forward), at the undistorted
+    pixel ``u = focal p_x / p_z + c_x``, ``v = focal p_y / p_z + c_y``
+    (square pixels, ``c`` the principal point), and at the frame pixel the
+    lens puts it: the division model about the frame centre ``o`` with
+    ``s`` half the frame diagonal, ``u = o + (d - o) / (1 + k |(d - o) /
+    s|^2)`` for the frame pixel ``d`` (``k = lens_k``; 0: no distortion)."""
 
     position_m: Vector3
     #: ``R``: world axes to camera axes.
@@ -91,6 +120,17 @@ class WorldCamera(_Model):
     lens_k: float
     #: Horizontal and vertical field of view.
     fov_deg: tuple[float, float]
+    #: ``(c_x, c_y)``: the frame centre for every calibration so far
+    #: (``None`` in older records: the frame centre).
+    principal_point_px: Point2 | None = None
+    lens_model: Literal["division"] = "division"
+    #: Heading (0: looking across towards the top touchline, positive
+    #: turned towards the right goal), angle below the horizontal, and roll
+    #: (positive: the image's right side lower), as ``Camera`` defines them.
+    pan_deg: float | None = None
+    tilt_deg: float | None = None
+    roll_deg: float | None = None
+    frustum: CameraFrustum | None = None
 
 
 class RootAlignment(_Model):
@@ -149,6 +189,62 @@ class WorldBody(_Model):
     scale: float | None = None
     #: Quality score of the reconstruction (0-1), when summarised.
     quality: float | None = None
+
+
+# --- goals ----------------------------------------------------------------------
+
+
+class GoalMember(_Model):
+    """One bar of a goal: a cylinder along a centreline."""
+
+    #: ``post_top`` / ``post_bottom`` (the posts nearer the top and bottom
+    #: touchlines), ``crossbar``; the net's supports: ``roof_bar_*``,
+    #: ``rear_upright_*``, ``ground_bar_*``, ``back_ground_bar``.
+    name: str
+    kind: Literal["post", "crossbar", "support"]
+    a_m: Vector3
+    b_m: Vector3
+    diameter_m: float
+    #: Fixed by the Laws of the Game (posts, crossbar); ``False``: assumed.
+    standard: bool
+
+
+class GoalNetPanel(_Model):
+    """A flat panel of the net: four corners in order."""
+
+    name: Literal["roof", "back", "side_top", "side_bottom"]
+    corners_m: list[Vector3]
+
+
+class GoalNet(_Model):
+    """The net (assumed: the Laws do not fix it): a box from the back of the
+    posts and crossbar."""
+
+    #: Behind the goal line: the roof's back edge and the back's foot.
+    depth_top_m: float
+    depth_bottom_m: float
+    #: The strings' spacing.
+    mesh_m: float
+    panels: list[GoalNetPanel]
+    #: The strings across the panels: segments in world metres.
+    lines: list[tuple[Vector3, Vector3]]
+
+
+class WorldGoal(_Model):
+    """A goal, anchored to the pitch: on its goal line, centred across the
+    width, the net away from the pitch."""
+
+    side: Side
+    goal_line_x_m: float
+    #: The middle of the goal mouth on the goal line, on the pitch.
+    centre_m: Vector3
+    #: From the goal line into the net.
+    outward: Vector3
+    #: Between the posts' inner edges, and from the pitch to the crossbar's lower edge.
+    width_m: float
+    height_m: float
+    members: list[GoalMember]
+    net: GoalNet
 
 
 # --- people ---------------------------------------------------------------------
@@ -365,6 +461,8 @@ class WorldScene(_Model):
     #: bodies).
     projection: Literal["camera", "homography"]
     camera: WorldCamera | None = None
+    #: Both goals, from the pitch's dimensions (empty in older records).
+    goals: list[WorldGoal] = []
     align: AlignMode = "image"
     #: The bodies used, when any.
     approach: BodyApproach | None = None
