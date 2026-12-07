@@ -16,6 +16,9 @@ import { SelectionOverlay } from './SelectionOverlay';
 import { AttackSection, BallInspector, PersonInspector, RoleLists, type Tool } from './SelectionPanel';
 import { useSelection } from './use-selection';
 import { useWorldScene } from '../world/use-world';
+import { ReprojectionOverlay } from '../world/ReprojectionOverlay';
+import { ReprojectionPanel } from '../world/ReprojectionPanel';
+import '../world/reprojection.css';
 import '../detection/detection.css';
 import '../teams/teams.css';
 import '../video/video.css';
@@ -42,6 +45,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
   const [showBodies, setShowBodies] = useState(true);
   const [showBodyOverlay, setShowBodyOverlay] = useState(false);
   const [highlightUncertain, setHighlightUncertain] = useState(false);
+  const [showReprojection, setShowReprojection] = useState(false);
   const [chosen, setSelectedKey] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [addTeam, setAddTeam] = useState<TeamId | null>(null);
@@ -196,6 +200,15 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               selection !== null ? (
                 <>
                   <SelectionOverlay width={width} height={height} selection={selection} selectedKey={selectedKey} />
+                  {showReprojection && world.reprojection !== null ? (
+                    <ReprojectionOverlay
+                      reprojection={world.reprojection}
+                      width={width}
+                      height={height}
+                      selectedKey={selectedKey}
+                      interactive
+                    />
+                  ) : null}
                   {showBodyOverlay && bodyRecord !== null ? (
                     <BodyOverlay
                       record={bodyRecord}
@@ -225,6 +238,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               highlightUncertain={highlightUncertain}
               thresholds={confidenceThresholds}
               world={world.scene}
+              reprojection={world.reprojection}
               frameSrc={src}
             />
           ) : (
@@ -233,7 +247,8 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
           <p className="frame-panel__note">
             The same people and ball in 3D, in the world frame (metres, x along the pitch from the left goal line,
             y up), with the goals and the recording camera. Drag to orbit, scroll to zoom. “Video camera” looks
-            through the recording camera (its rotation, focal length and lens): fade the video in over it to compare.
+            through the recording camera (its rotation, focal length and lens): fade the video in over it to compare,
+            and turn on Reprojection to see each 3D joint against the player’s 2D landmark.
           </p>
         </div>
       </div>
@@ -332,6 +347,13 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
                 ) : null}
               </div>
             </section>
+            <ReprojectionPanel
+              reprojection={world.reprojection}
+              selectedKey={selectedKey}
+              onSelect={choose}
+              showOverlay={showReprojection}
+              onShowOverlay={setShowReprojection}
+            />
             <BodyPanel
               state={bodyState}
               selectedKey={selectedKey}

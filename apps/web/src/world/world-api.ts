@@ -278,10 +278,145 @@ export interface WorldScene {
   readonly warnings: readonly string[];
 }
 
+/**
+ * One projected point against what the frame shows there. `agrees`: within
+ * the agree threshold of the person's size (about the 2D model's own error);
+ * `off`: within the far threshold; `far`: beyond it; `weak`: the 2D landmark
+ * is not confident enough to compare (drawn, not counted); `unobserved`: the
+ * frame gives no such point; `outside`: projected outside the frame;
+ * `behind`: behind the camera.
+ */
+export type PointStatus = 'agrees' | 'off' | 'far' | 'weak' | 'unobserved' | 'outside' | 'behind';
+/** Whether the reconstruction redraws the player: `unchecked` when the frame shows too little to compare. */
+export type ReprojectionVerdict = 'consistent' | 'check' | 'inconsistent' | 'unchecked';
+
+export interface PointReprojection {
+  /** A canonical landmark, or `ground_point` (a person with no body). */
+  readonly name: string;
+  readonly group: string;
+  /** The world point through the recording camera, lens included (frame px); null behind the camera. */
+  readonly predicted_px: Point2 | null;
+  /** The 2D landmark (null: none). */
+  readonly observed_px: Point2 | null;
+  readonly observed_confidence: number | null;
+  readonly error_px: number | null;
+  /** The error over the person's size in the frame. */
+  readonly error_fraction: number | null;
+  readonly status: PointStatus;
+  /** The 3D joint's own confidence level. */
+  readonly level: string | null;
+}
+
+export interface GroupReprojection {
+  readonly group: string;
+  readonly count: number;
+  readonly median_px: number | null;
+  readonly median_fraction: number | null;
+  readonly worst: string | null;
+  readonly status: PointStatus | null;
+}
+
+/** The disagreement split in three: a shift of the whole figure, a difference in size, the pose left over. */
+export interface ReprojectionFit {
+  /** Projected minus observed centroid (px; v positive: drawn lower). */
+  readonly offset_px: Point2;
+  readonly offset_fraction: number;
+  readonly scale: number;
+  readonly residual_px: number;
+  readonly residual_fraction: number;
+}
+
+/** The reconstruction's extent in the frame against the detection's box (positive: reaches further out). */
+export interface BoxReprojection {
+  readonly source: 'mesh' | 'joints';
+  readonly predicted: readonly [number, number, number, number];
+  readonly observed: readonly [number, number, number, number];
+  readonly top_px: number;
+  readonly bottom_px: number;
+  readonly left_px: number;
+  readonly right_px: number;
+  readonly height_ratio: number;
+}
+
+/** The reconstruction, and the 2D landmarks, against hand labels of the same person. */
+export interface LabelReprojection {
+  readonly task_id: string;
+  readonly count: number;
+  readonly median_px: number | null;
+  readonly median_fraction: number | null;
+  readonly landmarks_count: number;
+  readonly landmarks_median_px: number | null;
+  readonly landmarks_median_fraction: number | null;
+  readonly points: readonly PointReprojection[];
+}
+
+export interface PersonReprojection {
+  readonly key: string;
+  /** `body`: the placed body's joints and mesh; `ground`: no body, its ground position only. */
+  readonly source: 'body' | 'ground';
+  /** The longer side of the detection box: the fractions are of it. */
+  readonly size_px: number | null;
+  readonly points: readonly PointReprojection[];
+  readonly groups: readonly GroupReprojection[];
+  readonly count: number;
+  readonly median_px: number | null;
+  readonly median_fraction: number | null;
+  readonly far_share: number | null;
+  readonly worst: string | null;
+  readonly fit: ReprojectionFit | null;
+  readonly box: BoxReprojection | null;
+  /** The mesh against the detector's mask (people nearer the camera left out). */
+  readonly silhouette_iou: number | null;
+  /** The reconstruction's own landmark error when fitted, before the scene placed it. */
+  readonly fit_median_px: number | null;
+  readonly fit_silhouette_iou: number | null;
+  /** The scene's move of the body (m). */
+  readonly scene_shift_m: number | null;
+  readonly labels: LabelReprojection | null;
+  /** The median with the 2D landmarks' left and right exchanged, when much smaller (reported, not applied). */
+  readonly swapped_median_px: number | null;
+  readonly verdict: ReprojectionVerdict;
+  readonly reasons: readonly string[];
+}
+
+export interface BallReprojection {
+  readonly predicted_px: Point2 | null;
+  readonly observed_px: Point2;
+  readonly error_px: number | null;
+  readonly predicted_diameter_px: number | null;
+  readonly observed_diameter_px: number | null;
+  readonly size_ratio: number | null;
+  readonly path_rms_px: number | null;
+  readonly verdict: ReprojectionVerdict;
+  readonly reasons: readonly string[];
+}
+
+/**
+ * The world scene drawn back through the recording camera and compared with
+ * the frame. A consistency check, not a proof: other 3D bodies can draw the
+ * same figure, and the bodies were fitted to these 2D landmarks.
+ */
+export interface SceneReprojection {
+  readonly landmark_model: string | null;
+  readonly landmark_source: 'pose_landmarks' | 'ground_positions' | null;
+  readonly thresholds: {
+    readonly agree_fraction: number;
+    readonly far_fraction: number;
+    readonly min_confidence: number;
+    readonly ball_log_ratio: number;
+  };
+  readonly people: readonly PersonReprojection[];
+  readonly ball: BallReprojection | null;
+  readonly verdicts: Readonly<Record<ReprojectionVerdict, number>>;
+  readonly notes: readonly string[];
+}
+
 export interface WorldStatus {
   readonly state: 'ready' | 'unavailable';
   readonly reason: string | null;
   readonly scene: WorldScene | null;
+  /** The scene drawn back into the frame (null: no full camera). */
+  readonly reprojection?: SceneReprojection | null;
   readonly stored_at: string | null;
   readonly stored_current: boolean | null;
 }

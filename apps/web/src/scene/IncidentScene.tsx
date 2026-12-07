@@ -24,7 +24,8 @@ import {
   type SceneFigure,
 } from './incident-scene';
 import type { OffsideSelection } from '../selection/selection-api';
-import type { WorldScene } from '../world/world-api';
+import type { SceneReprojection, WorldScene } from '../world/world-api';
+import { ReprojectionLegend, ReprojectionOverlay } from '../world/ReprojectionOverlay';
 import { BALL_COLOUR, BALL_KEY, ROLE_TAG } from '../selection/selection';
 
 interface IncidentSceneProps {
@@ -44,6 +45,8 @@ interface IncidentSceneProps {
   readonly world?: WorldScene | null;
   /** The video frame, to compare with the scene seen through the recording camera. */
   readonly frameSrc?: string | null;
+  /** The scene drawn back into the frame: shown over the recording camera's view on demand. */
+  readonly reprojection?: SceneReprojection | null;
 }
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
@@ -245,6 +248,7 @@ export function IncidentScene({
   thresholds,
   world = null,
   frameSrc = null,
+  reprojection = null,
 }: IncidentSceneProps) {
   const pitch = useMemo(() => scenePitch(selection.dimensions), [selection.dimensions]);
   const figures = useMemo(
@@ -267,11 +271,14 @@ export function IncidentScene({
   const [videoOpacity, setVideoOpacity] = useState(0);
   const [difference, setDifference] = useState(false);
   const [orbit, setOrbit] = useState(false);
+  const [showReprojection, setShowReprojection] = useState(false);
   // Through the recording camera exactly (rotation, principal point, lens) once the world scene has it.
   const looking = view.view === 'camera' && worldCamera !== null;
   // The video lines up with the render only at the camera's own pose: not while orbiting.
   const comparing = looking && !orbit && frameSrc !== null;
   const videoShown = comparing && (difference || videoOpacity > 0);
+  // In frame pixels (lens included): lines up only at the camera's own pose.
+  const reprojecting = looking && !orbit && showReprojection && reprojection !== null && worldCamera !== null;
   const goals = world?.goals ?? [];
   const lineX = selection.line?.x_m ?? pitch.length / 2;
   // The video camera's field of view; the others use the default.
@@ -280,7 +287,8 @@ export function IncidentScene({
 
   return (
     <div
-      className="incident-scene"
+      // Reprojecting: the floating name labels would cover the joints.
+      className={reprojecting ? 'incident-scene incident-scene--reprojecting' : 'incident-scene'}
       // The frame's shape exactly, also when the height limit binds: the virtual camera needs it.
       style={{
         aspectRatio: String(aspect),
@@ -382,6 +390,18 @@ export function IncidentScene({
           style={difference ? { opacity: 1, mixBlendMode: 'difference' } : { opacity: videoOpacity }}
         />
       ) : null}
+      {reprojecting ? (
+        <>
+          <ReprojectionOverlay
+            reprojection={reprojection}
+            width={worldCamera.image_width}
+            height={worldCamera.image_height}
+            selectedKey={selectedKey}
+            className="incident-scene__reprojection"
+          />
+          <ReprojectionLegend />
+        </>
+      ) : null}
       {highlightUncertain && bodies !== null && bodies.size > 0 ? <ConfidenceLegend /> : null}
       <div className="incident-scene__bar">
         <div className="incident-scene__views" role="group" aria-label="3D views">
@@ -424,6 +444,17 @@ export function IncidentScene({
                     Difference
                   </label>
                 </>
+              ) : null}
+              {reprojection !== null ? (
+                <label title={orbit ? 'Turn Orbit off: the reprojection lines up only at the camera' : 'Each 3D joint drawn into the frame against the 2D landmark the frame shows'}>
+                  <input
+                    type="checkbox"
+                    checked={showReprojection}
+                    disabled={orbit}
+                    onChange={(e) => setShowReprojection(e.target.checked)}
+                  />
+                  Reprojection
+                </label>
               ) : null}
               <label title="The calibration's lens distortion, applied after rendering">
                 <input type="checkbox" checked={lens} onChange={(e) => setLens(e.target.checked)} />

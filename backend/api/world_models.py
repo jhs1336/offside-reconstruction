@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from backend.vision.reconstruction.models import Approach
-from backend.vision.world.models import AlignMode, WorldScene
+from backend.vision.world.models import AlignMode, SceneReprojection, WorldScene
 
 from .selection_models import SelectionInputs
 
@@ -41,6 +41,9 @@ class WorldStatus(_Model):
     reason: str | None = None
     inputs: WorldInputs | None = None
     scene: WorldScene | None = None
+    #: The scene drawn back into the frame and compared with it
+    #: (``None``: no full camera).
+    reprojection: SceneReprojection | None = None
     #: When the scene was last stored (``world.json``), and whether that
     #: stored scene was made from the same inputs.
     stored_at: datetime | None = None
@@ -55,3 +58,5 @@ class WorldRecord(_Model):
     created_at: datetime
     inputs: WorldInputs
     scene: WorldScene
+    #: The reprojection check of ``scene`` when it was stored.
+    reprojection: SceneReprojection | None = None

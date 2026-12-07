@@ -68,6 +68,11 @@ def test_world_scene(client: TestClient) -> None:  # noqa: F811
         g = objects[key]["ground"]
         assert g["pitch_m"] == pytest.approx(people[key]["pitch_m"], abs=1e-3) and g["airborne"] is None
         assert objects[key]["root"] is None and objects[key]["pose"] == []
+    # Drawn back into the frame: each person's ground point against their feet, the ball against its detection.
+    check = body["reprojection"]
+    assert {p["key"] for p in check["people"]} == set(people) and all(p["source"] == "ground" for p in check["people"])
+    assert check["thresholds"]["agree_fraction"] == 0.05 and sum(check["verdicts"].values()) == len(people)
+    assert check["ball"]["observed_px"] == [236, 139] and check["ball"]["error_px"] == pytest.approx(0.0, abs=0.05)
 
     # Bodies asked for before any exist: said, and left out.
     body = client.get(f"{base}/world?approach=appearance").json()
@@ -94,6 +99,17 @@ def test_world_scene(client: TestClient) -> None:  # noqa: F811
         assert o["ground"]["pitch_m"] == pytest.approx(people[o["key"]]["pitch_m"], abs=1e-3)
         assert len(o["pose"]) == sum(k is not None for k in person["keypoints_world"])
         assert o["root"] is not None and {f["side"] for f in o["feet"]} == {"left", "right"}
+    # The bodies drawn back into the frame: joints, mesh against box and mask, fit-time scores.
+    status = client.get(f"{base}/world?approach=appearance").json()
+    checked = {p["key"]: p for p in status["reprojection"]["people"]}
+    for person in record["result"]["people"]:
+        c = checked[person["key"]]
+        assert c["source"] == "body" and c["scene_shift_m"] == 0.0 and c["box"]["source"] == "mesh"
+        assert c["fit_median_px"] == person["reprojection"]["median_px"]
+        assert len(c["points"]) == len(objects[person["key"]]["pose"])
+        if c["count"]:
+            # Kept where the fit put it: the same distance from the same landmarks.
+            assert c["median_px"] == pytest.approx(person["reprojection"]["median_px"], abs=0.05)
 
     # Aligned to the ground positions: the feet move onto them.
     scene = client.get(f"{base}/world?approach=appearance&align=ground").json()["scene"]
@@ -103,11 +119,18 @@ def test_world_scene(client: TestClient) -> None:  # noqa: F811
             assert o["pitch_m"] == pytest.approx(people[o["key"]]["pitch_m"], abs=2e-3)
             shift = np.array(o["body"]["scene_offset_m"])
             assert shift[1] == 0.0 and np.linalg.norm(shift) == pytest.approx(o["alignment"]["offset_m"], abs=2e-3)
+    # The check sees each body where the alignment moved it.
+    offsets = {o["key"]: np.linalg.norm(o["body"]["scene_offset_m"]) for o in scene["objects"] if o["body"]}
+    moved = client.get(f"{base}/world?approach=appearance&align=ground").json()["reprojection"]
+    for c in moved["people"]:
+        if c["source"] == "body":
+            assert c["scene_shift_m"] == pytest.approx(offsets[c["key"]], abs=2e-3)
 
     # Stored; a change of the inputs makes the stored scene not current.
     stored = client.post(f"{base}/world?approach=appearance").json()
     assert stored["inputs"]["approach"] == "appearance" and stored["inputs"]["bodies_created_at"] is not None
     assert client.get(f"{base}/world/stored").json() == stored
+    assert stored["reprojection"] is not None and len(stored["reprojection"]["people"]) == len(people)
     body = client.get(f"{base}/world?approach=appearance").json()
     assert body["stored_at"] == stored["created_at"] and body["stored_current"] is True
     assert client.get(f"{base}/world?approach=appearance&align=ground").json()["stored_current"] is False

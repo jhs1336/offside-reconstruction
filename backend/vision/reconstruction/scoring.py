@@ -95,9 +95,11 @@ def silhouette(camera: Camera, vertices: np.ndarray, faces: np.ndarray, box, sha
     pixels = project(camera, vertices)
     tri = pixels[np.asarray(faces)]
     tri = tri[np.isfinite(tri).all(axis=(1, 2))]
-    if len(tri):
-        pts = np.round((tri - [wx0, wy0]) * (1 << _SHIFT)).astype(np.int32)
-        cv2.fillPoly(canvas, list(pts), 1, lineType=cv2.LINE_8, shift=_SHIFT)
+    # One triangle at a time: ``cv2.fillPoly`` given many polygons fills by
+    # parity, so overlapping triangles (a closed mesh's front and back)
+    # would cancel. About 20 ms for an 18k-face body.
+    for pts in np.round((tri - [wx0, wy0]) * (1 << _SHIFT)).astype(np.int32):
+        cv2.fillConvexPoly(canvas, pts, 1, lineType=cv2.LINE_8, shift=_SHIFT)
     return canvas.astype(bool), (wx0, wy0)
 
 

@@ -452,6 +452,203 @@ class WorldObject(_Model):
     notes: list[str] = []
 
 
+# --- reprojection ------------------------------------------------------------------
+
+#: One projected point against what the frame shows there:
+#: ``agrees``: within ``AGREE_FRACTION`` of the person's height (the 2D
+#: model's own error, mostly); ``off``: within ``FAR_FRACTION``; ``far``:
+#: beyond it, more than the 2D model's error explains; ``weak``: the 2D
+#: landmark is below the confidence the comparison needs (shown, not
+#: counted); ``unobserved``: the frame gives no such point; ``outside``:
+#: projected outside the frame; ``behind``: behind the camera.
+PointStatus = Literal["agrees", "off", "far", "weak", "unobserved", "outside", "behind"]
+#: ``consistent``: the reconstruction reproduces the player in the frame;
+#: ``check``: partly (a group or a share of joints off); ``inconsistent``:
+#: it does not; ``unchecked``: too little in the frame to compare.
+ReprojectionVerdict = Literal["consistent", "check", "inconsistent", "unchecked"]
+
+
+class PointReprojection(_Model):
+    """One point of the reconstruction projected into the frame against the
+    point the frame shows (a 2D landmark, or the feet for a person with no body)."""
+
+    #: A canonical landmark (``pose.landmarks``), or ``ground_point`` (the
+    #: person's ground position, for one with no body).
+    name: str
+    #: ``head``, ``shoulders``, ... (``pose.landmarks.GROUPS``), or ``ground``.
+    group: str
+    #: The world point projected through the recording camera (lens
+    #: included): frame pixels. ``None``: behind the camera.
+    predicted_px: Point2 | None
+    #: What the frame shows: the 2D landmark (``None``: the frame gives none).
+    observed_px: Point2 | None = None
+    #: The 2D landmark's confidence.
+    observed_confidence: float | None = None
+    #: Distance between the two (px), and over the person's size in the
+    #: frame (``PersonReprojection.size_px``).
+    error_px: float | None = None
+    error_fraction: float | None = None
+    status: PointStatus
+    #: The 3D joint's own confidence level (the reconstruction's summary).
+    level: str | None = None
+
+
+class GroupReprojection(_Model):
+    """The compared points of one body region."""
+
+    group: str
+    count: int
+    median_px: float | None
+    median_fraction: float | None
+    #: The worst compared point of the group.
+    worst: str | None
+    status: PointStatus | None
+
+
+class ReprojectionFit(_Model):
+    """The compared points' disagreement split in three (projected against
+    observed, about their centroids): a shift of the whole figure
+    (placement: where the body stands, or its height above the pitch), a
+    difference in size (depth along the rays, or stature), and what is left
+    (the pose itself)."""
+
+    #: Projected centroid minus observed centroid (px; ``v`` positive: the
+    #: reconstruction is drawn lower in the frame than the player).
+    offset_px: Point2
+    offset_fraction: float
+    #: Projected spread over observed spread (1: the same size).
+    scale: float
+    #: Median distance left after removing the shift and the size (px, and
+    #: over the height).
+    residual_px: float
+    residual_fraction: float
+
+
+class BoxReprojection(_Model):
+    """The reconstruction's extent in the frame (its mesh, else its joints;
+    cut to the frame, as the box is) against the detection's box. Positive:
+    the reconstruction reaches further (above the top, below the bottom,
+    left of the left side, right of the right side)."""
+
+    #: ``mesh`` or ``joints``.
+    source: Literal["mesh", "joints"]
+    predicted: tuple[float, float, float, float]
+    observed: tuple[float, float, float, float]
+    top_px: float
+    bottom_px: float
+    left_px: float
+    right_px: float
+    #: Predicted height over observed height.
+    height_ratio: float
+
+
+class LabelReprojection(_Model):
+    """The reconstruction against hand-labelled landmarks of the same person
+    (``pose.labels``): truth nobody fitted to. The 2D model's landmarks are
+    scored against the same labels, to tell a 3D error from a 2D one."""
+
+    task_id: str
+    count: int
+    median_px: float | None
+    median_fraction: float | None
+    #: The 2D model's landmarks against the same labels.
+    landmarks_count: int
+    landmarks_median_px: float | None
+    landmarks_median_fraction: float | None
+    points: list[PointReprojection]
+
+
+class PersonReprojection(_Model):
+    """One person of the world scene drawn back into the frame."""
+
+    key: str
+    #: ``body``: the placed body's joints and mesh; ``ground``: no body, only
+    #: the ground position (its point on the pitch under the person).
+    source: Literal["body", "ground"]
+    #: The person's size in the frame (px), which the fractions are of: the
+    #: longer side of their detection box (their height when upright; their
+    #: length when diving or lying).
+    size_px: float | None
+    points: list[PointReprojection]
+    groups: list[GroupReprojection]
+    #: Points compared (2D landmarks confident enough), their median error.
+    count: int
+    median_px: float | None
+    median_fraction: float | None
+    #: Share of the compared points further than ``FAR_FRACTION``.
+    far_share: float | None
+    worst: str | None
+    fit: ReprojectionFit | None = None
+    box: BoxReprojection | None = None
+    #: The mesh drawn into the frame against the detector's mask (people
+    #: nearer the camera left out): intersection over union.
+    silhouette_iou: float | None = None
+    #: The reconstruction's own scores when it was fitted, before the world
+    #: scene placed it: what the placement changed.
+    fit_median_px: float | None = None
+    fit_silhouette_iou: float | None = None
+    #: The world scene's move of the body (alignment and height corrections, m).
+    scene_shift_m: float | None = None
+    labels: LabelReprojection | None = None
+    verdict: ReprojectionVerdict
+    #: The compared joints' median error with the 2D landmarks' left and
+    #: right exchanged, when that is much smaller: the 2D model swapped them,
+    #: or the body faces the other way. Reported, not applied.
+    swapped_median_px: float | None = None
+    #: Why, in words: what disagrees, and what kind of error it looks like.
+    reasons: list[str] = []
+
+
+class BallReprojection(_Model):
+    """The ball's 3D centre drawn back into the frame against its detection."""
+
+    predicted_px: Point2 | None
+    observed_px: Point2
+    error_px: float | None
+    #: The ball's apparent diameter at its 3D position (a 0.22 m ball) and
+    #: the detection's: their ratio checks the ball's depth along its ray.
+    predicted_diameter_px: float | None
+    observed_diameter_px: float | None
+    size_ratio: float | None
+    #: Its path's fit through the neighbouring frames (rms, px), when read.
+    path_rms_px: float | None = None
+    verdict: ReprojectionVerdict
+    reasons: list[str] = []
+
+
+class ReprojectionThresholds(_Model):
+    """The thresholds used, as fractions of the person's height in the frame."""
+
+    agree_fraction: float
+    far_fraction: float
+    min_confidence: float
+    #: A ball's size ratio within ``exp(±ball_log_ratio)`` agrees.
+    ball_log_ratio: float
+
+
+class SceneReprojection(_Model):
+    """Every object of the world scene projected back through the recording
+    camera and compared with what the frame shows. A consistency check, not
+    a proof: different 3D bodies can draw the same 2D figure, and the 2D
+    landmarks are a model's (the bodies were fitted to them); the detection
+    boxes, masks and hand labels are evidence the fits did not use as targets."""
+
+    #: The observed 2D landmarks: their model, and where they came from
+    #: (``pose_landmarks``: the incident frame's 2D landmarks;
+    #: ``ground_positions``: the ground positions' own keypoints).
+    landmark_model: str | None
+    landmark_source: Literal["pose_landmarks", "ground_positions"] | None
+    thresholds: ReprojectionThresholds
+    people: list[PersonReprojection]
+    ball: BallReprojection | None = None
+    #: How many people got each verdict.
+    verdicts: dict[str, int]
+    notes: list[str] = []
+
+    def person(self, key: str) -> PersonReprojection | None:
+        return next((p for p in self.people if p.key == key), None)
+
+
 class WorldScene(_Model):
     schema_version: Literal[1] = SCHEMA_VERSION
     axes: WorldAxes = WorldAxes()
