@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { useFBO } from '@react-three/drei';
 import {
-  HalfFloatType,
+  FramebufferTexture,
+  LinearFilter,
   Mesh,
   OrthographicCamera,
   PlaneGeometry,
@@ -35,18 +35,30 @@ function setProjection(camera: Camera, m: Matrix4) {
 
 /**
  * The lens, after rendering: the scene is rendered through the pinhole
- * camera (enlarged by `overscan` for a barrel lens) into a texture, and
- * each frame pixel samples it where the lens says. Pointer events are
- * undistorted the same way, so clicks pick what is drawn under them.
+ * camera (enlarged by `overscan` for a barrel lens) onto the canvas as
+ * usual, copied into a texture, and drawn again with each frame pixel
+ * sampling the copy where the lens says. Pointer events are undistorted
+ * the same way, so clicks pick what is drawn under them.
+ *
+ * The copy is of the canvas itself, so its pixels are exactly the ones the
+ * scene has without the lens: tone mapped, in the screen's colours, with
+ * transparent parts and line edges blended and anti-aliased as there, and
+ * always the canvas's own size. (A separate render target would get none
+ * of that: three.js renders into one in linear colour without tone
+ * mapping, so nets and line edges came out far brighter and the sky darker.)
  */
 function LensPass({ k, exact }: { readonly k: FrameIntrinsics; readonly exact: Matrix4 }) {
-  const { gl, scene, camera, size, viewport, setEvents, events } = useThree();
+  const { gl, scene, camera, setEvents, events } = useThree();
   const overscan = lensOverscan(k.lensK);
   const wide = useMemo(() => projectionMatrix(k, NEAR, FAR, overscan), [k, overscan]);
-  const target = useFBO(
-    Math.round(size.width * viewport.dpr * overscan),
-    Math.round(size.height * viewport.dpr * overscan),
-    { type: HalfFloatType, samples: 4 },
+  const copy = useRef<FramebufferTexture | null>(null);
+  const bufferSize = useMemo(() => new Vector2(), []);
+  useEffect(
+    () => () => {
+      copy.current?.dispose();
+      copy.current = null;
+    },
+    [],
   );
   const quad = useMemo(() => {
     const material = new ShaderMaterial({
@@ -60,6 +72,8 @@ function LensPass({ k, exact }: { readonly k: FrameIntrinsics; readonly exact: M
       fragmentShader: LENS_FRAGMENT_SHADER,
       depthTest: false,
       depthWrite: false,
+      // The copy is already in the screen's colours.
+      toneMapped: false,
     });
     const geometry = new PlaneGeometry(2, 2);
     const s = new Scene();
@@ -90,13 +104,22 @@ function LensPass({ k, exact }: { readonly k: FrameIntrinsics; readonly exact: M
   }, [k, setEvents]);
 
   useFrame(() => {
+    gl.getDrawingBufferSize(bufferSize);
+    let texture = copy.current;
+    if (texture === null || texture.image.width !== bufferSize.x || texture.image.height !== bufferSize.y) {
+      texture?.dispose();
+      texture = new FramebufferTexture(bufferSize.x, bufferSize.y);
+      // The lens samples between pixels: interpolate (a framebuffer texture defaults to nearest).
+      texture.minFilter = LinearFilter;
+      texture.magFilter = LinearFilter;
+      copy.current = texture;
+    }
     setProjection(camera, wide);
-    gl.setRenderTarget(target);
-    gl.clear();
-    gl.render(scene, camera);
     gl.setRenderTarget(null);
+    gl.render(scene, camera);
+    gl.copyFramebufferToTexture(texture);
     setProjection(camera, exact);
-    quad.material.uniforms.tDiffuse.value = target.texture;
+    quad.material.uniforms.tDiffuse.value = texture;
     gl.render(quad.scene, quad.camera);
   }, 1);
   return null;

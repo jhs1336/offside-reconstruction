@@ -11,8 +11,8 @@
  *
  * Projection. A pinhole render of the undistorted frame, enlarged by
  * `overscan` about the frame centre, so the lens can be applied by
- * sampling it: each frame pixel d shows the undistorted pixel
- * o + (d - o) / (1 + k r²), r = |d - o| / s (o the frame centre, s half the
+ * sampling it (a copy of the canvas): each frame pixel d shows the
+ * undistorted pixel o + (d - o) / (1 + k r²), r = |d - o| / s (o the frame centre, s half the
  * diagonal: the backend's division model). Undistorting is closed form, so
  * the lens is one texture lookup per pixel (`LENS_FRAGMENT_SHADER`).
  */
@@ -161,7 +161,10 @@ void main() {
 }
 `;
 
-/** `lensSource` on the GPU, then the renderer's tone mapping and output colour space. */
+/**
+ * `lensSource` on the GPU. It samples a copy of the canvas, already tone
+ * mapped and in the screen's colours, so the colour is passed through.
+ */
 export const LENS_FRAGMENT_SHADER = /* glsl */ `
 uniform sampler2D tDiffuse;
 uniform vec2 frameSize;
@@ -173,7 +176,5 @@ void main() {
   float s2 = dot(frameSize, frameSize) / 4.0;
   vec2 src = 0.5 + (vUv - 0.5) / (overscan * (1.0 + lensK * dot(d, d) / s2));
   gl_FragColor = texture2D(tDiffuse, src);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
 }
 `;
