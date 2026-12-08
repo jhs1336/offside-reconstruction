@@ -28,7 +28,7 @@ import {
   type SceneBody,
   type SceneFigure,
 } from './incident-scene';
-import type { OffsideSelection, Point2 } from '../selection/selection-api';
+import { assumedFrom, type OffsideSelection, type Point2 } from '../selection/selection-api';
 import type { SceneReprojection, WorldScene } from '../world/world-api';
 import { ReprojectionLegend, ReprojectionOverlay } from '../world/ReprojectionOverlay';
 import { BALL_COLOUR, BALL_KEY, ROLE_TAG } from '../selection/selection';
@@ -401,7 +401,7 @@ export function IncidentScene({
         <ambientLight intensity={0.6} />
         <directionalLight position={[pitch.length / 2 + 40, 80, pitch.width / 2 - 80]} intensity={1.1} castShadow />
         <group onDoubleClick={refocus}>
-        <Pitch dimensions={pitch} />
+        <Pitch dimensions={pitch} assumedFrom={assumedFrom(world?.pitch ?? selection.pitch)} />
         {goals.length > 0 ? (
           <WorldGoals goals={goals} />
         ) : (

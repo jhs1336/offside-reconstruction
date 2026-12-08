@@ -350,6 +350,16 @@ function mockApi({ status, stored = null, solve = () => automatic(), manual, unr
         case 'PUT /api/videos/vid_test/field-settings':
           fieldSettings = { ...fieldSettings, ...(body as Record<string, unknown>), updated_at: 'now' };
           return reply({ schema_version: 1, video_id: 'vid_test', ...fieldSettings });
+        case 'GET /api/videos/vid_test/camera':
+          return reply({
+            video_id: 'vid_test',
+            fixed_camera: Boolean(fieldSettings.fixed_camera),
+            found: true,
+            position_m: [52.1, 7.4, -3.2],
+            height_m: 7.4,
+            sigma_m: 1.0,
+            sources: ['inc_other'],
+          });
         case `POST /api/incidents/${ID}/line-colours/sample`: {
           const { u, v } = body as { u: number; v: number };
           return reply({ colour: '#ffee00', contrast: 40, u, v });
@@ -990,5 +1000,31 @@ describe('pitch size in a manual calibration', () => {
       pitch_width: 64,
     });
     await waitFor(() => expect(manualSolves().length).toBe(before + 1));
+  });
+});
+
+describe('the fixed camera setting', () => {
+  it('saves the setting for the video, shows where the frames put the camera, and calibrates again', async () => {
+    mockApi();
+    render(<CalibrationView />);
+    await openIncident();
+    await screen.findByText('High confidence');
+    const panel = screen.getByRole('region', { name: 'Fixed camera' });
+    await within(panel).findByText(/from 1 calibrated frame: 7\.4 m up, at x 52\.1 m, z -3\.2 m \(± 1\.0 m\)/);
+    const before = solves().length;
+    fireEvent.click(within(panel).getByRole('checkbox', { name: /The camera never moves/ }));
+    await waitFor(() => expect(within(panel).getByRole('checkbox', { name: /The camera never moves/ })).toBeChecked());
+    expect(calls.find((c) => c.method === 'PUT' && c.path === '/api/videos/vid_test/field-settings')?.body).toEqual({
+      fixed_camera: true,
+    });
+    await waitFor(() => expect(solves().length).toBe(before + 1));
+  });
+
+  it('warns when the saved automatic calibration was made for another pitch size', async () => {
+    mockApi({ stored: record({ points: [] }) });
+    fieldSettings = { line_colours: null, updated_at: 'then', pitch_width: 60 };
+    render(<CalibrationView />);
+    await openIncident();
+    expect(await screen.findByTestId('outdated-size')).toHaveTextContent(/made for a 105\.0 × 68\.0 m pitch/);
   });
 });

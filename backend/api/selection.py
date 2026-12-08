@@ -67,7 +67,7 @@ from backend.vision.world.ball import BallInputs, contact_from, observations_fro
 from backend.vision.world.models import BALL_RADIUS_M, BallReconstruction
 
 from .ball_tracking_models import BallTrackRecord
-from .body_windows import CAMERA_AGREEMENT_PX, MATCH_IOU, camera_disagreement
+from .body_windows import CAMERA_AGREEMENT_PX, MATCH_IOU, camera_disagreement, mapping_disagreement, track_mismatch
 from .calibration_models import CalibrationRecord
 from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
@@ -278,10 +278,14 @@ def _add_tracks(store: IncidentStore, ctx: Context) -> None:
     if frame is None:
         ctx.track_note = "The camera track does not reach the incident frame: the tracks around it are not used."
         return
-    gap = camera_disagreement(ctx.projector.camera, camera_at(camera.track, frame))
+    track = camera_at(camera.track, frame)
+    gap = camera_disagreement(ctx.projector.camera, track)
     if gap > CAMERA_AGREEMENT_PX:
-        ctx.track_note = (f"The camera track's camera is {gap:.0f} px from the calibration's at the incident frame: "
-                          "the tracks around it are not used (track the camera again from this calibration).")
+        mapping_gap = mapping_disagreement(ctx.calibration.homography_pitch_to_image, ctx.calibration.lens_k, track)
+        ctx.track_note = track_mismatch(gap, mapping_gap, "the tracks around it are not used (track the camera "
+                                                          "again from this calibration).")
+        if mapping_gap <= CAMERA_AGREEMENT_PX:
+            ctx.track_note += " The tracks around it are not used until then."
         ctx.track_warnings.append(ctx.track_note)
         return
     ctx.camera_track = camera
@@ -476,7 +480,7 @@ def _status(ctx: Context) -> SelectionStatus:
     selection = compose(people, ctx.calibration.dimensions, ball=ball,
                         automatic_ball=automatic if ctx.record.ball is not None else None,
                         camera=_camera(ctx.calibration), kits=ctx.teams.result.teams if ctx.teams else (),
-                        corrections=corrections, warnings=warnings)
+                        corrections=corrections, warnings=warnings, pitch=ctx.calibration.pitch)
     inputs = SelectionInputs(
         detections_created_at=ctx.detections.created_at, detections_corrected_at=ctx.detections.corrected_at,
         teams_created_at=ctx.teams.created_at if ctx.teams else None,

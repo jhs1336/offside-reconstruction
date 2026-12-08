@@ -35,6 +35,7 @@ from backend.vision.calibration import (
     Landmark,
     Marking,
     PitchDimensions,
+    PitchKnowledge,
     PitchLine,
 )
 from backend.vision.calibration.camera_model.models import CameraModel
@@ -214,6 +215,10 @@ class CalibrationRecord(_Model):
     #: The pitch size the mapping refers to. For an automatic calibration it
     #: may have been measured from the frame (``automatic.dimensions_measured``).
     dimensions: PitchDimensions
+    #: Which of the length and width are known (measured or entered for the
+    #: video) rather than assumed, and the end the frame shows; ``None`` for
+    #: records saved before this was kept (treated as known, as then).
+    pitch: PitchKnowledge | None = None
     #: Manual: the correspondences the homography is fitted to (goal-frame
     #: landmarks, with ``y > 0``, are used by the camera only). Automatic:
     #: the landmarks the user clicked to correct the result.

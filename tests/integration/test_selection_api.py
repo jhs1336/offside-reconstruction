@@ -81,7 +81,7 @@ def test_suggestion_and_corrections(client: TestClient) -> None:  # noqa: F811
     assert _roles(body)["det_004"] == "passer"
     # Its height alone: the clicked point stays, the pitch point under it moves.
     raised = client.put(f"{url}/ball", json={"height_m": 2.0}).json()["selection"]["ball"]
-    assert raised["image"] == ball["image"] and raised["world_m"][1] == 2.0 and raised["pitch_m"] != ball["pitch_m"]
+    assert raised["image"] == ball["image"] and raised["world_m"][1] == pytest.approx(2.0) and raised["pitch_m"] != ball["pitch_m"]
     assert client.put(f"{url}/ball", json={"image": [9999, 10]}).status_code == 422
     r = raised["reconstruction"]
     assert r["method"] == "manual" and r["state"] == "airborne" and r["automatic_height_m"] == pytest.approx(0.11)

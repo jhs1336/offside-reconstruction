@@ -275,10 +275,21 @@ def _layout_vector(layout: Layout, x: np.ndarray) -> np.ndarray:
     return out
 
 
+@dataclass(frozen=True)
+class GroundSamples:
+    """Ground points (world metres, ``y = 0``) and where a homography puts
+    them in the image, each with ``sigma_px``."""
+
+    world: np.ndarray
+    image: np.ndarray
+    sigma_px: float
+
+
 def fit_camera(start: Camera, result: FitResult | None, base: PitchDimensions, detection: SemanticDetection | None,
                evidence: Evidence | None, clicks: list[Click] = (), prior: CameraPrior | None = None,
                s: CameraSettings = CameraSettings(), lens: bool = True, size: bool = True,
-               click_sigma_px: float | None = None, robust_clicks: bool = False) -> CameraFit:
+               click_sigma_px: float | None = None, robust_clicks: bool = False,
+               samples: GroundSamples | None = None) -> CameraFit:
     """Refine ``start`` on the evidence.
 
     ``result`` is the hybrid fit the evidence was assigned under (its pitch
@@ -287,7 +298,9 @@ def fit_camera(start: Camera, result: FitResult | None, base: PitchDimensions, d
     calibration), only the clicks and priors are used, with
     ``click_sigma_px`` and, if ``robust_clicks``, a robust loss, since
     manual clicks are placed by eye. ``lens`` and ``size`` choose whether
-    the lens coefficient and pitch size are fitted.
+    the lens coefficient and pitch size are fitted. ``samples`` are ground
+    points with where a manual calibration's homography puts them, so the
+    camera follows the whole fitted pitch and not only the clicks.
     """
     w, hgt = start.width, start.height
     gs = s.ground
@@ -354,6 +367,10 @@ def fit_camera(start: Camera, result: FitResult | None, base: PitchDimensions, d
                     d = (p[:, 0] * li[:, 0] + p[:, 1] * li[:, 1] + li[:, 2]) / np.hypot(li[:, 0], li[:, 1])
                 d = np.where(ok[goal.index] & np.isfinite(d), d, _BEHIND)
                 robust.append(d * goal_weight)
+            if samples is not None:
+                proj, front = c.project(samples.world)
+                err = np.where(front[:, None] & np.isfinite(proj), proj - samples.image, _BEHIND) / samples.sigma_px
+                robust.append(err.ravel())
             if len(clicks):
                 world = click_world[0] + dl * click_world[1] + dw * click_world[2]
                 proj, front = c.project(world)

@@ -51,9 +51,12 @@ function person(key: string, x: number): WorldObject {
   } as unknown as WorldObject;
 }
 
+/** What the scene's calibration knows of the pitch (undefined: an older scene). */
+let pitchKnowledge: unknown = undefined;
+
 function scene(): FinalScene {
   const world = {
-    schema_version: 1, dimensions: { length: 105, width: 68 }, projection: 'camera', camera: null, goals: [],
+    schema_version: 1, dimensions: { length: 105, width: 68 }, pitch: pitchKnowledge, projection: 'camera', camera: null, goals: [],
     align: 'image', approach: null, objects: [person('det_000', 20), person('det_001', 25)], warnings: [],
   } as unknown as WorldScene;
   const selection = {
@@ -117,6 +120,7 @@ class LoadingImage {
 }
 
 beforeEach(() => {
+  pitchKnowledge = undefined;
   mockApi();
   vi.stubGlobal('Image', LoadingImage);
 });
@@ -179,5 +183,24 @@ describe('3D viewer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Fill the page with the 3D scene' }));
     fireEvent.click(screen.getByRole('button', { name: 'Back to the page' }));
     expect(scene).toHaveAttribute('data-fit', '68vh');
+  });
+});
+
+describe('a pitch whose length is not known', () => {
+  it('says the length is assumed and which goal line positions are exact from', async () => {
+    pitchKnowledge = { length_known: false, width_known: true, anchor_end: 'right' };
+    render(<Viewer />);
+    fireEvent.click(await screen.findByRole('button', { name: /match\.mkv/ }));
+    expect(await screen.findByTestId('assumed-length')).toHaveTextContent(
+      /105 m is assumed: positions are exact from the right goal line/,
+    );
+  });
+
+  it('says nothing when the length is known', async () => {
+    pitchKnowledge = { length_known: true, width_known: true, anchor_end: 'right' };
+    render(<Viewer />);
+    fireEvent.click(await screen.findByRole('button', { name: /match\.mkv/ }));
+    await screen.findByRole('region', { name: 'What the scene is made of' });
+    expect(screen.queryByTestId('assumed-length')).toBeNull();
   });
 });

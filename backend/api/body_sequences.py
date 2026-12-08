@@ -36,7 +36,7 @@ from backend.vision.reconstruction.models import SequenceInfo
 from backend.vision.reconstruction.placement import GroundAnchor
 from backend.vision.reconstruction.temporal.frame import NeighbourFrame
 
-from .body_windows import CAMERA_AGREEMENT_PX, camera_disagreement, ground_evidence
+from .body_windows import CAMERA_AGREEMENT_PX, camera_disagreement, ground_evidence, mapping_disagreement, track_mismatch
 
 #: A track's incident-frame box and the detection's must overlap this much.
 MATCH_IOU = 0.9
@@ -102,10 +102,13 @@ def neighbour_frames(store, incident_id: str, calibration: Camera, people: list[
     tf = camera.track.frame(fi)
     if tf is None:
         return none("The camera track does not reach the incident frame.")
-    gap = camera_disagreement(calibration, camera_at(camera.track, tf))
+    track = camera_at(camera.track, tf)
+    gap = camera_disagreement(calibration, track)
     if gap > CAMERA_AGREEMENT_PX:
-        return none(f"The camera track's camera of the incident frame is {gap:.0f} px from the calibration's: "
-                    "track the camera again (from the saved calibration).")
+        saved = get(store.get_calibration)
+        mapping_gap = (None if saved is None else
+                       mapping_disagreement(saved.homography_pitch_to_image, saved.lens_k, track))
+        return none(track_mismatch(gap, mapping_gap, "track the camera again (from the saved calibration)."))
     reader = _reader(store, incident_id, registry)
     if reader is None:
         return none("The incident's video cannot be read here: open it in the app, or put it back where it was.")

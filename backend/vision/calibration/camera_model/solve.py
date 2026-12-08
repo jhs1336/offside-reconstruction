@@ -45,7 +45,7 @@ from .models import (
 )
 from .pose import decompose, nearest_camera
 from .quality import QualityRules, assess
-from .refine import CameraFit, CameraPrior, CameraSettings, Click, fit_camera
+from .refine import CameraFit, CameraPrior, CameraSettings, Click, GroundSamples, fit_camera
 
 #: Settings for cameras behind automatic calibrations: line-pixel evidence,
 #: whose formal covariance is inflated (``CameraSettings.uncertainty_inflation``).
@@ -205,8 +205,8 @@ def _solve(h: np.ndarray, k: float, width: int, height: int, base: PitchDimensio
            detection: SemanticDetection | None, evidence, mask: np.ndarray | None, clicks: Sequence[Click],
            prior: CameraPrior | None, given_focal_px: float | None, settings: CameraSettings, rules: QualityRules,
            lens: bool, size: bool, click_sigma_px: float | None, robust_clicks: bool, dims: PitchDimensions,
-           homography_for_agreement: np.ndarray | None, ground_rating: str | None
-           ) -> tuple[CameraModel, CameraFit | None]:
+           homography_for_agreement: np.ndarray | None, ground_rating: str | None,
+           samples: GroundSamples | None = None) -> tuple[CameraModel, CameraFit | None]:
     focal_prior = settings.focal_prior
     if given_focal_px is not None:
         focal_prior = FocalPrior(fov_deg=fov_for_focal(given_focal_px, width), sigma_log=GIVEN_FOCAL_SIGMA_LOG)
@@ -222,7 +222,7 @@ def _solve(h: np.ndarray, k: float, width: int, height: int, base: PitchDimensio
 
     def run(p: CameraPrior | None) -> CameraFit:
         return fit_camera(cam0, result, base, detection, evidence, list(clicks), p, s, lens=lens, size=size,
-                          click_sigma_px=click_sigma_px, robust_clicks=robust_clicks)
+                          click_sigma_px=click_sigma_px, robust_clicks=robust_clicks, samples=samples)
 
     fit = run(None)
     if prior is not None:
@@ -236,6 +236,8 @@ def _solve(h: np.ndarray, k: float, width: int, height: int, base: PitchDimensio
         evidence_used.append("goal frame")
     if fit.clicks:
         evidence_used.append("clicks")
+    if samples is not None:
+        evidence_used.append("fitted pitch")
     if fit.camera.centre[1] <= 0:
         return _failed(width, height, "The fitted camera is not above the pitch."), fit
     model = describe(fit, cand, candidates, homography_for_agreement, k, mask, rules, evidence_used,
@@ -264,17 +266,61 @@ def camera_for_hybrid(result: FitResult, base: PitchDimensions, detection: Seman
 
 #: Manual clicks are placed by eye: about this precise (px at 960 wide).
 MANUAL_CLICK_SIGMA_PX = 1.5
+#: A manual camera also follows its homography over the visible pitch
+#: (``ground_samples``): the samples, all together, weigh as much as this
+#: many clicks, so they neither drown the clicks (the goal frame's are the
+#: only height evidence) nor leave the camera free where nobody clicked.
+#: A manual homography has no lens, so on footage with visible distortion
+#: following it pulls the camera a few pixels off goal-frame clicks near
+#: the edges (about 5 px at 960 wide in the tests, against 0.2 without the
+#: samples); 4 keeps that small while still holding the camera to the
+#: fitted pitch (on the hp Veo frame: 1.5 px from it, 1.1 px from the
+#: camera track, against 22 px without).
+SAMPLES_AS_CLICKS = 4.0
+#: The samples: a grid over the frame, kept where it lands on the pitch
+#: (within this margin, m) in front of the camera.
+SAMPLE_GRID = (13, 9)
+SAMPLE_MARGIN_M = 3.0
+
+
+def ground_samples(homography: np.ndarray, width: int, height: int, dims: PitchDimensions,
+                   sigma_px: float = MANUAL_CLICK_SIGMA_PX, settings: CameraSettings = CameraSettings()
+                   ) -> GroundSamples | None:
+    """Points of the visible pitch and where ``homography`` (pitch to image,
+    no lens) puts them, weighted as ``SAMPLES_AS_CLICKS`` clicks in all;
+    ``None`` when too little of the pitch is in view."""
+    h = np.asarray(homography, dtype=np.float64)
+    us, vs = np.meshgrid(np.linspace(0.02, 0.98, SAMPLE_GRID[0]) * width,
+                         np.linspace(0.02, 0.98, SAMPLE_GRID[1]) * height)
+    image = np.column_stack([us.ravel(), vs.ravel()])
+    p = np.column_stack([image, np.ones(len(image))]) @ np.linalg.inv(h).T
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pitch = p[:, :2] / p[:, 2:3]
+        depth = (np.column_stack([pitch, np.ones(len(pitch))]) @ h.T)[:, 2]
+    m = SAMPLE_MARGIN_M
+    keep = (np.isfinite(pitch).all(axis=1) & (depth > 0) & (pitch[:, 0] > -m) & (pitch[:, 0] < dims.length + m)
+            & (pitch[:, 1] > -m) & (pitch[:, 1] < dims.width + m))
+    if keep.sum() < 6:
+        return None
+    pitch, image = pitch[keep], image[keep]
+    sigma = settings.px(sigma_px, width) * float(np.sqrt(len(pitch) / SAMPLES_AS_CLICKS))
+    world = np.column_stack([pitch[:, 0], np.zeros(len(pitch)), pitch[:, 1]])
+    return GroundSamples(world, image, sigma)
 
 
 def camera_for_points(homography: np.ndarray, width: int, height: int, dims: PitchDimensions,
                       clicks: Sequence[Click], prior: CameraPrior | None = None, given_focal_px: float | None = None,
                       settings: CameraSettings = CameraSettings(), rules: QualityRules = QualityRules(),
                       ground_rating: str | None = None) -> tuple[CameraModel, CameraFit | None]:
-    """The camera behind a manual calibration: its homography (no lens) and
-    the clicked landmarks, which may include goal-frame points above the
-    ground. ``ground_rating`` is the manual fit's quality rating."""
-    return _solve(np.asarray(homography, dtype=np.float64), 0.0, width, height, dims, result=None,
+    """The camera behind a manual calibration: its homography (no lens),
+    sampled over the visible pitch (``ground_samples``) so the camera agrees
+    with the fitted pitch everywhere, and the clicked landmarks, which may
+    include goal-frame points above the ground. ``ground_rating`` is the
+    manual fit's quality rating."""
+    h = np.asarray(homography, dtype=np.float64)
+    return _solve(h, 0.0, width, height, dims, result=None,
                   detection=None, evidence=None, mask=None, clicks=clicks, prior=prior,
                   given_focal_px=given_focal_px, settings=settings, rules=rules, lens=False, size=False,
                   click_sigma_px=MANUAL_CLICK_SIGMA_PX, robust_clicks=True, dims=dims,
-                  homography_for_agreement=np.asarray(homography, dtype=np.float64), ground_rating=ground_rating)
+                  homography_for_agreement=h, ground_rating=ground_rating,
+                  samples=ground_samples(h, width, height, dims, settings=settings))

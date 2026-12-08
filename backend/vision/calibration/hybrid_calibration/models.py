@@ -108,6 +108,10 @@ class HybridCalibration(_Model):
     #: the frame where the view shows enough of the pitch to do so.
     dimensions: PitchDimensions | None = None
     dimensions_measured: bool = False
+    #: Which of the two the frame measured (``dimensions_measured`` is
+    #: either); ``None`` in results from before they were reported.
+    length_measured: bool | None = None
+    width_measured: bool | None = None
     #: The full camera (``camera_model``), for projecting points above the
     #: ground; ``None`` when the calibration failed or the camera was not
     #: asked for.

@@ -122,9 +122,29 @@ export interface SelectionSettings {
   readonly keeper_zone_m: number;
 }
 
+/**
+ * What the calibration knows of the pitch's size: a length or width is known
+ * when measured or entered for the video, otherwise assumed. Positions near
+ * `anchor_end`'s goal line (the end the frame shows) are exact even when the
+ * length is not known; the halfway line and far end are then assumed.
+ */
+export interface PitchKnowledge {
+  readonly length_known: boolean;
+  readonly width_known: boolean;
+  readonly anchor_end: 'left' | 'right' | null;
+}
+
+/** The end of the pitch whose markings are sure when the length is not known; null when it is known. */
+export function assumedFrom(pitch: PitchKnowledge | null | undefined): 'left' | 'right' | 'unknown' | null {
+  if (pitch === null || pitch === undefined || pitch.length_known) return null;
+  return pitch.anchor_end ?? 'unknown';
+}
+
 export interface OffsideSelection {
   readonly schema_version: 1;
   readonly dimensions: PitchSize;
+  /** Null or missing for calibrations from before this was kept (treated as known). */
+  readonly pitch?: PitchKnowledge | null;
   readonly camera: SceneCamera | null;
   readonly kits: readonly TeamKit[];
   readonly people: readonly ScenePerson[];

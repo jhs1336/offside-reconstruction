@@ -12,7 +12,7 @@
  * (`alignment`), the corrections made, and its final `position_m`.
  */
 import type { BodyApproach } from '../bodies/bodies-api';
-import type { PitchSize, Point2, Vector3 } from '../selection/selection-api';
+import type { PitchKnowledge, PitchSize, Point2, Vector3 } from '../selection/selection-api';
 import { requestJson } from '../video/api';
 
 export type CoordinateFrame = 'image' | 'undistorted' | 'camera' | 'body_model' | 'world' | 'pitch';
@@ -268,6 +268,8 @@ export interface WorldObject {
 export interface WorldScene {
   readonly schema_version: 1;
   readonly dimensions: PitchSize;
+  /** Which of the length and width are known (missing: treated as known). */
+  readonly pitch?: PitchKnowledge | null;
   readonly projection: 'camera' | 'homography';
   readonly camera: WorldCamera | null;
   /** Both goals, from the pitch's dimensions (missing in older records). */

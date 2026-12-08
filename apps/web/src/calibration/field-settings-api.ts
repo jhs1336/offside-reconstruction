@@ -21,6 +21,27 @@ export interface FieldSettings {
   /** Metres, when known; null: measured where possible. */
   readonly pitch_length?: number | null;
   readonly pitch_width?: number | null;
+  /** The camera never moves; it pans, tilts and zooms by software (a Veo) or on a fixed head. */
+  readonly fixed_camera?: boolean;
+}
+
+/** A save's answer: what a change of pitch size did to the video's saved calibrations. */
+export interface FieldSettingsSaved extends FieldSettings {
+  /** Manual calibrations fitted again from their points and lines. */
+  readonly refitted?: readonly string[];
+  /** Automatic ones made for another size, to calibrate again. */
+  readonly outdated?: readonly string[];
+}
+
+/** Where the video's calibrated frames put the camera; nothing is assumed before one has. */
+export interface VideoCamera {
+  readonly video_id: string;
+  readonly fixed_camera: boolean;
+  readonly found: boolean;
+  readonly position_m: readonly [number, number, number] | null;
+  readonly height_m: number | null;
+  readonly sigma_m: number | null;
+  readonly sources: readonly string[];
 }
 
 /** The pitch sizes an 11-a-side pitch may have, metres. */
@@ -62,12 +83,24 @@ export function savePitchSize(
   videoId: string,
   length: number | null,
   width: number | null,
-): Promise<FieldSettings> {
-  return requestJson<FieldSettings>(settingsUrl(videoId), {
+): Promise<FieldSettingsSaved> {
+  return requestJson<FieldSettingsSaved>(settingsUrl(videoId), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pitch_length: length, pitch_width: width }),
   });
+}
+
+export function saveFixedCamera(videoId: string, fixed: boolean): Promise<FieldSettingsSaved> {
+  return requestJson<FieldSettingsSaved>(settingsUrl(videoId), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fixed_camera: fixed }),
+  });
+}
+
+export function getVideoCamera(videoId: string, signal?: AbortSignal): Promise<VideoCamera> {
+  return requestJson<VideoCamera>(`/api/videos/${encodeURIComponent(videoId)}/camera`, { signal });
 }
 
 export function sampleLineColour(incidentId: string, u: number, v: number): Promise<SampledColour> {

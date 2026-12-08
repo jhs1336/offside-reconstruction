@@ -188,6 +188,21 @@ class ProjectedLandmark(_Model):
     v: float
 
 
+class PitchKnowledge(_Model):
+    """What a calibration knows of the pitch's size. A length or width is
+    *known* when it was measured from the frame or entered for the video;
+    otherwise the calibration assumed it. Positions near ``anchor_end``'s
+    goal line (the end the frame shows) are exact even when the length is
+    not known; the halfway line and the far end are then only assumed."""
+
+    length_known: bool
+    width_known: bool
+    #: The end of the pitch the frame looks at: the goal line nearer the
+    #: bottom middle of the frame. ``None`` when that point is above the
+    #: horizon.
+    anchor_end: Literal["left", "right"] | None = None
+
+
 class PitchSizeFit(_Model):
     """The pitch size a manual fit settled on. Each of the length and width
     is *measured* when the points and lines pin it down (its uncertainty is

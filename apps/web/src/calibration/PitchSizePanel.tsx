@@ -37,14 +37,23 @@ export function PitchSizePanel({ state }: PitchSizePanelProps) {
     setSaving(true);
     setError(null);
     state.save(l, w).then(
-      () => {
+      (saved) => {
         setLength(null);
         setWidth(null);
-        setMessage(
+        const refitted = saved.refitted?.length ?? 0;
+        const outdated = saved.outdated?.length ?? 0;
+        const parts = [
           l === null && w === null
             ? 'Saved: the size is measured from each calibration where it can be.'
             : 'Saved for this video.',
-        );
+        ];
+        if (refitted > 0) {
+          parts.push(`${refitted} manual calibration${refitted === 1 ? ' was' : 's were'} fitted again from ${refitted === 1 ? 'its' : 'their'} points and lines.`);
+        }
+        if (outdated > 0) {
+          parts.push(`${outdated} automatic calibration${outdated === 1 ? ' was' : 's were'} made for another size: calibrate ${outdated === 1 ? 'it' : 'them'} again (${(saved.outdated ?? []).join(', ')}).`);
+        }
+        setMessage(parts.join(' '));
         setSaving(false);
       },
       (err: unknown) => {

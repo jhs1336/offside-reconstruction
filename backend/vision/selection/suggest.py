@@ -22,6 +22,15 @@ Order, each step taking what the user fixed as given (``Fixed``):
    opponent, or the ball when it is nearer the goal) or within
    ``margin_m`` behind it.
 
+**Pitch length not known.** When the calibration assumed the length (only
+one end of the pitch was in view, and none was entered for the video), the
+halfway line is only known to be 45-60 m from either goal line (an
+11-a-side pitch is 90-120 m long). Positions are exact from the goal line
+the frame shows (``PitchKnowledge.anchor_end``), so an attacker is in their
+own half only when that holds for every length in the range, and a player
+between the two is suggested as before but noted as possibly in their own
+half.
+
 ``margin_m`` (2 m) is a choice, not a measurement: the ground positions are
 feet, about 0.5 m one-sigma from the box when the feet are hidden
 (docs/experiments/ground-positions.md), and a leaning head or torso can be
@@ -42,11 +51,37 @@ from .models import (
     SelectionSettings,
     SuggestionLine,
 )
+from ..calibration.models import PitchKnowledge
 from ..teams.models import TEAM_LABELS, TeamId
 
 #: Roles that can take part: outfield players, goalkeepers and people of
 #: unknown role (a COCO detector's). Referees and others cannot.
 ELIGIBLE_CLASSES = frozenset({"player", "goalkeeper", "person"})
+#: Where the halfway line can be from a goal line when the length is not
+#: known: half of an 11-a-side pitch's 90-120 m.
+HALFWAY_RANGE_M = (45.0, 60.0)
+UNSURE_HALF = ("may be in their own half: the pitch length is not known, so the halfway line is only known to be "
+               "45-60 m from the goal line")
+
+
+def half_of(depth: float, direction: AttackDirection, length: float, margin: float,
+            pitch: PitchKnowledge | None) -> str:
+    """``own`` when a player ``depth`` m from the attacked goal line is in
+    their own half (beyond ``margin`` past the halfway line), ``opponents``
+    when not, ``unsure`` when it depends on a length that is not known."""
+    if pitch is None or pitch.length_known:
+        return "own" if depth > length / 2 + margin else "opponents"
+    lo, hi = HALFWAY_RANGE_M
+    if pitch.anchor_end is None or pitch.anchor_end == direction:
+        # Exact from the attacked goal line.
+        if depth > hi + margin:
+            return "own"
+        return "unsure" if depth > lo + margin else "opponents"
+    # Exact from the other goal line: the attacking team's own.
+    own_end = length - depth
+    if own_end < lo - margin:
+        return "own"
+    return "unsure" if own_end < hi - margin else "opponents"
 
 
 @dataclass(frozen=True)
@@ -93,7 +128,7 @@ def _side(direction: AttackDirection) -> str:
 
 
 def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, fixed: Fixed = Fixed(),
-            settings: SelectionSettings = SelectionSettings()) -> Suggestion:
+            settings: SelectionSettings = SelectionSettings(), pitch: PitchKnowledge | None = None) -> Suggestion:
     eligible = [p for p in people if p.class_name in ELIGIBLE_CLASSES]
     by_key = {p.key: p for p in people}
     warnings: list[str] = []
@@ -201,19 +236,30 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
                 reference = SuggestionLine(by="ball", x_m=ball[0], depth_m=ball_depth)
         line = reference
         what = "the ball" if reference.by == "ball" else "the second-last opponent"
+        unsure = []
         for p in eligible:
             if p.team != team or p.key == passer:
                 continue
             a = depths[p.key]
             ahead = reference.depth_m - a
-            if a > half + settings.margin_m:
+            where = half_of(a, direction, length, settings.margin_m, pitch)
+            if where == "own":
                 out.roles[p.key] = (None, "in their own half")
-            elif ahead >= 0:
-                out.roles[p.key] = ("attacker", f"{ahead:.1f} m nearer the goal than {what}")
+                continue
+            if ahead >= 0:
+                role, reason = "attacker", f"{ahead:.1f} m nearer the goal than {what}"
             elif -ahead <= settings.margin_m:
-                out.roles[p.key] = ("attacker", f"{-ahead:.1f} m behind {what}")
+                role, reason = "attacker", f"{-ahead:.1f} m behind {what}"
             else:
-                out.roles[p.key] = (None, f"{-ahead:.1f} m behind {what}")
+                role, reason = None, f"{-ahead:.1f} m behind {what}"
+            if where == "unsure" and role == "attacker":
+                reason += f"; {UNSURE_HALF}"
+                unsure.append(p.key)
+            out.roles[p.key] = (role, reason)
+        if unsure:
+            out.warnings.append(f"{', '.join(unsure)} may be in their own half: "
+                                "the pitch length is not known, so the halfway line is only known to be 45-60 m "
+                                "from the goal line. Enter the length for the video if you know it.")
     if passer is not None:
         out.roles[passer] = ("passer", passer_reason)
     return Suggestion(team=out.team, team_reason=out.team_reason, direction=out.direction,

@@ -39,6 +39,7 @@ import numpy as np
 
 from backend.vision.calibration.camera_model.camera import Camera
 from backend.vision.calibration.camera_tracking.models import camera_at
+from backend.vision.calibration.hybrid_calibration.models import map_image_to_pitch
 from backend.vision.ground_positions.models import GroundPosition
 from backend.vision.pose.landmarks import APPROXIMATE, INDEX, to_landmarks
 from backend.vision.reconstruction.geometric import FrameObservation, GroundEvidence, PersonWindow
@@ -113,6 +114,40 @@ def camera_disagreement(a: Camera, b: Camera) -> float:
     return float(np.median(d)) if len(d) else float("inf")
 
 
+def _grid(width: int, height: int) -> np.ndarray:
+    u, v = np.meshgrid(np.linspace(0.1, 0.9, 7) * width, np.linspace(0.35, 0.95, 5) * height)
+    return np.column_stack([u.ravel(), v.ravel()])
+
+
+def mapping_disagreement(homography, lens_k: float, track: Camera) -> float:
+    """Median pixel distance between where a calibration's pitch mapping
+    (pitch to undistorted image, with its lens) and a track's camera put the
+    pitch points on a grid over the frame (as ``camera_disagreement``)."""
+    grid = _grid(track.width, track.height)
+    pitch = map_image_to_pitch(np.asarray(homography, np.float64), lens_k, track.width, track.height, grid)
+    keep = np.isfinite(pitch).all(axis=1)
+    if not keep.any():
+        return float("inf")
+    world = np.column_stack([pitch[keep, 0], np.zeros(int(keep.sum())), pitch[keep, 1]])
+    d = np.linalg.norm(track.project(world)[0] - grid[keep], axis=1)
+    d = d[np.isfinite(d)]
+    return float(np.median(d)) if len(d) else float("inf")
+
+
+def track_mismatch(gap: float, mapping_gap: float | None, otherwise: str) -> str:
+    """Why the camera track is not used: ``gap`` px between the track's and
+    the calibration's cameras at the incident frame. When the track agrees
+    with the calibration's pitch mapping (``mapping_gap``) it is the
+    calibration's camera that does not follow its own pitch, and saving the
+    calibration again refits it; ``otherwise`` says what to do."""
+    if mapping_gap is not None and mapping_gap <= CAMERA_AGREEMENT_PX:
+        return (f"The calibration's camera is {gap:.0f} px from the camera track's at the incident frame, but the "
+                f"track agrees with the calibration's fitted pitch ({mapping_gap:.1f} px): it is the calibration's "
+                "camera that does not follow its own pitch. Save the calibration again to refit its camera, then "
+                "make the ground positions and bodies again.")
+    return f"The camera track's camera is {gap:.0f} px from the calibration's at the incident frame: {otherwise}"
+
+
 def definition_offsets(pairs: list[tuple[np.ndarray, np.ndarray, float]], min_confidence: float = 0.5) -> np.ndarray:
     """Per canonical landmark, the median of (incident model minus
     neighbours' model) over people, in box heights ``(26, 2)``; NaN where
@@ -137,7 +172,8 @@ def definition_offsets(pairs: list[tuple[np.ndarray, np.ndarray, float]], min_co
     return out
 
 
-def _neighbour_reason(src: TrackSources, calibration: Camera, incident_frame: int | None) -> str | None:
+def _neighbour_reason(src: TrackSources, calibration: Camera, incident_frame: int | None,
+                      mapping: tuple[object, float] | None = None) -> str | None:
     tracks, poses, camera = src.tracks, src.poses, src.camera
     if tracks is None:
         return "No player tracks: track the people around the incident (Player tracking) to fit over neighbouring frames."
@@ -148,18 +184,21 @@ def _neighbour_reason(src: TrackSources, calibration: Camera, incident_frame: in
     frame = camera.track.frame(tracks.incident_frame_index)
     if frame is None:
         return "The camera track does not reach the incident frame."
-    gap = camera_disagreement(calibration, camera_at(camera.track, frame))
+    track = camera_at(camera.track, frame)
+    gap = camera_disagreement(calibration, track)
     if gap > CAMERA_AGREEMENT_PX:
-        return (f"The camera track's camera of the incident frame is {gap:.0f} px from the calibration's: "
-                "track the camera again (from the saved calibration) to use neighbouring frames.")
+        mapping_gap = None if mapping is None else mapping_disagreement(mapping[0], mapping[1], track)
+        return track_mismatch(gap, mapping_gap, "track the camera again (from the saved calibration) to use "
+                                                "neighbouring frames.")
     return None
 
 
 def build_windows(people: list[PersonEntry], calibration: Camera, window: int, src: TrackSources,
-                  landmark_loose: frozenset[int] = frozenset()) -> tuple[list[PersonWindow], WindowInfo, dict[str, str]]:
+                  landmark_loose: frozenset[int] = frozenset(), mapping: tuple[object, float] | None = None
+                  ) -> tuple[list[PersonWindow], WindowInfo, dict[str, str]]:
     """Each person's window, what the window used, and per person why they
     were fitted on the incident frame alone (when they were)."""
-    reason = "No neighbouring frames asked for." if window <= 0 else _neighbour_reason(src, calibration, None)
+    reason = "No neighbouring frames asked for." if window <= 0 else _neighbour_reason(src, calibration, None, mapping)
     notes: dict[str, str] = {}
     out: list[PersonWindow] = []
     tracks, poses, camera, positions = src.tracks, src.poses, src.camera, src.positions

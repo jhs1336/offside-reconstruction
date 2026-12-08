@@ -293,3 +293,18 @@ def test_hybrid_bodies(client: TestClient, poses) -> None:  # noqa: F811
     assert sequence["used"] is False and sequence["frames"] == 3 and "player tracks" in sequence["reason"]
     assert all(p["sequence"] is None for p in response.json()["result"]["people"])
     assert client.post(f"{base}/bodies?approach=hybrid&frames=9").status_code == 422
+
+
+def test_a_track_that_follows_the_pitch_but_not_the_calibrations_camera_says_so() -> None:
+    from backend.api.body_windows import camera_disagreement, mapping_disagreement, track_mismatch
+    from backend.vision.calibration.camera_model import look_at
+
+    track = look_at([40.0, 18.0, 105.0], [30.0, 0.0, 34.0], 1500.0, 1920, 1080)
+    assert camera_disagreement(track, track) == pytest.approx(0.0, abs=1e-6)
+    h = track.ground_homography()
+    assert mapping_disagreement(h, 0.0, track) == pytest.approx(0.0, abs=1e-6)
+    tilted = look_at([40.0, 18.0, 105.0], [30.0, 0.0, 30.0], 1500.0, 1920, 1080)
+    assert camera_disagreement(tilted, track) > 6.0
+    note = track_mismatch(12.0, mapping_disagreement(h, 0.0, track), "track the camera again.")
+    assert note.startswith("The calibration's camera is 12 px") and "Save the calibration again" in note
+    assert track_mismatch(12.0, 30.0, "track the camera again.").endswith(": track the camera again.")

@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from ..calibration.models import PitchDimensions
+from ..calibration.models import PitchDimensions, PitchKnowledge
 from ..teams.models import TeamId, TeamKit
 from .models import (
     AttackChoice,
@@ -44,7 +44,8 @@ ROLE_NAMES: dict[OffsideRole, str] = {"attacker": "an attacker", "defender": "a 
 def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball: SceneBall | None = None,
             automatic_ball: SceneBall | None = None, camera: SceneCamera | None = None,
             kits: Sequence[TeamKit] = (), corrections: Corrections = Corrections(),
-            settings: SelectionSettings = SelectionSettings(), warnings: Sequence[str] = ()) -> OffsideSelection:
+            settings: SelectionSettings = SelectionSettings(), warnings: Sequence[str] = (),
+            pitch: PitchKnowledge | None = None) -> OffsideSelection:
     keys = {p.key for p in people}
     roles = {k: r for k, r in corrections.roles.items() if k in keys}
     passer = next((k for k, r in roles.items() if r == "passer"), None)
@@ -53,12 +54,12 @@ def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball:
     length = dimensions.length
 
     final = suggest(people, ball_at, length, Fixed(corrections.team, corrections.direction, passer, not_passer),
-                    settings)
+                    settings, pitch)
     # What the system says of the attack, and of each corrected person's
     # role, without that correction.
-    free = suggest(people, ball_at, length, Fixed(None, None, passer, not_passer), settings)
+    free = suggest(people, ball_at, length, Fixed(None, None, passer, not_passer), settings, pitch)
     base = final if passer is None else suggest(
-        people, ball_at, length, Fixed(corrections.team, corrections.direction, None, not_passer), settings)
+        people, ball_at, length, Fixed(corrections.team, corrections.direction, None, not_passer), settings, pitch)
 
     members = []
     for p in people:
@@ -87,6 +88,7 @@ def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball:
                 notes.append(f"{m.key} is {ROLE_NAMES[m.role]} but is in the defending team ({team_name(team)}).")
             elif m.role == "defender" and team == final.team:
                 notes.append(f"{m.key} is a defender but is in the attacking team ({team_name(team)}).")
-    return OffsideSelection(dimensions=dimensions, camera=camera, kits=list(kits), people=list(people), ball=ball,
+    return OffsideSelection(dimensions=dimensions, pitch=pitch, camera=camera, kits=list(kits), people=list(people),
+                            ball=ball,
                             automatic_ball=automatic_ball, attack=attack, members=members, line=final.line,
                             settings=settings, warnings=notes)

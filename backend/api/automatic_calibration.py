@@ -142,16 +142,21 @@ class AutomaticCalibrationService:
         finally:
             self._warming = False
 
-    def keyframe_calibrator(self, line_filter: LineColourFilter | None = None) -> HybridKeyframes:
+    def keyframe_calibrator(self, line_filter: LineColourFilter | None = None,
+                            known: PitchDimensions | None = None, known_size: tuple[bool, bool] = (False, False),
+                            camera_prior: CameraPrior | None = None) -> HybridKeyframes:
         """The calibrator, loaded if need be, for calibrating a camera track's
-        keyframes (through ``line_filter``, if any); it takes this service's
-        lock for each batch, so tracking and interactive calibration take
-        turns."""
+        keyframes (through ``line_filter``, if any; with the length and/or
+        width of ``known`` held where ``known_size`` says they are known for
+        the video; with ``camera_prior`` where a fixed camera is known to
+        be); it takes this service's lock for each batch, so tracking and
+        interactive calibration take turns."""
         from backend.vision.calibration.camera_tracking.keyframes import HybridKeyframes
 
         with self._lock:
             calibrator = self._load()
-        return HybridKeyframes(calibrator, lock=self._lock, line_colours=line_filter)
+        return HybridKeyframes(calibrator, lock=self._lock, line_colours=line_filter, known=known,
+                               known_size=known_size, camera_prior=camera_prior)
 
     def prepare(self, key: str, frame_path: Path, line_filter: LineColourFilter | None = None) -> PreparedFrame:
         """Both detectors' output for a frame, from the cache when present."""
@@ -196,20 +201,26 @@ class AutomaticCalibrationService:
     def calibrate(self, key: str, frame_path: Path, dimensions: PitchDimensions,
                   corrections: Sequence[CalibrationPoint] = (), swap_ends: bool = False,
                   camera_prior: CameraPrior | None = None, track_start: np.ndarray | None = None,
-                  line_filter: LineColourFilter | None = None) -> HybridCalibration:
+                  line_filter: LineColourFilter | None = None, known_size: tuple[bool, bool] = (False, False),
+                  start_name: str = "track") -> HybridCalibration:
         """Calibrate the frame, refitted through the user's corrections, and
         recover its camera. Clicks on goal-frame landmarks (``y > 0``) go to
         the camera only. ``swap_ends`` turns the pitch end for end;
         ``camera_prior`` is where other frames of the same camera put it;
         ``track_start`` is where the camera track puts the pitch in the frame
-        (one more start, see ``fit_prepared``); ``line_filter`` keeps only
-        lines of the chosen colours."""
+        (one more start, see ``fit_prepared``, named ``start_name``);
+        ``line_filter`` keeps only lines of the chosen colours;
+        ``known_size`` holds the length and/or width of ``dimensions`` as
+        given (known for the video)."""
         from backend.vision.calibration.camera_model.refine import Click
         from backend.vision.calibration.hybrid_calibration import Corrections, fit_prepared
+        from backend.vision.calibration.hybrid_calibration.calibrator import known_size_settings
 
         frame = self.prepare(key, frame_path, line_filter)
         ground = Corrections.of((p.landmark_id, p.u, p.v) for p in corrections if p.y == 0)
         goal = [Click(p.landmark_id, p.u, p.v) for p in corrections if p.y != 0]
         calibrator = self._load()
-        return fit_prepared(frame, dimensions, calibrator.settings, calibrator.rules, ground, swap_ends=swap_ends,
-                            camera_prior=camera_prior, goal_clicks=goal, track_start=track_start)
+        settings = known_size_settings(calibrator.settings, *known_size)
+        return fit_prepared(frame, dimensions, settings, calibrator.rules, ground, swap_ends=swap_ends,
+                            camera_prior=camera_prior, goal_clicks=goal, track_start=track_start,
+                            start_name=start_name)

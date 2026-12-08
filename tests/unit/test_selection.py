@@ -127,3 +127,46 @@ def test_role_against_team_is_warned() -> None:
     s = compose(PEOPLE, PitchDimensions(), corrections=Corrections(roles={"d_80": "attacker", "a_far": "defender"}))
     assert any("d_80 is an attacker but is in the defending team" in w for w in s.warnings)
     assert any("a_far is a defender but is in the attacking team" in w for w in s.warnings)
+
+
+# --- Pitch length not known ---------------------------------------------------
+
+def test_own_half_with_the_length_unknown_uses_the_45_to_60_m_range() -> None:
+    from backend.vision.calibration.models import PitchKnowledge
+    from backend.vision.selection.suggest import half_of
+
+    known = PitchKnowledge(length_known=True, width_known=True, anchor_end="right")
+    unknown = PitchKnowledge(length_known=False, width_known=True, anchor_end="right")
+    # Known: the halfway line of the 105 m pitch, with the 2 m margin.
+    assert half_of(54.0, "right", L, 2.0, known) == "opponents"
+    assert half_of(55.0, "right", L, 2.0, known) == "own"
+    # Unknown, the frame showing the attacked end: exact depths, halfway 45-60 m.
+    assert half_of(46.0, "right", L, 2.0, unknown) == "opponents"
+    assert half_of(55.0, "right", L, 2.0, unknown) == "unsure"
+    assert half_of(63.0, "right", L, 2.0, unknown) == "own"
+    # Unknown, the frame showing the other end: exact from that goal line.
+    other = PitchKnowledge(length_known=False, width_known=True, anchor_end="left")
+    assert half_of(L - 40.0, "right", L, 2.0, other) == "own"
+    assert half_of(L - 50.0, "right", L, 2.0, other) == "unsure"
+    assert half_of(L - 60.0, "right", L, 2.0, other) == "opponents"
+    # Older calibrations without the knowledge behave as before.
+    assert half_of(55.0, "right", L, 2.0, None) == "own"
+
+
+def test_an_attacker_who_may_be_in_their_own_half_is_kept_and_noted() -> None:
+    from backend.vision.calibration.models import PitchKnowledge
+
+    # A deep line: the defenders 58 and 60 m from the attacked (right) goal
+    # line, an attacker 56 m from it, just past halfway on a 105 m pitch.
+    people = [person("pass", 105.0 - 70.0, team=0), person("a_mid", 105.0 - 56.0, team=0),
+              person("d1", 105.0 - 58.0, team=1), person("d2", 105.0 - 60.0, team=1)]
+    ball = (105.0 - 70.0, 34.0)
+    fixed = Fixed(direction="right")
+    known = PitchKnowledge(length_known=True, width_known=True, anchor_end="right")
+    s = suggest(people, ball, L, fixed, pitch=known)
+    assert s.roles["a_mid"] == (None, "in their own half")
+    unknown = PitchKnowledge(length_known=False, width_known=True, anchor_end="right")
+    s = suggest(people, ball, L, fixed, pitch=unknown)
+    role, reason = s.roles["a_mid"]
+    assert role == "attacker" and "may be in their own half" in reason
+    assert any(w.startswith("a_mid may be in their own half") for w in s.warnings)

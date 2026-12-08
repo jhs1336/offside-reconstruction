@@ -371,3 +371,46 @@ def test_detection_helper_kinds():
     det = SemanticDetection(model="x", image_width=W, image_height=H, input_width=W, input_height=H,
                             lines=[_goal_line("goal_left_crossbar", [(0, 0), (10, 0)])])
     assert det.lines[0].kind == "goal_frame"
+
+
+def test_a_manual_camera_follows_the_fitted_pitch_where_nobody_clicked():
+    # Clicks bunched in one corner of the view, placed by eye, and the pitch
+    # fitted to them: the camera must agree with that pitch over the whole
+    # frame, not only at the clicks, and still follow the goal-frame clicks.
+    from backend.vision.calibration.camera_model.solve import ground_samples
+
+    # A camera without lens distortion, as a Veo's reprojected view.
+    cam = look_at([40.0, 18.0, 105.0], [14.0, 0.0, 26.0], 2000.0, W, H, roll_deg=0.5)
+    near = [i for i in visible_landmarks(cam) if i.startswith("left_")][:5]
+    clicks = clicks_for(cam, near, noise=1.5, seed=3)
+    corners = clicks_for(cam, ["left_crossbar_top", "left_crossbar_bottom"], noise=0.5, seed=1)
+    h = cam.ground_homography()
+    h = h / h[2, 2]
+    model, _ = camera_for_points(h, W, H, DEFAULT_PITCH, clicks + corners)
+    assert model.status == "ok" and "fitted pitch" in model.evidence
+    samples = ground_samples(h, W, H, DEFAULT_PITCH)
+    assert samples is not None and len(samples.world) > 20
+    projected = camera_of(model).project(samples.world)[0]
+    assert np.median(np.linalg.norm(projected - samples.image, axis=1)) < 2.0
+    errors = {c.landmark_id: c.image_error_px for c in model.quality.clicks}
+    assert errors["left_crossbar_top"] < 2.0 and errors["left_crossbar_bottom"] < 2.0
+
+
+def test_with_lens_distortion_the_fitted_pitch_costs_the_goal_clicks_a_little():
+    # A manual homography has no lens: following it on distorted footage
+    # pulls the camera a few pixels off goal-frame clicks (the price paid
+    # for the camera agreeing with the pitch everywhere).
+    near = [i for i in visible_landmarks(MAIN) if i.startswith("left_")][:5]
+    clicks = clicks_for(MAIN, near, noise=1.5, seed=3)
+    corners = clicks_for(MAIN, ["left_crossbar_top", "left_crossbar_bottom"], noise=0.5, seed=1)
+    h = MAIN.ground_homography()
+    model, _ = camera_for_points(h / h[2, 2], W, H, DEFAULT_PITCH, clicks + corners)
+    errors = {c.landmark_id: c.image_error_px for c in model.quality.clicks}
+    assert errors["left_crossbar_top"] < 6.0 and errors["left_crossbar_bottom"] < 6.0
+
+
+def test_no_samples_when_the_pitch_is_out_of_view():
+    from backend.vision.calibration.camera_model.solve import ground_samples
+
+    away = np.array([[1.0, 0.0, 5000.0], [0.0, 1.0, 5000.0], [0.0, 0.0, 1.0]])
+    assert ground_samples(away, W, H, DEFAULT_PITCH) is None

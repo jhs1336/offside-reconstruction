@@ -435,7 +435,8 @@ def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wante
                            poses=_get(store.get_track_poses, incident_id),
                            camera=_get(store.get_camera_track, incident_id),
                            positions=_get(store.get_track_positions, incident_id))
-    windows, info, notes = build_windows(entries, camera, window, sources, loose)
+    windows, info, notes = build_windows(entries, camera, window, sources, loose,
+                                         (ctx.calibration.homography_pitch_to_image, ctx.calibration.lens_k))
     # Bone proportions measured for this 2D model's keypoints, if there are.
     measured = load_proportions(landmark_model) if measured_proportions else None
     if measured and settings.proportions is None:

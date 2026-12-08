@@ -29,7 +29,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..calibration.models import PitchDimensions
+from ..calibration.models import PitchDimensions, PitchKnowledge
 from ..detection.classes import DetectionClass
 from ..detection.models import BoundingBox
 from ..ground_positions.models import FootPosition
@@ -182,6 +182,9 @@ class SceneCamera(_Model):
 class OffsideSelection(_Model):
     schema_version: Literal[1] = SCHEMA_VERSION
     dimensions: PitchDimensions
+    #: Which of the pitch's length and width the calibration knows, and the
+    #: end it shows; ``None`` for calibrations from before this was kept.
+    pitch: PitchKnowledge | None = None
     camera: SceneCamera | None = None
     kits: list[TeamKit] = []
     people: list[ScenePerson]

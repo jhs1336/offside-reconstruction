@@ -26,7 +26,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from ..calibration.models import PitchDimensions
+from ..calibration.models import PitchDimensions, PitchKnowledge
 
 SCHEMA_VERSION = 1
 
@@ -653,6 +653,11 @@ class WorldScene(_Model):
     schema_version: Literal[1] = SCHEMA_VERSION
     axes: WorldAxes = WorldAxes()
     dimensions: PitchDimensions
+    #: Which of the pitch's length and width are known, and the end the
+    #: frame shows (``None``: treated as known, as before this was kept).
+    #: With the length not known, the halfway line and the far end are drawn
+    #: as assumed.
+    pitch: PitchKnowledge | None = None
     #: ``camera``: positions through the full camera; ``homography``: the
     #: calibration has only its ground homography (heights approximate, no
     #: bodies).

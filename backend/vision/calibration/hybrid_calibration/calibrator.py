@@ -179,15 +179,33 @@ def project_template(h: np.ndarray, k: float, width: int, height: int, dims: Pit
     return out, visible
 
 
-def _measured(ff: FrameFit, settings: HybridSettings) -> bool:
-    """True when the frame pinned the pitch size down well beyond its prior."""
+def _measured(ff: FrameFit, settings: HybridSettings) -> tuple[bool, bool]:
+    """Whether the frame pinned the pitch's length, and its width, down well
+    beyond their priors."""
     r = ff.candidate.result
     if not r.layout.size:
-        return False
+        return False, False
     i = 8 + r.layout.lens
     sd = np.sqrt(np.maximum(np.diag(r.covariance)[i:i + 2], 0))
     priors = (settings.fit.length_prior_m, settings.fit.width_prior_m)
-    return bool(any(s < 0.5 * p for s, p in zip(sd, priors)))
+    length, width = (bool(s < 0.5 * p) for s, p in zip(sd, priors))
+    return length, width
+
+
+#: A size known for the video is held this tightly (m): fitted, it cannot
+#: move, and it never counts as measured.
+KNOWN_SIZE_SIGMA_M = 0.01
+
+
+def known_size_settings(settings: HybridSettings, length: bool, width: bool) -> HybridSettings:
+    """``settings`` with the pitch's length and/or width held as given (their
+    priors made tight), for a size the user entered for the video."""
+    if not (length or width):
+        return settings
+    fit = replace(settings.fit,
+                  length_prior_m=KNOWN_SIZE_SIGMA_M if length else settings.fit.length_prior_m,
+                  width_prior_m=KNOWN_SIZE_SIGMA_M if width else settings.fit.width_prior_m)
+    return replace(settings, fit=fit)
 
 
 def _corrections(ff: FrameFit, corrections: Corrections | None, confidence: Confidence, warnings: list[str]
@@ -234,7 +252,7 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
             warnings=["Too few pitch markings were recognised to calibrate this frame. Calibrate it manually."],
         )
     r, a = ff.candidate.result, ff.assessment
-    measured = _measured(ff, settings)
+    length_measured, width_measured = _measured(ff, settings)
     size = r.dimensions.model_copy(update={"length": round(r.dimensions.length, 2),
                                            "width": round(r.dimensions.width, 2)})
     seen = visible_pitch(r, field, r.dimensions)
@@ -280,7 +298,9 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
         homography_image_to_pitch=[[float(v) for v in row] for row in np.linalg.inv(h)],
         lens_k=r.k,
         dimensions=size,
-        dimensions_measured=measured,
+        dimensions_measured=length_measured or width_measured,
+        length_measured=length_measured,
+        width_measured=width_measured,
         names_from=ff.names_from,
         quality=HybridQuality(
             support_points=a.support, markings_seen=len(a.markings), residual_rms_px=finite(a.residual_rms_px),
@@ -417,7 +437,8 @@ def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
                  camera_prior: CameraPrior | None = None, goal_clicks: Sequence[Click] = (),
                  camera: bool = True, given_focal_px: float | None = None,
                  track_start: np.ndarray | None = None,
-                 track_max_move_px: float | None = TRACK_MAX_MOVE_PX) -> HybridCalibration:
+                 track_max_move_px: float | None = TRACK_MAX_MOVE_PX,
+                 start_name: str = "track") -> HybridCalibration:
     """Fit, check and rate a prepared frame, with the user's corrections if
     any, and recover its camera.
 
@@ -431,11 +452,14 @@ def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
     agrees with it best, and is dropped if its fit moved the pitch more than
     ``track_max_move_px`` (at ``REFERENCE_WIDTH``; ``None``: no limit) from
     the track's. It is not used when the user swaps the ends, since the track
-    then disagrees with the user about which end is which.
+    then disagrees with the user about which end is which. ``start_name``
+    names that start (the result's ``hypothesis`` when it wins): ``track``,
+    or ``fixed_camera`` for one carried over from another frame of a fixed
+    camera.
     """
     tick = time.perf_counter()
     used = frame.turned() if swap_ends else frame
-    given = None if track_start is None or swap_ends else {"track": track_start}
+    given = None if track_start is None or swap_ends else {start_name: track_start}
     ff = _fit(used, dims, settings, corrections, camera_prior, given, track_max_move_px)
     ends = "swapped_by_user" if swap_ends else "as_detected"
     if ff is not None and not swap_ends and camera_prior is not None and ff.assessment.camera is not None:

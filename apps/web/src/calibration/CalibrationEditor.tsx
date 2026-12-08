@@ -8,7 +8,9 @@ import { CalibrationOverlay } from './CalibrationOverlay';
 import { CalibrationResults } from './CalibrationResults';
 import { DrawnLinesOverlay } from './DrawnLinesOverlay';
 import { LineColoursPanel } from './LineColoursPanel';
+import { FixedCameraPanel } from './FixedCameraPanel';
 import { PitchSizePanel } from './PitchSizePanel';
+import { useFixedCamera } from './use-fixed-camera';
 import { usePitchSize } from './use-pitch-size';
 import { PitchDiagram } from './PitchDiagram';
 import { ValidationPanel } from './ValidationPanel';
@@ -125,6 +127,7 @@ export function CalibrationEditor({
   const [lineStart, setLineStart] = useState<{ x: number; y: number } | null>(null);
   const colours = useLineColours(incident.video.video_id);
   const pitchSize = usePitchSize(incident.video.video_id);
+  const fixedCamera = useFixedCamera(incident.video.video_id);
   const [picking, setPicking] = useState(false);
   const [lastSample, setLastSample] = useState<SampledColour | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
@@ -152,8 +155,15 @@ export function CalibrationEditor({
   // Fitted once the video's line colours and pitch size are known, and
   // again when either is saved: they change what the detectors find and the
   // pitch the points are fitted to.
-  const refresh = `${filterKey(colours.saved)}|${pitchSize.key}`;
-  const settingsLoaded = colours.loaded && pitchSize.loaded;
+  const refresh = `${filterKey(colours.saved)}|${pitchSize.key}|${fixedCamera.key}`;
+  const settingsLoaded = colours.loaded && pitchSize.loaded && fixedCamera.loaded;
+  // A saved automatic calibration made for another size than the one now
+  // known for the video.
+  const outdatedSize =
+    stored !== null &&
+    stored.method === 'automatic' &&
+    ((pitchSize.length !== null && pitchSize.length !== stored.dimensions.length) ||
+      (pitchSize.width !== null && pitchSize.width !== stored.dimensions.width));
   const manual = useCalibrationFit(
     incident.id,
     width,
@@ -364,6 +374,7 @@ export function CalibrationEditor({
         mode === 'manual' ? lines : [],
       );
       setSaved({ mode, points, lines: mode === 'manual' ? lines : [], swapEnds: mode === 'automatic' && swapEnds });
+      fixedCamera.reload();
       setDebugVersion(record.validation ? record.updated_at : null);
       const time = new Date(record.updated_at).toLocaleTimeString();
       const n = record.points.length;
@@ -390,6 +401,12 @@ export function CalibrationEditor({
 
   return (
     <div className="calibration">
+      {outdatedSize && stored !== null ? (
+        <p className="calibration__approximate" role="note" data-testid="outdated-size">
+          {`The saved calibration was made for a ${stored.dimensions.length.toFixed(1)} × ${stored.dimensions.width.toFixed(1)} m pitch, ` +
+            'but another size is now entered for this video. Save the calibration again to use it.'}
+        </p>
+      ) : null}
       <div className="calibration__views">
         <div className="calibration__frame">
           <FrameViewport
@@ -515,6 +532,7 @@ export function CalibrationEditor({
         onPreviewChange={setPreview}
       />
       <PitchSizePanel state={pitchSize} />
+      <FixedCameraPanel state={fixedCamera} />
       {mode === 'automatic' ? (
         <AutomaticResults
           result={auto.result}

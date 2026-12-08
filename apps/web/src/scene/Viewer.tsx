@@ -358,6 +358,15 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
             </div>
           ) : null}
         </div>
+        {scene.world.pitch && !scene.world.pitch.length_known ? (
+          <p className="frame-panel__note" role="note" data-testid="assumed-length">
+            {`The pitch length is not known, so ${scene.world.dimensions.length.toFixed(0)} m is assumed: `}
+            {scene.world.pitch.anchor_end
+              ? `positions are exact from the ${scene.world.pitch.anchor_end} goal line, which the frame shows; the halfway line and the far end are dashed. `
+              : 'the halfway line is dashed. '}
+            Enter the length for the video in Calibration if you know it.
+          </p>
+        ) : null}
         <p className="frame-panel__note">
           World metres: x along the pitch from the left goal line, y up, z across from the far touchline. Video camera
           looks through the recording camera (fade the video in to compare); Free 3D moves anywhere; Top-down and

@@ -155,7 +155,8 @@ def build_scene(selection: OffsideSelection, projector: GroundProjector, bodies=
         if o.body is not None and o.alignment.offset_m is not None and o.alignment.offset_m > 1.0:
             notes.append(f"{o.key}: the body's feet are {o.alignment.offset_m:.1f} m from the ground position.")
     return WorldScene(
-        dimensions=selection.dimensions, projection="camera" if camera is not None else "homography",
+        dimensions=selection.dimensions, pitch=selection.pitch,
+        projection="camera" if camera is not None else "homography",
         camera=world_camera(camera, selection.dimensions) if camera is not None else None,
         goals=build_goals(selection.dimensions), align=align,
         approach=bodies.approach if by_key else None, objects=objects, warnings=notes)

@@ -310,6 +310,8 @@ class FakeAutomatic:
         self.detected: list[tuple[str, bool]] = []
         #: The line colour filter each call was given.
         self.filters: list[object] = []
+        self.known_sizes: list[tuple[bool, bool]] = []
+        self.start_names: list[str | None] = []
 
     def status(self) -> AutomaticCalibrationStatus:
         return AutomaticCalibrationStatus(available=self.available, model="fake.pt",
@@ -343,8 +345,11 @@ class FakeAutomatic:
         return Detections(line_points=np.array(points), line_probs=np.array(probs), keypoints=tuple(kps))
 
     def calibrate(self, key, frame_path, dimensions, corrections=(), swap_ends=False,
-                  camera_prior=None, track_start=None, line_filter=None) -> HybridCalibration:
+                  camera_prior=None, track_start=None, line_filter=None, known_size=(False, False),
+                  start_name="track") -> HybridCalibration:
         self.filters.append(line_filter)
+        self.known_sizes.append(known_size)
+        self.start_names.append(start_name if track_start is not None else None)
         if not self.available:
             raise AutomaticCalibrationUnavailable("No model here.")
         assert Path(frame_path).is_file()
@@ -356,7 +361,7 @@ class FakeAutomatic:
             return HybridCalibration(status="failed", image_width=160, image_height=120, model="fake.pt",
                                      warnings=["Too few pitch markings were recognised."])
         if track_start is not None and self.track_wins:
-            return self._fit(dimensions, corrections).model_copy(update={"hypothesis": "track", "confidence": "low",
+            return self._fit(dimensions, corrections).model_copy(update={"hypothesis": start_name, "confidence": "low",
                                                                          "warnings": ["Loose."]})
         return self._fit(dimensions, corrections).model_copy(update={"confidence": self.confidence,
                                                                      "hypothesis": "lines"})
@@ -720,3 +725,92 @@ def test_a_known_pitch_size_is_saved_per_video_and_held_by_manual_fits(client: T
     client.put(settings, json={"pitch_width": None})
     assert client.get(settings).json()["pitch_width"] is None
     assert client.get(settings).json()["line_colours"] is not None
+
+
+# --- Fixed camera ----------------------------------------------------------
+
+def _second_incident(client: TestClient, video_id: str, pts: int = 40) -> dict:
+    response = client.post("/api/incidents", json={"video_id": video_id, "pts": pts})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _identity_match(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    """Frames of the test clip match as if the camera had not moved."""
+    from backend.api import fixed_camera
+    from backend.vision.calibration.fixed_camera import FrameMatch
+
+    calls: list[tuple] = []
+
+    def match(reference, frame, reference_k=0.0, frame_k=None, settings=None):
+        calls.append((reference.shape, frame.shape))
+        return FrameMatch(homography=np.eye(3), inliers=321, coverage=0.8)
+
+    monkeypatch.setattr(fixed_camera, "match_frames", match)
+    return calls
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_fixed_camera_carries_a_calibrated_frame_to_one_the_detectors_cannot_read(
+        client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _incident(client)
+    video = first["video"]["video_id"]
+    assert client.put(f"/api/incidents/{first['id']}/calibration", json={"points": _points()}).status_code == 200
+    second = _second_incident(client, video)
+    url = f"/api/incidents/{second['id']}/calibration/automatic"
+    matched = _identity_match(monkeypatch)
+
+    fake = _automatic(client, fail=True)
+    # Off: nothing is carried over.
+    assert client.post(url, json={"points": []}).json()["status"] == "failed"
+    assert not matched
+
+    client.put(f"/api/videos/{video}/field-settings", json={"fixed_camera": True})
+    result = client.post(url, json={"points": []}).json()
+    assert matched, "the reference frame was matched"
+    assert "fixed_camera" in fake.start_names
+    # The frame's own lines could not confirm it, so it comes back rated low.
+    assert result["status"] == "ok" and result["confidence"] == "low"
+    assert result["hypothesis"] == "fixed_camera_carried"
+    assert first["id"] in result["warnings"][0] and "321 image features" in result["warnings"][0]
+    carried = np.array(result["homography_pitch_to_image"])
+    probe = np.array([[10.0, 20.0], [16.5, 40.0]])
+    assert np.abs(hg.apply(carried, probe) - hg.apply(H_TRUE, probe)).max() < 1e-6
+
+    # When the frame's own lines can take it from there, they do.
+    fake.fail, fake.confidence = False, "low"
+    result = client.post(url, json={"points": []}).json()
+    assert result["hypothesis"] == "fixed_camera"
+    assert "fitted to this frame's own painted lines" in result["warnings"][0]
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_where_the_camera_is_comes_only_from_calibrated_frames(client: TestClient) -> None:
+    first = _incident(client)
+    video = first["video"]["video_id"]
+    camera = client.get(f"/api/videos/{video}/camera").json()
+    assert camera["found"] is False and camera["height_m"] is None and camera["fixed_camera"] is False
+    client.put(f"/api/incidents/{first['id']}/calibration", json={"points": _camera_points()})
+    client.put(f"/api/videos/{video}/field-settings", json={"fixed_camera": True})
+    camera = client.get(f"/api/videos/{video}/camera").json()
+    assert camera["fixed_camera"] is True
+    if camera["found"]:  # the test camera is rated good or usable
+        assert camera["sources"] == [first["id"]]
+        assert camera["height_m"] == pytest.approx(18.0, abs=1.5)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_new_pitch_size_refits_the_videos_manual_calibrations(client: TestClient) -> None:
+    incident = _incident(client)
+    video = incident["video"]["video_id"]
+    url = f"/api/incidents/{incident['id']}/calibration"
+    before = client.put(url, json={"points": _points()}).json()
+    assert before["pitch"]["width_known"] is False and before["dimensions"]["width"] == 68
+    assert before["pitch"]["anchor_end"] == "left"
+    saved = client.put(f"/api/videos/{video}/field-settings", json={"pitch_width": 64.0}).json()
+    assert saved["refitted"] == [incident["id"]] and saved["outdated"] == []
+    after = client.get(url).json()
+    assert after["dimensions"]["width"] == 64.0 and after["pitch"]["width_known"] is True
+    assert after["updated_at"] != before["updated_at"]  # what was built on it is now out of date
+    # The same size again changes nothing.
+    assert client.put(f"/api/videos/{video}/field-settings", json={"pitch_width": 64.0}).json()["refitted"] == []

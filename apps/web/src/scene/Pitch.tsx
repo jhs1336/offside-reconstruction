@@ -16,7 +16,21 @@ export interface PitchProps {
   readonly lineWidth?: number;
   /** Show the line markings and spots. The grass plane is always drawn. */
   readonly showMarkings?: boolean;
+  /**
+   * The pitch length is not known (it was assumed) and the frame shows this
+   * end: markings more than `SURE_M` from its goal line are drawn dashed and
+   * faint, as assumed. `unknown`: the end is not known either, so only the
+   * halfway line and centre circle are. Null or missing: the length is known.
+   */
+  readonly assumedFrom?: 'left' | 'right' | 'unknown' | null;
 }
+
+/**
+ * Markings this far from the goal line the frame shows stay sure when the
+ * length is not known: the halfway line of an 11-a-side pitch is at least
+ * 45 m from either goal line.
+ */
+const SURE_M = 45;
 
 type Point3 = [number, number, number];
 
@@ -172,16 +186,59 @@ function buildSegments(d: PitchDimensions): PitchSegments {
   };
 }
 
+/** Markings split into sure and assumed ones (see `PitchProps.assumedFrom`). */
+function splitMarkings(
+  s: PitchSegments,
+  d: PitchDimensions,
+  from: 'left' | 'right' | 'unknown' | null,
+): { sure: Point3[][]; assumed: Point3[][]; sureSpots: Point3[]; assumedSpots: Point3[] } {
+  const { length: L, width: W, penaltySpotDistance } = d;
+  const y = MARKING_Y;
+  const leftSpot: Point3 = [penaltySpotDistance, y, W / 2];
+  const rightSpot: Point3 = [L - penaltySpotDistance, y, W / 2];
+  const centreSpot: Point3 = [L / 2, y, W / 2];
+  const centre = [s.halfway, s.centreCircle];
+  const left = [s.penaltyAreaLeft, s.goalAreaLeft, s.penaltyArcLeft, s.cornerArcs[0], s.cornerArcs[3]];
+  const right = [s.penaltyAreaRight, s.goalAreaRight, s.penaltyArcRight, s.cornerArcs[1], s.cornerArcs[2]];
+  const goalLineLeft: Point3[] = [[0, y, 0], [0, y, W]];
+  const goalLineRight: Point3[] = [[L, y, 0], [L, y, W]];
+  if (from === null || from === 'unknown') {
+    return {
+      sure: [s.perimeter, ...left, ...right, ...(from === null ? centre : [])],
+      assumed: from === null ? [] : centre,
+      sureSpots: from === null ? [leftSpot, rightSpot, centreSpot] : [leftSpot, rightSpot],
+      assumedSpots: from === null ? [] : [centreSpot],
+    };
+  }
+  // Sure up to SURE_M from the goal line the frame shows.
+  const cut = from === 'left' ? Math.min(SURE_M, L) : Math.max(L - SURE_M, 0);
+  const near = from === 'left' ? 0 : L;
+  const far = from === 'left' ? L : 0;
+  const touchlines = (a: number, b: number): Point3[][] => [
+    [[a, y, 0], [b, y, 0]],
+    [[a, y, W], [b, y, W]],
+  ];
+  return {
+    sure: [...(from === 'left' ? left : right), from === 'left' ? goalLineLeft : goalLineRight,
+      ...touchlines(near, cut)],
+    assumed: [...centre, ...(from === 'left' ? right : left), from === 'left' ? goalLineRight : goalLineLeft,
+      ...touchlines(cut, far)],
+    sureSpots: [from === 'left' ? leftSpot : rightSpot],
+    assumedSpots: [centreSpot, from === 'left' ? rightSpot : leftSpot],
+  };
+}
+
 export function Pitch({
   dimensions,
   lineColor = '#f4f4f5',
   groundColor = '#2f6b2a',
   lineWidth = 2,
   showMarkings = true,
+  assumedFrom = null,
 }: PitchProps) {
-  const { length: L, width: W, penaltySpotDistance, spotRadius } = dimensions;
-  const centreZ = W / 2;
+  const { length: L, width: W, spotRadius } = dimensions;
   const segments = useMemo(() => buildSegments(dimensions), [dimensions]);
+  const split = useMemo(() => splitMarkings(segments, dimensions, assumedFrom), [segments, dimensions, assumedFrom]);
 
   return (
     <group>
@@ -196,30 +253,29 @@ export function Pitch({
       </mesh>
 
       <group visible={showMarkings}>
-      <Line points={segments.perimeter} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.halfway} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.penaltyAreaLeft} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.penaltyAreaRight} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.goalAreaLeft} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.goalAreaRight} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.centreCircle} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.penaltyArcLeft} color={lineColor} lineWidth={lineWidth} />
-      <Line points={segments.penaltyArcRight} color={lineColor} lineWidth={lineWidth} />
-      {segments.cornerArcs.map((arc, i) => (
-        <Line key={`corner-${i}`} points={arc} color={lineColor} lineWidth={lineWidth} />
-      ))}
-
-      <Spot position={[L / 2, MARKING_Y, centreZ]} radius={spotRadius} color={lineColor} />
-      <Spot
-        position={[penaltySpotDistance, MARKING_Y, centreZ]}
-        radius={spotRadius}
-        color={lineColor}
-      />
-      <Spot
-        position={[L - penaltySpotDistance, MARKING_Y, centreZ]}
-        radius={spotRadius}
-        color={lineColor}
-      />
+        {split.sure.map((points, i) => (
+          <Line key={`sure-${i}`} points={points} color={lineColor} lineWidth={lineWidth} />
+        ))}
+        {split.assumed.map((points, i) => (
+          <Line
+            key={`assumed-${i}`}
+            name="assumed-marking"
+            points={points}
+            color={lineColor}
+            lineWidth={lineWidth}
+            dashed
+            dashSize={1}
+            gapSize={0.8}
+            transparent
+            opacity={0.45}
+          />
+        ))}
+        {split.sureSpots.map((p, i) => (
+          <Spot key={`spot-${i}`} position={p} radius={spotRadius} color={lineColor} />
+        ))}
+        {split.assumedSpots.map((p, i) => (
+          <Spot key={`assumed-spot-${i}`} position={p} radius={spotRadius} color="#9ca3af" />
+        ))}
       </group>
     </group>
   );
