@@ -16,6 +16,7 @@ from .contact_labels import ContactLabelSource
 from .contact_labels import router as contact_labels_router
 from .detection import router as detection_router
 from .detection_service import DetectionService
+from .field_settings import router as field_settings_router
 from .ground_positions import PoseService
 from .ground_positions import router as ground_positions_router
 from .incident_store import IncidentStore
@@ -103,6 +104,7 @@ app = FastAPI(
 app.include_router(videos_router)
 app.include_router(incidents_router)
 app.include_router(calibration_router)
+app.include_router(field_settings_router)
 app.include_router(camera_tracking_router)
 app.include_router(detection_router)
 app.include_router(player_tracking_router)

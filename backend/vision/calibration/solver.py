@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -12,12 +13,16 @@ from .models import (
     CalibrationFit,
     CalibrationQuality,
     Correspondence,
+    LineCorrespondence,
     PitchDimensions,
     PointResidual,
     ProjectedLandmark,
     ProjectedMarking,
 )
 from .pitch_model import DEFAULT_PITCH, landmarks, markings
+
+if TYPE_CHECKING:
+    from .line_solver import SizeFit
 
 MIN_POINTS = 4
 #: From this many points, RANSAC can reject a bad point and still keep a
@@ -142,21 +147,52 @@ def _fit(
     return h, inliers, robust
 
 
+def project_template(h: np.ndarray, dimensions: PitchDimensions, width: int, height: int
+                     ) -> tuple[list[ProjectedMarking], list[ProjectedLandmark]]:
+    """The template's markings drawn through ``h``, and every landmark that
+    lands inside the frame."""
+    projected = [
+        ProjectedMarking(marking_id=m.id, polylines=lines)
+        for m in markings(dimensions)
+        if (lines := _project_marking(h, m.points, width, height))
+    ]
+    all_landmarks = landmarks(dimensions)
+    lm_pitch = np.array([(lm.x, lm.z) for lm in all_landmarks])
+    lm_image, lm_depth = hg.apply(h, lm_pitch), hg.depths(h, lm_pitch)
+    visible = [
+        ProjectedLandmark(landmark_id=lm.id, u=float(u), v=float(v))
+        for lm, (u, v), w in zip(all_landmarks, lm_image, lm_depth)
+        if w > 0 and 0 <= u <= width and 0 <= v <= height
+    ]
+    return projected, visible
+
+
 def solve(
     correspondences: Sequence[Correspondence],
     width: int,
     height: int,
     dimensions: PitchDimensions = DEFAULT_PITCH,
+    lines: Sequence[LineCorrespondence] = (),
+    size: SizeFit | None = None,
 ) -> CalibrationFit:
     """Fit ``H_image_to_pitch`` to the correspondences of one frame.
 
     Four points give an exact fit with no error check. Five give a
     least-squares fit. Six or more use RANSAC, so a bad click is reported
     as an outlier instead of bending the fit.
+
+    With drawn ``lines``, or a ``size`` that lets the pitch's length or
+    width be measured, the points and lines are fitted together instead
+    (``line_solver``): each line counts like a point, and a size the
+    evidence pins down is measured.
     """
     ids = [c.landmark_id for c in correspondences]
     if len(set(ids)) != len(ids):
         raise ValueError("Each landmark can be used only once.")
+    if lines or (size is not None and size.free):
+        from .line_solver import FIXED_SIZE, solve_with_lines
+
+        return solve_with_lines(correspondences, lines, width, height, dimensions, size or FIXED_SIZE)
     n = len(correspondences)
     if n < MIN_POINTS:
         return CalibrationFit(
@@ -218,19 +254,7 @@ def solve(
             "is least reliable far from the marked points."
         )
 
-    projected = [
-        ProjectedMarking(marking_id=m.id, polylines=lines)
-        for m in markings(dimensions)
-        if (lines := _project_marking(h, m.points, width, height))
-    ]
-    all_landmarks = landmarks(dimensions)
-    lm_pitch = np.array([(lm.x, lm.z) for lm in all_landmarks])
-    lm_image, lm_depth = hg.apply(h, lm_pitch), hg.depths(h, lm_pitch)
-    visible = [
-        ProjectedLandmark(landmark_id=lm.id, u=float(u), v=float(v))
-        for lm, (u, v), w in zip(all_landmarks, lm_image, lm_depth)
-        if w > 0 and 0 <= u <= width and 0 <= v <= height
-    ]
+    projected, visible = project_template(h, dimensions, width, height)
     return CalibrationFit(
         status="ok",
         method="ransac" if robust else ("exact" if n == MIN_POINTS else "least_squares"),

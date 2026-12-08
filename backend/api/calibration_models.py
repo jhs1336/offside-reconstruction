@@ -4,7 +4,8 @@ A calibration belongs to one stored incident frame. It is made in one of
 two ways:
 
 - ``manual_correspondences``: the user matches clicked pixels to named
-  landmarks and a homography is fitted to them;
+  landmarks, and may draw over straight painted lines and name them
+  (``lines``), and a homography is fitted to both;
 - ``automatic``: the hybrid calibrator finds the pitch markings itself,
   and the user may click landmarks to correct it (``points``).
 
@@ -34,6 +35,7 @@ from backend.vision.calibration import (
     Landmark,
     Marking,
     PitchDimensions,
+    PitchLine,
 )
 from backend.vision.calibration.camera_model.models import CameraModel
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
@@ -42,6 +44,7 @@ from backend.vision.calibration.validation.models import CalibrationValidation
 
 CALIBRATION_SCHEMA_VERSION = 4
 MAX_CALIBRATION_POINTS = 64
+MAX_CALIBRATION_LINES = 32
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 CalibrationMethod = Literal["manual_correspondences", "automatic"]
 
@@ -68,6 +71,8 @@ class PitchTemplate(_Model):
     markings: list[Marking]
     #: Goal-frame landmarks, which only the camera uses.
     goal_landmarks: list[GoalLandmark] = []
+    #: Straight painted lines a user can draw over (manual calibration).
+    lines: list[PitchLine] = []
 
 
 class CalibrationPointInput(_Model):
@@ -85,11 +90,35 @@ class CalibrationPoint(CalibrationPointInput):
     y: float = 0.0
 
 
+class CalibrationLineInput(_Model):
+    """A line drawn over the visible stretch of a straight painted line.
+    Where it starts and stops does not matter, only where it runs."""
+
+    line_id: Annotated[str, Field(min_length=1, max_length=64)]
+    #: Original-video pixels of its two ends, origin at the top-left corner.
+    u1: Finite
+    v1: Finite
+    u2: Finite
+    v2: Finite
+
+
+class CalibrationLine(CalibrationLineInput):
+    #: Two points of the pitch line in metres, filled in by the backend.
+    x1: float
+    z1: float
+    x2: float
+    z2: float
+
+
+Lines = Annotated[list[CalibrationLineInput], Field(max_length=MAX_CALIBRATION_LINES)]
+
+
 class SolveRequest(_Model):
     width: Annotated[int, Field(ge=1, le=16384)]
     height: Annotated[int, Field(ge=1, le=16384)]
     dimensions: PitchDimensions = PitchDimensions()
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)]
+    lines: Lines = []
 
 
 class IncidentSolveRequest(_Model):
@@ -98,6 +127,7 @@ class IncidentSolveRequest(_Model):
 
     dimensions: PitchDimensions = PitchDimensions()
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)]
+    lines: Lines = []
 
 
 class AutomaticSolveRequest(_Model):
@@ -115,6 +145,8 @@ class SaveCalibrationRequest(_Model):
     dimensions: PitchDimensions = PitchDimensions()
     #: Manual: the correspondences. Automatic: the corrections, often none.
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)]
+    #: Manual only: lines drawn over straight painted lines.
+    lines: Lines = []
     #: Automatic only: as in :class:`AutomaticSolveRequest`.
     swap_ends: bool = False
 
@@ -186,6 +218,8 @@ class CalibrationRecord(_Model):
     #: landmarks, with ``y > 0``, are used by the camera only). Automatic:
     #: the landmarks the user clicked to correct the result.
     points: list[CalibrationPoint]
+    #: Manual only: the drawn lines the homography is also fitted to.
+    lines: list[CalibrationLine] = []
     homography_pitch_to_image: Matrix3
     homography_image_to_pitch: Matrix3
     #: Lens distortion coefficient; 0 means none.

@@ -69,6 +69,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root.mkdir()
     monkeypatch.setenv("OFFSIDE_MEDIA_ROOTS", str(root))
     monkeypatch.setenv("OFFSIDE_INCIDENTS_DIR", str(tmp_path / "incidents"))
+    monkeypatch.setenv("OFFSIDE_VIDEOS_DIR", str(tmp_path / "videos"))
     with TestClient(app) as test_client:
         test_client.media_root = root  # type: ignore[attr-defined]
         # No model: validation uses the classical detector alone, as on a
@@ -92,10 +93,14 @@ def test_template_lists_landmarks_and_markings(client: TestClient) -> None:
 def test_solve_uses_server_side_pitch_positions(client: TestClient) -> None:
     body = {"width": 160, "height": 120, "points": _points()}
     fit = client.post("/api/calibration/solve", json=body).json()
-    assert fit["status"] == "ok" and fit["method"] == "ransac"
+    # Points and lines are fitted together, with the pitch size free.
+    assert fit["status"] == "ok" and fit["method"] == "least_squares"
     h = np.array(fit["homography_image_to_pitch"])
     corner = hg.apply(h, [(body["points"][1]["u"], body["points"][1]["v"])])[0]
-    assert corner == pytest.approx((16.5, 34 - 20.16), abs=1e-6)
+    assert corner == pytest.approx((16.5, 34 - 20.16), abs=1e-4)
+    # One penalty area cannot say how big the pitch is.
+    assert fit["size"]["length_measured"] is False and fit["size"]["width_measured"] is False
+    assert fit["dimensions"]["length"] == 105 and fit["dimensions"]["width"] == 68
     assert "camera" in fit
 
 
@@ -303,6 +308,8 @@ class FakeAutomatic:
         self.options: list[dict] = []
         self.track_starts: list[np.ndarray | None] = []
         self.detected: list[tuple[str, bool]] = []
+        #: The line colour filter each call was given.
+        self.filters: list[object] = []
 
     def status(self) -> AutomaticCalibrationStatus:
         return AutomaticCalibrationStatus(available=self.available, model="fake.pt",
@@ -312,10 +319,11 @@ class FakeAutomatic:
         self.warmed = True
         return self.status()
 
-    def detections(self, key, frame_path, turned=False) -> Detections:
+    def detections(self, key, frame_path, turned=False, line_filter=None) -> Detections:
         """Paint exactly where ``H_TRUE`` (with the lens, at 66 m wide) puts
         the markings, named, and two landmarks."""
         self.detected.append((key, turned))
+        self.filters.append(line_filter)
         dims = PitchDimensions(width=66.0)
         points, probs = [], []
         for class_id, prim in primitives(dims).items():
@@ -335,7 +343,8 @@ class FakeAutomatic:
         return Detections(line_points=np.array(points), line_probs=np.array(probs), keypoints=tuple(kps))
 
     def calibrate(self, key, frame_path, dimensions, corrections=(), swap_ends=False,
-                  camera_prior=None, track_start=None) -> HybridCalibration:
+                  camera_prior=None, track_start=None, line_filter=None) -> HybridCalibration:
+        self.filters.append(line_filter)
         if not self.available:
             raise AutomaticCalibrationUnavailable("No model here.")
         assert Path(frame_path).is_file()
@@ -574,3 +583,140 @@ def test_an_untrusted_camera_track_is_not_used(client: TestClient) -> None:
 
 def _track(client: TestClient, incident: dict):
     return client.app.state.incident_store.get_camera_track(incident["id"]).track  # type: ignore[attr-defined]
+
+
+# --- Drawn lines (manual calibration) -------------------------------------
+
+def _line(line_id: str, t1: float = 0.15, t2: float = 0.85) -> dict:
+    """``line_id`` drawn through ``H_TRUE`` between two fractions of its stretch."""
+    from backend.vision.calibration import straight_line_map
+
+    line = straight_line_map()[line_id]
+    a, b = np.array(line.a), np.array(line.b)
+    (u1, v1), (u2, v2) = hg.apply(H_TRUE, np.array([a + t1 * (b - a), a + t2 * (b - a)]))
+    return {"line_id": line_id, "u1": float(u1), "v1": float(v1), "u2": float(u2), "v2": float(v2)}
+
+
+BOX_LINES = ["goal_line_left", "penalty_area_left_front", "penalty_area_left_top", "penalty_area_left_bottom",
+             "goal_area_left_front"]
+
+
+def test_template_lists_the_straight_lines(client: TestClient) -> None:
+    lines = client.get("/api/calibration/template").json()["lines"]
+    assert {"touchline_top", "halfway_line", "penalty_area_left_front"} <= {line["id"] for line in lines}
+    assert all({"id", "name", "group", "a", "b", "marking_id"} <= set(line) for line in lines)
+
+
+def test_solve_with_lines_and_points(client: TestClient) -> None:
+    body = {"width": 160, "height": 120, "points": _points(IDS[:1]), "lines": [_line(i) for i in BOX_LINES]}
+    fit = client.post("/api/calibration/solve", json=body).json()
+    assert fit["status"] == "ok", fit["warnings"]
+    assert fit["quality"]["line_count"] == 5 and fit["quality"]["point_count"] == 1
+    assert np.allclose(np.array(fit["homography_pitch_to_image"]) / fit["homography_pitch_to_image"][2][2],
+                       H_TRUE / H_TRUE[2, 2], atol=1e-6)
+    assert [r["line_id"] for r in fit["line_residuals"]] == BOX_LINES
+    assert fit["camera"] is not None
+
+
+def test_solve_rejects_bad_lines(client: TestClient) -> None:
+    good = _line("goal_line_left")
+    for lines in ([{**good, "line_id": "nope"}], [good, good], [{**good, "u2": good["u1"] + 1, "v2": good["v1"]}],
+                  [{**good, "u1": -50.0}]):
+        response = client.post("/api/calibration/solve", json={"width": 160, "height": 120, "points": [],
+                                                               "lines": lines})
+        assert response.status_code == 422, lines
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_manual_calibration_with_lines_is_saved_and_reloaded(client: TestClient) -> None:
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration"
+    lines = [_line(i) for i in BOX_LINES[:4]]
+    solved = client.post(f"{url}/solve", json={"points": _points(IDS[:1]), "lines": lines}).json()
+    assert solved["status"] == "ok" and solved["validation"] is not None
+    saved = client.put(url, json={"points": _points(IDS[:1]), "lines": lines})
+    assert saved.status_code == 200, saved.text
+    record = client.get(url).json()
+    assert [line["line_id"] for line in record["lines"]] == BOX_LINES[:4]
+    front = record["lines"][1]
+    assert front["x1"] == front["x2"] == 16.5
+    assert record["fit"]["quality"]["line_count"] == 4
+    refused = client.put(url, json={"method": "automatic", "points": [], "lines": lines})
+    assert refused.status_code == 422
+
+
+# --- Line colours (per video) ---------------------------------------------
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_field_settings_are_saved_per_video_and_reach_the_detectors(client: TestClient) -> None:
+    incident = _incident(client)
+    video = incident["video"]["video_id"]
+    url = f"/api/videos/{video}/field-settings"
+    assert client.get(url).json()["line_colours"] is None
+    assert client.get("/api/videos/not-a-video/field-settings").status_code == 404
+
+    fake = _automatic(client)
+    calibration = f"/api/incidents/{incident['id']}/calibration"
+    client.post(f"{calibration}/automatic", json={"points": []})
+    assert fake.filters and all(f is None for f in fake.filters)
+
+    saved = client.put(url, json={"line_colours": {"colours": ["#FFEE00"], "tolerance": 20}})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["line_colours"] == {"colours": ["#ffee00"], "tolerance": 20.0}
+    assert client.get(url).json()["updated_at"] is not None
+    assert client.put(url, json={"line_colours": {"colours": ["yellow"]}}).status_code == 422
+
+    fake.filters.clear()
+    client.post(f"{calibration}/automatic", json={"points": []})
+    client.post(f"{calibration}/solve", json={"points": _points()})
+    assert fake.filters and all(f is not None and f.colours == ("#ffee00",) for f in fake.filters)
+
+    client.put(url, json={"line_colours": None})
+    assert client.get(url).json()["line_colours"] is None
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_line_colour_sample_and_preview(client: TestClient) -> None:
+    incident = _incident(client)
+    base = f"/api/incidents/{incident['id']}/line-colours"
+    sample = client.post(f"{base}/sample", json={"u": 80, "v": 60})
+    assert sample.status_code == 200, sample.text
+    assert sample.json()["colour"].startswith("#") and len(sample.json()["colour"]) == 7
+    assert client.post(f"{base}/sample", json={"u": 500, "v": 60}).status_code == 422
+
+    preview = client.get(f"{base}/preview.jpg", params={"colours": "ffffff,ffee00", "tolerance": 30})
+    assert preview.status_code == 200 and preview.headers["content-type"] == "image/jpeg"
+    assert preview.content[:2] == b"\xff\xd8"
+    assert client.get(f"{base}/preview.jpg", params={"colours": "zz"}).status_code == 422
+    assert client.get("/api/incidents/inc_missing/line-colours/preview.jpg",
+                      params={"colours": "ffffff"}).status_code == 404
+
+
+# --- Pitch size ----------------------------------------------------------
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_known_pitch_size_is_saved_per_video_and_held_by_manual_fits(client: TestClient) -> None:
+    incident = _incident(client)
+    video = incident["video"]["video_id"]
+    settings = f"/api/videos/{video}/field-settings"
+    client.put(settings, json={"line_colours": {"colours": ["#ffffff"]}})
+    saved = client.put(settings, json={"pitch_width": 64.0})
+    assert saved.status_code == 200, saved.text
+    # Only the fields sent change.
+    assert saved.json()["line_colours"]["colours"] == ["#ffffff"]
+    assert saved.json()["pitch_width"] == 64.0 and saved.json()["pitch_length"] is None
+    assert client.put(settings, json={"pitch_width": 30.0}).status_code == 422
+
+    url = f"/api/incidents/{incident['id']}/calibration"
+    fit = client.post(f"{url}/solve", json={"points": _points()}).json()
+    assert fit["size"]["width_fixed"] is True and fit["size"]["length_fixed"] is False
+    assert fit["dimensions"]["width"] == 64.0
+    record = client.put(url, json={"points": _points()}).json()
+    assert record["dimensions"]["width"] == 64.0
+    # The points are stored where they are on a 64 m wide pitch.
+    corner = next(p for p in record["points"] if p["landmark_id"] == "left_penalty_area_corner_top")
+    assert corner["z"] == pytest.approx(32 - 20.16)
+
+    client.put(settings, json={"pitch_width": None})
+    assert client.get(settings).json()["pitch_width"] is None
+    assert client.get(settings).json()["line_colours"] is not None

@@ -69,12 +69,54 @@ export interface Marking {
   readonly points: readonly Point2[];
 }
 
+/**
+ * A straight painted line a user can draw over (manual calibration): the
+ * infinite line through `a` and `b`, pitch metres. Only where it runs
+ * matters, not where a drawing of it starts or stops.
+ */
+export interface PitchLine {
+  readonly id: string;
+  readonly name: string;
+  readonly group: string;
+  readonly a: Point2;
+  readonly b: Point2;
+  /** The template marking it belongs to. */
+  readonly marking_id: string;
+}
+
 export interface PitchTemplate {
   readonly dimensions: PitchDimensions;
   readonly landmarks: readonly Landmark[];
   readonly markings: readonly Marking[];
   /** Goal-frame landmarks, used by the camera only. */
   readonly goal_landmarks?: readonly GoalLandmark[];
+  /** Straight lines that can be drawn over in a manual calibration. */
+  readonly lines?: readonly PitchLine[];
+}
+
+/** A line drawn over the visible stretch of a painted line, source pixels. */
+export interface CalibrationLineInput {
+  readonly line_id: string;
+  readonly u1: number;
+  readonly v1: number;
+  readonly u2: number;
+  readonly v2: number;
+}
+
+export interface CalibrationLine extends CalibrationLineInput {
+  readonly x1: number;
+  readonly z1: number;
+  readonly x2: number;
+  readonly z2: number;
+}
+
+export interface LineResidual {
+  readonly line_id: string;
+  /** The drawn line's worse end: its distance from the fitted line, px. */
+  readonly image_error_px: number;
+  readonly rms_image_px: number;
+  readonly inlier: boolean;
+  readonly leave_one_out_px: number | null;
 }
 
 export interface CalibrationPointInput {
@@ -109,6 +151,14 @@ export interface CalibrationQuality {
   readonly max_pitch_m: number;
   readonly coverage: number;
   readonly outlier_threshold_px: number;
+  /** Drawn lines, and those kept. */
+  readonly line_count?: number;
+  readonly line_inlier_count?: number;
+  /**
+   * Fits with drawn lines: how far (px) the pitch could move where the
+   * points and lines are, for clicks about 1 px off. Large means loose.
+   */
+  readonly spread_px?: number | null;
 }
 
 /** A pitch marking drawn through a calibration, in source pixels. */
@@ -123,16 +173,37 @@ export interface ProjectedLandmark {
   readonly v: number;
 }
 
+/**
+ * The pitch size a manual fit settled on. Each of the length and width is
+ * measured when the points and lines pin it down; otherwise it stays at the
+ * size given and is not known. `*_fixed`: entered for the video and held.
+ */
+export interface PitchSizeFit {
+  readonly length_m: number;
+  readonly width_m: number;
+  readonly length_sd_m: number | null;
+  readonly width_sd_m: number | null;
+  readonly length_measured: boolean;
+  readonly width_measured: boolean;
+  readonly length_fixed: boolean;
+  readonly width_fixed: boolean;
+}
+
 export interface CalibrationFit {
   readonly status: 'ok' | 'insufficient_points' | 'degenerate';
   readonly method: 'exact' | 'least_squares' | 'ransac' | null;
   readonly homography_image_to_pitch: Matrix3 | null;
   readonly homography_pitch_to_image: Matrix3 | null;
   readonly residuals: readonly PointResidual[];
+  /** One per drawn line. */
+  readonly line_residuals?: readonly LineResidual[];
   readonly quality: CalibrationQuality | null;
   readonly warnings: readonly string[];
   readonly projected_markings: readonly ProjectedMarking[];
   readonly projected_landmarks: readonly ProjectedLandmark[];
+  /** The pitch size the fit used, and which parts of it were measured. */
+  readonly dimensions?: PitchDimensions | null;
+  readonly size?: PitchSizeFit | null;
 }
 
 /** A manual fit and the camera behind it (null until it can be fitted). */
@@ -421,6 +492,8 @@ export interface CalibrationRecord {
   readonly dimensions: PitchDimensions;
   /** Manual: the correspondences. Automatic: the user's corrections. */
   readonly points: readonly CalibrationPoint[];
+  /** Manual only: the drawn lines. */
+  readonly lines?: readonly CalibrationLine[];
   readonly homography_pitch_to_image: Matrix3;
   readonly homography_image_to_pitch: Matrix3;
   readonly lens_k: number;
@@ -466,9 +539,10 @@ export function solveIncidentCalibration(
   incidentId: string,
   points: readonly CalibrationPointInput[],
   signal?: AbortSignal,
+  lines: readonly CalibrationLineInput[] = [],
 ): Promise<ManualCalibration> {
   return requestJson<ManualCalibration>(`${calibrationUrl(incidentId)}/solve`, {
-    ...json('POST', { points }),
+    ...json('POST', lines.length > 0 ? { points, lines } : { points }),
     signal,
   });
 }
@@ -487,8 +561,16 @@ export function saveCalibration(
   points: readonly CalibrationPointInput[],
   method: CalibrationMethod = 'manual_correspondences',
   swapEnds = false,
+  lines: readonly CalibrationLineInput[] = [],
 ): Promise<CalibrationRecord> {
-  const body = method === 'automatic' && swapEnds ? { method, points, swap_ends: true } : { method, points };
+  const body =
+    method === 'automatic'
+      ? swapEnds
+        ? { method, points, swap_ends: true }
+        : { method, points }
+      : lines.length > 0
+        ? { method, points, lines }
+        : { method, points };
   return requestJson<CalibrationRecord>(calibrationUrl(incidentId), json('PUT', body));
 }
 

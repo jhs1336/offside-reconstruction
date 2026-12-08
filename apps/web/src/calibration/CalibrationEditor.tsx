@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FrameViewport, type ViewportMarker } from '../video/FrameViewport';
 import { incidentFrameUrl, type IncidentRecord } from '../video/incidents-api';
 import { roundPixel } from '../video/annotations';
@@ -6,11 +6,16 @@ import { AutomaticResults } from './AutomaticResults';
 import { CalibrationControls } from './CalibrationControls';
 import { CalibrationOverlay } from './CalibrationOverlay';
 import { CalibrationResults } from './CalibrationResults';
+import { DrawnLinesOverlay } from './DrawnLinesOverlay';
+import { LineColoursPanel } from './LineColoursPanel';
+import { PitchSizePanel } from './PitchSizePanel';
+import { usePitchSize } from './use-pitch-size';
 import { PitchDiagram } from './PitchDiagram';
 import { ValidationPanel } from './ValidationPanel';
 import {
   calibrationDebugUrl,
   saveCalibration,
+  type CalibrationLineInput,
   type CalibrationPointInput,
   type CalibrationRecord,
   type PitchTemplate,
@@ -24,15 +29,22 @@ import {
   hasUnsavedChanges,
   landmarkAfterPlacing,
   manualPredictions,
+  MIN_LINE_PX,
+  nextLine,
   pickableLandmarks,
+  removeLine,
   removePoint,
+  upsertLine,
   upsertPoint,
   type EditorMode,
+  type ManualTool,
   type OverlayLayer,
   type SavedCalibration,
 } from './calibration';
+import { filterKey, lineColourPreviewUrl, sampleLineColour, type SampledColour } from './field-settings-api';
 import { useAutomaticCalibration } from './use-automatic-calibration';
 import { useCalibrationFit } from './use-calibration-fit';
+import { useLineColours } from './use-line-colours';
 import { useLoadedImage } from './use-loaded-image';
 
 interface CalibrationEditorProps {
@@ -52,6 +64,16 @@ const toInput = ({ landmark_id, u, v }: CalibrationPointInput): CalibrationPoint
   v,
 });
 
+const toLineInput = ({ line_id, u1, v1, u2, v2 }: CalibrationLineInput): CalibrationLineInput => ({
+  line_id,
+  u1,
+  v1,
+  u2,
+  v2,
+});
+
+const NO_LINES: readonly CalibrationLineInput[] = [];
+
 /**
  * Calibrate one stored incident frame. Automatically: the pitch lines are
  * found for the user, who can correct any that are off by choosing a
@@ -63,6 +85,11 @@ const toInput = ({ landmark_id, u, v }: CalibrationPointInput): CalibrationPoint
  * landmarks, the world grid and residuals, the cursor shows the pitch
  * position under it, and the validation panel gives the decision and the
  * reprojection errors. Remount (change `key`) for another incident.
+ *
+ * A manual calibration can also use lines: choose a straight painted line
+ * and click two points along it; where they are on the line does not
+ * matter. The line colours panel chooses which colours of line the
+ * detectors use, for the whole video.
  */
 export function CalibrationEditor({
   incident,
@@ -73,6 +100,7 @@ export function CalibrationEditor({
 }: CalibrationEditorProps) {
   const { width, height } = incident.frame_image;
   const landmarks = useMemo(() => pickableLandmarks(template), [template]);
+  const templateLines = template.lines ?? [];
   const initial = useMemo<SavedCalibration | null>(
     () =>
       stored === null
@@ -80,6 +108,7 @@ export function CalibrationEditor({
         : {
             mode: editorModeOf(stored.method),
             points: stored.points.map(toInput),
+            lines: (stored.lines ?? []).map(toLineInput),
             swapEnds: stored.automatic?.ends === 'swapped_by_user',
           },
     [stored],
@@ -89,6 +118,17 @@ export function CalibrationEditor({
     () => initial?.mode ?? (automatic && automaticAvailable ? 'automatic' : 'manual'),
   );
   const [points, setPoints] = useState<readonly CalibrationPointInput[]>(initial?.points ?? []);
+  const [lines, setLines] = useState<readonly CalibrationLineInput[]>(initial?.lines ?? NO_LINES);
+  const [tool, setTool] = useState<ManualTool>(() => ((initial?.lines?.length ?? 0) > 0 ? 'lines' : 'points'));
+  const [activeLineId, setActiveLineId] = useState<string | null>(template.lines?.[0]?.id ?? null);
+  // The first end of a line being drawn.
+  const [lineStart, setLineStart] = useState<{ x: number; y: number } | null>(null);
+  const colours = useLineColours(incident.video.video_id);
+  const pitchSize = usePitchSize(incident.video.video_id);
+  const [picking, setPicking] = useState(false);
+  const [lastSample, setLastSample] = useState<SampledColour | null>(null);
+  const [sampleError, setSampleError] = useState<string | null>(null);
+  const [preview, setPreview] = useState(false);
   const [swapEnds, setSwapEnds] = useState(initial?.swapEnds ?? false);
   // Automatic: nothing selected, so looking round the frame places nothing.
   const [activeId, setActiveId] = useState<string | null>(() =>
@@ -103,13 +143,44 @@ export function CalibrationEditor({
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const src = useLoadedImage(incidentFrameUrl(incident.id));
-  const manual = useCalibrationFit(incident.id, width, height, points, mode === 'manual');
-  const auto = useAutomaticCalibration(incident.id, points, mode === 'automatic', swapEnds);
+  const showPreview = preview && colours.draftFilter !== null;
+  const src = useLoadedImage(
+    showPreview && colours.draftFilter !== null
+      ? lineColourPreviewUrl(incident.id, colours.draftFilter)
+      : incidentFrameUrl(incident.id),
+  );
+  // Fitted once the video's line colours and pitch size are known, and
+  // again when either is saved: they change what the detectors find and the
+  // pitch the points are fitted to.
+  const refresh = `${filterKey(colours.saved)}|${pitchSize.key}`;
+  const settingsLoaded = colours.loaded && pitchSize.loaded;
+  const manual = useCalibrationFit(
+    incident.id,
+    width,
+    height,
+    points,
+    mode === 'manual' && settingsLoaded,
+    mode === 'manual' ? lines : NO_LINES,
+    refresh,
+  );
+  const auto = useAutomaticCalibration(incident.id, points, mode === 'automatic' && settingsLoaded, swapEnds, refresh);
 
+  const drawing = mode === 'manual' && tool === 'lines';
   const active = landmarks.find((l) => l.id === activeId) ?? null;
+  const activeLine = templateLines.find((l) => l.id === activeLineId) ?? null;
   const placed = new Map(points.map((p, i) => [p.landmark_id, i + 1]));
-  const dirty = hasUnsavedChanges(mode, points, saved, swapEnds);
+  const drawn = new Map(lines.map((l, i) => [l.line_id, i + 1]));
+  const dirty = hasUnsavedChanges(mode, points, saved, swapEnds, lines);
+
+  // Escape abandons a line half drawn.
+  useEffect(() => {
+    if (lineStart === null) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLineStart(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lineStart]);
 
   // What the current method shows: the lines, the rings and where each
   // placed landmark lands, and which points it could not follow.
@@ -122,6 +193,7 @@ export function CalibrationEditor({
         goalFrames: r?.camera?.projected_goal_frames ?? [],
         predicted: new Map([...cameraPredictions(r?.camera), ...automaticPredictions(r?.corrections ?? [])]),
         rejected: new Set((r?.corrections ?? []).filter((c) => !c.followed).map((c) => c.landmark_id)),
+        rejectedLines: new Set<string>(),
         canSave: r !== null && !auto.pending,
         validation: auto.result?.validation ?? null,
         pending: auto.pending,
@@ -141,6 +213,7 @@ export function CalibrationEditor({
         ...manualPredictions(fit?.homography_pitch_to_image ?? null, landmarks, points),
       ]),
       rejected: new Set((manual.fit?.residuals ?? []).filter((r) => !r.inlier).map((r) => r.landmark_id)),
+      rejectedLines: new Set((manual.fit?.line_residuals ?? []).filter((r) => !r.inlier).map((r) => r.line_id)),
       canSave: fit !== null && !manual.pending,
       validation: manual.fit?.validation ?? null,
       pending: manual.pending,
@@ -156,7 +229,67 @@ export function CalibrationEditor({
     setSaveMessage(null);
   };
 
+  const editLines = (next: readonly CalibrationLineInput[]) => {
+    setLines(next);
+    setSaveMessage(null);
+  };
+
+  const pickColour = ({ x, y }: { x: number; y: number }) => {
+    setSampleError(null);
+    sampleLineColour(incident.id, roundPixel(x), roundPixel(y)).then(
+      (sample) => {
+        colours.addColour(sample.colour);
+        setLastSample(sample);
+        setPicking(false);
+      },
+      (err: unknown) => setSampleError(err instanceof Error ? err.message : String(err)),
+    );
+  };
+
+  // The first click starts a line, the second ends it; a new line moves on
+  // to the next line not drawn yet.
+  const drawLine = ({ x, y }: { x: number; y: number }) => {
+    if (activeLineId === null) return;
+    if (lineStart === null) {
+      setLineStart({ x, y });
+      return;
+    }
+    if (Math.hypot(x - lineStart.x, y - lineStart.y) < MIN_LINE_PX) return;
+    const next = upsertLine(lines, {
+      line_id: activeLineId,
+      u1: roundPixel(lineStart.x),
+      v1: roundPixel(lineStart.y),
+      u2: roundPixel(x),
+      v2: roundPixel(y),
+    });
+    const isNew = !drawn.has(activeLineId);
+    editLines(next);
+    setLineStart(null);
+    if (isNew) {
+      setActiveLineId(nextLine(templateLines, new Set(next.map((l) => l.line_id)), activeLineId) ?? activeLineId);
+    }
+  };
+
+  const selectLine = (lineId: string | null) => {
+    setActiveLineId(lineId);
+    setLineStart(null);
+  };
+
+  const changeTool = (next: ManualTool) => {
+    setTool(next);
+    setLineStart(null);
+    setPicking(false);
+  };
+
   const place = ({ x, y }: { x: number; y: number }) => {
+    if (picking) {
+      pickColour({ x, y });
+      return;
+    }
+    if (drawing) {
+      drawLine({ x, y });
+      return;
+    }
     if (activeId === null) return;
     const next = upsertPoint(points, { landmark_id: activeId, u: roundPixel(x), v: roundPixel(y) });
     edit(next);
@@ -168,15 +301,20 @@ export function CalibrationEditor({
   const changeMode = (next: EditorMode) => {
     if (next === 'automatic') {
       // Corrections are strong constraints, so manual points are not reused.
+      const n = points.length + lines.length;
       if (
-        points.length > 0 &&
+        n > 0 &&
         !window.confirm(
-          `Replace your ${points.length} point${points.length === 1 ? '' : 's'} with an automatic calibration?`,
+          lines.length > 0
+            ? `Replace your ${points.length} point${points.length === 1 ? '' : 's'} and ${lines.length} line${lines.length === 1 ? '' : 's'} with an automatic calibration?`
+            : `Replace your ${points.length} point${points.length === 1 ? '' : 's'} with an automatic calibration?`,
         )
       ) {
         return;
       }
       setPoints([]);
+      setLines(NO_LINES);
+      setLineStart(null);
       setActiveId(null);
     } else if (activeId === null) {
       setActiveId(template.landmarks.find((l) => !placed.has(l.id))?.id ?? template.landmarks[0]?.id ?? null);
@@ -190,6 +328,8 @@ export function CalibrationEditor({
     setMode(saved.mode);
     setSwapEnds(saved.swapEnds ?? false);
     edit(saved.points);
+    setLines(saved.lines ?? NO_LINES);
+    setLineStart(null);
   };
 
   // Correcting: start with the landmark the network found farthest from the
@@ -221,15 +361,16 @@ export function CalibrationEditor({
         points,
         mode === 'automatic' ? 'automatic' : 'manual_correspondences',
         mode === 'automatic' && swapEnds,
+        mode === 'manual' ? lines : [],
       );
-      setSaved({ mode, points, swapEnds: mode === 'automatic' && swapEnds });
+      setSaved({ mode, points, lines: mode === 'manual' ? lines : [], swapEnds: mode === 'automatic' && swapEnds });
       setDebugVersion(record.validation ? record.updated_at : null);
       const time = new Date(record.updated_at).toLocaleTimeString();
       const n = record.points.length;
       setSaveMessage(
         mode === 'automatic'
           ? `Saved the automatic calibration${n ? ` with ${n} correction${n === 1 ? '' : 's'}` : ''} at ${time}.`
-          : `Saved ${n} points at ${time}.`,
+          : `Saved ${n} points${lines.length > 0 ? ` and ${lines.length} line${lines.length === 1 ? '' : 's'}` : ''} at ${time}.`,
       );
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err));
@@ -257,26 +398,46 @@ export function CalibrationEditor({
             height={height}
             alt={`Stored frame of ${incident.video.file_name}`}
             markers={markers}
-            onPick={activeId === null ? undefined : place}
+            onPick={picking || (drawing ? activeLineId !== null : activeId !== null) ? place : undefined}
             onHover={setHover}
             overlay={
-              view.markings !== null && layers.size > 0 ? (
-                <CalibrationOverlay
-                  width={width}
-                  height={height}
-                  markings={view.markings}
-                  projectedLandmarks={view.landmarks}
-                  landmarks={landmarks}
-                  points={points}
-                  predicted={view.predicted}
-                  highlighted={new Set(active?.lines ?? [])}
-                  goalFrames={view.goalFrames}
-                  validation={view.validation}
-                  layers={layers}
-                />
+              (view.markings !== null && layers.size > 0) || (mode === 'manual' && (lines.length > 0 || lineStart)) ? (
+                <>
+                  {view.markings !== null && layers.size > 0 ? (
+                    <CalibrationOverlay
+                      width={width}
+                      height={height}
+                      markings={view.markings}
+                      projectedLandmarks={view.landmarks}
+                      landmarks={landmarks}
+                      points={points}
+                      predicted={view.predicted}
+                      highlighted={new Set(drawing ? (activeLine ? [activeLine.marking_id] : []) : (active?.lines ?? []))}
+                      goalFrames={view.goalFrames}
+                      validation={view.validation}
+                      layers={layers}
+                    />
+                  ) : null}
+                  {mode === 'manual' ? (
+                    <DrawnLinesOverlay
+                      width={width}
+                      height={height}
+                      lines={lines}
+                      templateLines={templateLines}
+                      activeId={drawing ? activeLineId : null}
+                      rejected={view.rejectedLines}
+                      draft={lineStart === null ? null : { start: lineStart, end: hover }}
+                    />
+                  ) : null}
+                </>
               ) : undefined
             }
           />
+          {showPreview ? (
+            <p className="calibration__cursor" role="note">
+              Showing the frame as the detectors see it with the chosen line colours (kept lines in white).
+            </p>
+          ) : null}
           <p className="calibration__cursor" data-testid="field-coordinates">
             {hover === null
               ? 'Point at the frame to read the pitch position under the cursor.'
@@ -294,7 +455,16 @@ export function CalibrationEditor({
             activeId={activeId}
             placed={placed}
             rejected={view.rejected}
-            onSelect={setActiveId}
+            onSelect={(id) => {
+              if (drawing) changeTool('points');
+              setActiveId(id);
+            }}
+            lineMode={drawing}
+            lines={templateLines}
+            activeLineId={activeLineId}
+            drawnLines={drawn}
+            rejectedLines={view.rejectedLines}
+            onSelectLine={selectLine}
           />
         </div>
       </div>
@@ -309,16 +479,42 @@ export function CalibrationEditor({
         layers={layers}
         onLayersChange={setLayers}
         onRemoveActive={() => active && edit(removePoint(points, active.id))}
-        onClear={() => edit([])}
+        onClear={() => {
+          edit([]);
+          setLines(NO_LINES);
+          setLineStart(null);
+        }}
         onRevert={revert}
         onSave={() => void save()}
-        canClear={points.length > 0}
+        canClear={points.length > 0 || (mode === 'manual' && lines.length > 0)}
         canRevert={saved !== null && dirty}
         canSave={view.canSave && dirty && !saving}
         saving={saving}
         saveMessage={saveMessage}
         saveError={saveError}
+        tool={tool}
+        onToolChange={changeTool}
+        lines={templateLines}
+        activeLine={activeLine}
+        drawnLines={new Set(drawn.keys())}
+        onSelectLine={selectLine}
+        onRemoveActiveLine={() => activeLine && editLines(removeLine(lines, activeLine.id))}
+        lineStarted={lineStart !== null}
       />
+      <LineColoursPanel
+        state={colours}
+        picking={picking}
+        onPickingChange={(next) => {
+          setPicking(next);
+          setLineStart(null);
+          setSampleError(null);
+        }}
+        lastSample={lastSample}
+        sampleError={sampleError}
+        preview={showPreview}
+        onPreviewChange={setPreview}
+      />
+      <PitchSizePanel state={pitchSize} />
       {mode === 'automatic' ? (
         <AutomaticResults
           result={auto.result}
@@ -342,8 +538,19 @@ export function CalibrationEditor({
           landmarks={landmarks}
           points={points}
           activeId={activeId}
-          onSelect={setActiveId}
+          onSelect={(id) => {
+            changeTool('points');
+            setActiveId(id);
+          }}
           onRemove={(id) => edit(removePoint(points, id))}
+          lines={lines}
+          templateLines={templateLines}
+          activeLineId={drawing ? activeLineId : null}
+          onSelectLine={(id) => {
+            changeTool('lines');
+            selectLine(id);
+          }}
+          onRemoveLine={(id) => editLines(removeLine(lines, id))}
         />
       )}
       <ValidationPanel

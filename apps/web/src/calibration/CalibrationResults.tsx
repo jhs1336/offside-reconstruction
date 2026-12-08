@@ -1,4 +1,11 @@
-import type { CalibrationPointInput, Landmark, ManualCalibration } from './calibration-api';
+import type {
+  CalibrationLineInput,
+  CalibrationPointInput,
+  Landmark,
+  ManualCalibration,
+  PitchLine,
+  PitchSizeFit,
+} from './calibration-api';
 import { CameraSummary } from './CameraSummary';
 
 interface CalibrationResultsProps {
@@ -12,20 +19,41 @@ interface CalibrationResultsProps {
   readonly activeId: string | null;
   readonly onSelect: (landmarkId: string) => void;
   readonly onRemove: (landmarkId: string) => void;
+  /** Drawn lines, with the template's names for them. */
+  readonly lines?: readonly CalibrationLineInput[];
+  readonly templateLines?: readonly PitchLine[];
+  readonly activeLineId?: string | null;
+  readonly onSelectLine?: (lineId: string) => void;
+  readonly onRemoveLine?: (lineId: string) => void;
 }
 
 const RATING_TEXT = {
   good: 'Good',
   fair: 'Fair: check the points with the largest errors',
   poor: 'Poor: at least one point is probably wrong',
-  unchecked: 'Unchecked: four points always fit exactly',
+  unchecked: 'Unchecked: four points (or lines) always fit exactly',
 } as const;
 
 const METHOD_TEXT = {
-  exact: 'exact fit (4 points)',
+  exact: 'exact fit (4 points or lines)',
   least_squares: 'least squares',
   ransac: 'RANSAC with outlier rejection',
 } as const;
+
+/** How one of the pitch's sizes was found: measured, entered, or not known. */
+function sizePart(name: string, value: number, measured: boolean, fixed: boolean, sd: number | null): string {
+  if (fixed) return `${name} as entered for the video`;
+  if (measured) return `${name} measured (± ${(sd ?? 0).toFixed(1)} m)`;
+  return `${name} not measured (${value.toFixed(0)} m assumed)`;
+}
+
+function pitchSizeText(size: PitchSizeFit): string {
+  return (
+    `${size.length_m.toFixed(1)} × ${size.width_m.toFixed(1)} m: ` +
+    `${sizePart('length', size.length_m, size.length_measured, size.length_fixed, size.length_sd_m)}, ` +
+    `${sizePart('width', size.width_m, size.width_measured, size.width_fixed, size.width_sd_m)}`
+  );
+}
 
 const px = (value: number | null | undefined) =>
   value === null || value === undefined ? '–' : value.toFixed(1);
@@ -41,8 +69,15 @@ export function CalibrationResults({
   activeId,
   onSelect,
   onRemove,
+  lines = [],
+  templateLines = [],
+  activeLineId = null,
+  onSelectLine,
+  onRemoveLine,
 }: CalibrationResultsProps) {
   const names = new Map(landmarks.map((l) => [l.id, l.name]));
+  const lineNames = new Map(templateLines.map((l) => [l.id, l.name]));
+  const lineResiduals = new Map((fit?.line_residuals ?? []).map((r) => [r.line_id, r]));
   const residuals = new Map((fit?.residuals ?? []).map((r) => [r.landmark_id, r]));
   const camera = new Map((fit?.camera?.quality?.clicks ?? []).map((c) => [c.landmark_id, c]));
   const q = fit?.status === 'ok' ? fit.quality : null;
@@ -63,7 +98,8 @@ export function CalibrationResults({
           <dd>{METHOD_TEXT[fit.method]}</dd>
           <dt>Inliers</dt>
           <dd>
-            {q.inlier_count} of {q.point_count}
+            {q.inlier_count} of {q.point_count} points
+            {q.line_count ? ` · ${q.line_inlier_count ?? 0} of ${q.line_count} lines` : ''}
           </dd>
           <dt>Image error</dt>
           <dd>
@@ -75,6 +111,22 @@ export function CalibrationResults({
           </dd>
           <dt>Coverage</dt>
           <dd>{Math.round(q.coverage * 100)}% of the frame</dd>
+          {fit.size ? (
+            <>
+              <dt title="Measured where your points and lines pin it down; otherwise assumed, and unknown">
+                Pitch size
+              </dt>
+              <dd data-testid="pitch-size">{pitchSizeText(fit.size)}</dd>
+            </>
+          ) : null}
+          {q.line_count ? (
+            <>
+              <dt title="How far the fitted pitch could move where your points and lines are, if each were about 1 px off">
+                Stability
+              </dt>
+              <dd>{q.spread_px === null || q.spread_px === undefined ? 'loose' : `± ${px(q.spread_px)} px`}</dd>
+            </>
+          ) : null}
         </dl>
       ) : null}
       {fit && fit.warnings.length > 0 ? (
@@ -85,6 +137,52 @@ export function CalibrationResults({
         </ul>
       ) : null}
       {fit?.status === 'ok' ? <CameraSummary camera={fit.camera} pitchWidth={pitchWidth} /> : null}
+
+      {lines.length > 0 ? (
+        <>
+          <h3>Lines</h3>
+          <table className="calibration-points" aria-label="Drawn lines">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Line</th>
+                <th title="Distance of the drawn line's worse end from the fitted line">Error px</th>
+                <th title="Error when the fit is made without this line">Without px</th>
+                <th>
+                  <span className="visually-hidden">Remove</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => {
+                const r = lineResiduals.get(l.line_id);
+                const name = lineNames.get(l.line_id) ?? l.line_id;
+                const classes = [];
+                if (l.line_id === activeLineId) classes.push('calibration-points__row--active');
+                if (r && !r.inlier) classes.push('calibration-points__row--rejected');
+                return (
+                  <tr key={l.line_id} className={classes.join(' ') || undefined}>
+                    <td>{`L${i + 1}`}</td>
+                    <td>
+                      <button type="button" className="calibration-points__name" onClick={() => onSelectLine?.(l.line_id)}>
+                        {name}
+                      </button>
+                      {r && !r.inlier ? <span className="calibration-points__flag"> outlier</span> : null}
+                    </td>
+                    <td>{px(r?.image_error_px)}</td>
+                    <td>{px(r?.leave_one_out_px)}</td>
+                    <td>
+                      <button type="button" aria-label={`Remove ${name}`} onClick={() => onRemoveLine?.(l.line_id)}>
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </>
+      ) : null}
 
       <h3>Points</h3>
       {points.length === 0 ? (

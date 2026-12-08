@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
-import type { Landmark, Marking, PitchDimensions } from './calibration-api';
+import type { Landmark, Marking, PitchDimensions, PitchLine } from './calibration-api';
 import {
   DIAGRAM,
   applyHomography,
+  groupLines,
+  hasUnsavedChanges,
+  nextLine,
+  removeLine,
+  sameLines,
+  upsertLine,
   groupLandmarks,
   imageToPitch,
   residualTone,
@@ -257,5 +263,44 @@ describe('residualTone', () => {
     expect(residualTone(3, 1920)).toBe('ok');
     expect(residualTone(8, 1920)).toBe('warn');
     expect(residualTone(6, 960)).toBe('bad');
+  });
+});
+
+describe('drawn lines', () => {
+  const line = (id: string, group = 'Touchlines'): PitchLine => ({
+    id,
+    name: id,
+    group,
+    a: [0, 0],
+    b: [1, 0],
+    marking_id: id,
+  });
+  const LINES = [line('top'), line('bottom'), line('front', 'Left penalty area')];
+  const drawn = (id: string, u1 = 0) => ({ line_id: id, u1, v1: 0, u2: 100, v2: 0 });
+
+  it('adds, replaces and removes a line by its id', () => {
+    const one = upsertLine([], drawn('top'));
+    expect(upsertLine(one, drawn('top', 5))).toEqual([drawn('top', 5)]);
+    expect(upsertLine(one, drawn('front'))).toEqual([drawn('top'), drawn('front')]);
+    expect(removeLine([drawn('top'), drawn('front')], 'top')).toEqual([drawn('front')]);
+    expect(sameLines([drawn('top')], [drawn('top')])).toBe(true);
+    expect(sameLines([drawn('top')], [drawn('top', 1)])).toBe(false);
+  });
+
+  it('moves on to the next line not drawn, wrapping round', () => {
+    expect(nextLine(LINES, new Set(['top']), 'top')).toBe('bottom');
+    expect(nextLine(LINES, new Set(['front', 'top']), 'front')).toBe('bottom');
+    expect(nextLine(LINES, new Set(['top', 'bottom', 'front']), 'front')).toBeNull();
+    expect(groupLines(LINES).map(([g, items]) => [g, items.length])).toEqual([
+      ['Touchlines', 2],
+      ['Left penalty area', 1],
+    ]);
+  });
+
+  it('counts drawn lines as unsaved changes in a manual calibration', () => {
+    const saved = { mode: 'manual' as const, points: [], lines: [drawn('top')] };
+    expect(hasUnsavedChanges('manual', [], saved, false, [drawn('top')])).toBe(false);
+    expect(hasUnsavedChanges('manual', [], saved, false, [drawn('top', 3)])).toBe(true);
+    expect(hasUnsavedChanges('manual', [], null, false, [drawn('top')])).toBe(true);
   });
 });

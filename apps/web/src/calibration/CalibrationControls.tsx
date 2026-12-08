@@ -1,5 +1,12 @@
-import type { Landmark } from './calibration-api';
-import { groupLandmarks, OVERLAY_LAYERS, type EditorMode, type OverlayLayer } from './calibration';
+import type { Landmark, PitchLine } from './calibration-api';
+import {
+  groupLandmarks,
+  groupLines,
+  OVERLAY_LAYERS,
+  type EditorMode,
+  type ManualTool,
+  type OverlayLayer,
+} from './calibration';
 
 interface CalibrationControlsProps {
   readonly mode: EditorMode;
@@ -24,6 +31,26 @@ interface CalibrationControlsProps {
   readonly saving: boolean;
   readonly saveMessage: string | null;
   readonly saveError: string | null;
+  /** Manual only: click points, or draw lines over painted lines. */
+  readonly tool?: ManualTool;
+  readonly onToolChange?: (tool: ManualTool) => void;
+  readonly lines?: readonly PitchLine[];
+  readonly activeLine?: PitchLine | null;
+  readonly drawnLines?: ReadonlySet<string>;
+  readonly onSelectLine?: (lineId: string | null) => void;
+  readonly onRemoveActiveLine?: () => void;
+  /** True once the first end of a line has been clicked. */
+  readonly lineStarted?: boolean;
+}
+
+function lineInstruction(active: PitchLine | null, drawn: ReadonlySet<string>, started: boolean): string {
+  if (active === null) return 'Choose a line.';
+  if (started) return `Click the other end of the ${active.name.toLowerCase()}. Press Escape to start again.`;
+  return (
+    `Click two points along the ${active.name.toLowerCase()} on the frame, as far apart as you can see it` +
+    (drawn.has(active.id) ? ' (this replaces its drawing).' : '.') +
+    ' Where the drawing starts and stops does not matter, only where it runs; a line counts like a point.'
+  );
 }
 
 function instruction(mode: EditorMode, active: Landmark | null, placed: ReadonlyMap<string, number>): string {
@@ -71,8 +98,17 @@ export function CalibrationControls({
   saving,
   saveMessage,
   saveError,
+  tool = 'points',
+  onToolChange,
+  lines = [],
+  activeLine = null,
+  drawnLines = new Set<string>(),
+  onSelectLine,
+  onRemoveActiveLine,
+  lineStarted = false,
 }: CalibrationControlsProps) {
   const automatic = mode === 'automatic';
+  const drawing = !automatic && tool === 'lines';
   return (
     <div className="frame-panel calibration__controls">
       <div className="frame-panel__row calibration__method">
@@ -95,25 +131,65 @@ export function CalibrationControls({
           </button>
         )}
       </div>
-      <label className="calibration__picker">
-        {automatic ? 'Landmark to correct' : 'Landmark'}
-        <select value={active?.id ?? ''} onChange={(event) => onSelect(event.target.value || null)}>
-          {automatic ? <option value="">None (look, do not correct)</option> : null}
-          {groupLandmarks(landmarks).map(([group, items]) => (
-            <optgroup key={group} label={group}>
-              {items.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {placed.has(l.id) ? `✓ ${l.name}` : l.name}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-      </label>
+      {!automatic && onToolChange && lines.length > 0 ? (
+        <div className="calibration-tool" role="radiogroup" aria-label="Manual tool">
+          <label>
+            <input
+              type="radio"
+              name="calibration-tool"
+              checked={tool === 'points'}
+              onChange={() => onToolChange('points')}
+            />
+            Click points
+          </label>
+          <label>
+            <input
+              type="radio"
+              name="calibration-tool"
+              checked={tool === 'lines'}
+              onChange={() => onToolChange('lines')}
+            />
+            Draw lines
+          </label>
+        </div>
+      ) : null}
+      {drawing ? (
+        <label className="calibration__picker">
+          Line
+          <select value={activeLine?.id ?? ''} onChange={(event) => onSelectLine?.(event.target.value || null)}>
+            {groupLines(lines).map(([group, items]) => (
+              <optgroup key={group} label={group}>
+                {items.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {drawnLines.has(l.id) ? `✓ ${l.name}` : l.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {drawing ? null : (
+        <label className="calibration__picker">
+          {automatic ? 'Landmark to correct' : 'Landmark'}
+          <select value={active?.id ?? ''} onChange={(event) => onSelect(event.target.value || null)}>
+            {automatic ? <option value="">None (look, do not correct)</option> : null}
+            {groupLandmarks(landmarks).map(([group, items]) => (
+              <optgroup key={group} label={group}>
+                {items.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {placed.has(l.id) ? `✓ ${l.name}` : l.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+      )}
       <p className="frame-panel__note" aria-live="polite">
-        {instruction(mode, active, placed)}
+        {drawing ? lineInstruction(activeLine, drawnLines, lineStarted) : instruction(mode, active, placed)}
       </p>
-      {active?.approximate ? (
+      {!drawing && active?.approximate ? (
         <p className="calibration__approximate" role="note">
           Not recommended: no line crosses the circle here, so this point has to be judged by eye
           and is hard to place accurately. Use intersections such as the halfway line with the
@@ -140,13 +216,23 @@ export function CalibrationControls({
         ))}
       </fieldset>
       <div className="frame-panel__row">
-        <button
-          type="button"
-          disabled={active === null || !placed.has(active.id)}
-          onClick={onRemoveActive}
-        >
-          Remove this point
-        </button>
+        {drawing ? (
+          <button
+            type="button"
+            disabled={activeLine === null || !drawnLines.has(activeLine.id)}
+            onClick={onRemoveActiveLine}
+          >
+            Remove this line
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={active === null || !placed.has(active.id)}
+            onClick={onRemoveActive}
+          >
+            Remove this point
+          </button>
+        )}
         <button type="button" disabled={!canClear} onClick={onClear}>
           {automatic ? 'Remove all corrections' : 'Clear all'}
         </button>

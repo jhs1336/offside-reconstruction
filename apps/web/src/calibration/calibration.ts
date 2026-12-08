@@ -1,4 +1,5 @@
 import type {
+  CalibrationLineInput,
   CalibrationMethod,
   CalibrationPointInput,
   CameraModel,
@@ -6,6 +7,7 @@ import type {
   Landmark,
   Matrix3,
   PitchDimensions,
+  PitchLine,
   PitchTemplate,
   Point2,
 } from './calibration-api';
@@ -13,13 +15,18 @@ import type {
 /**
  * How the editor calibrates: `automatic` finds the pitch lines itself and
  * treats clicked points as corrections; `manual` fits a homography to the
- * clicked points alone.
+ * clicked points and drawn lines alone.
  */
 export type EditorMode = 'automatic' | 'manual';
+
+/** What a click on the frame does in a manual calibration. */
+export type ManualTool = 'points' | 'lines';
 
 export interface SavedCalibration {
   readonly mode: EditorMode;
   readonly points: readonly CalibrationPointInput[];
+  /** Manual only: the drawn lines. */
+  readonly lines?: readonly CalibrationLineInput[];
   /** Automatic only: the user turned the pitch end for end. */
   readonly swapEnds?: boolean;
 }
@@ -37,13 +44,67 @@ export function hasUnsavedChanges(
   points: readonly CalibrationPointInput[],
   saved: SavedCalibration | null,
   swapEnds = false,
+  lines: readonly CalibrationLineInput[] = [],
 ): boolean {
-  if (saved === null) return mode === 'automatic' || points.length > 0;
+  if (saved === null) return mode === 'automatic' || points.length > 0 || lines.length > 0;
   return (
     mode !== saved.mode ||
     !samePoints(points, saved.points) ||
+    (mode === 'manual' && !sameLines(lines, saved.lines ?? [])) ||
     (mode === 'automatic' && swapEnds !== (saved.swapEnds ?? false))
   );
+}
+
+/** Add a drawn line, or replace the drawing of a line already drawn. */
+export function upsertLine(
+  lines: readonly CalibrationLineInput[],
+  line: CalibrationLineInput,
+): CalibrationLineInput[] {
+  const i = lines.findIndex((l) => l.line_id === line.line_id);
+  if (i < 0) return [...lines, line];
+  return lines.map((l, j) => (j === i ? line : l));
+}
+
+export function removeLine(lines: readonly CalibrationLineInput[], lineId: string): CalibrationLineInput[] {
+  return lines.filter((l) => l.line_id !== lineId);
+}
+
+export function sameLines(a: readonly CalibrationLineInput[], b: readonly CalibrationLineInput[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (l, i) =>
+        l.line_id === b[i].line_id && l.u1 === b[i].u1 && l.v1 === b[i].v1 && l.u2 === b[i].u2 && l.v2 === b[i].v2,
+    )
+  );
+}
+
+/** Lines drawn shorter than this (source px) are ignored: draw along more of the line. */
+export const MIN_LINE_PX = 8;
+
+/** The next line not yet drawn, after `currentId` in template order; null when all are drawn. */
+export function nextLine(
+  lines: readonly PitchLine[],
+  drawn: ReadonlySet<string>,
+  currentId: string,
+): string | null {
+  const start = lines.findIndex((l) => l.id === currentId);
+  for (let k = 1; k <= lines.length; k += 1) {
+    const candidate = lines[(start + k) % lines.length];
+    if (!drawn.has(candidate.id)) return candidate.id;
+  }
+  return null;
+}
+
+/** Lines in their template order, grouped for a <select>. */
+export function groupLines(lines: readonly PitchLine[]): [string, PitchLine[]][] {
+  const groups = new Map<string, PitchLine[]>();
+  for (const l of lines) {
+    const list = groups.get(l.group);
+    if (list) list.push(l);
+    else groups.set(l.group, [l]);
+  }
+  return [...groups.entries()];
 }
 
 /**

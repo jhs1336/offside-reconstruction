@@ -1,7 +1,8 @@
 """File-based storage of what belongs to a video rather than an incident,
 under ``data/videos/<video_id>/`` (the ID comes from the file's content,
-so it is the same every time the file is opened): for now the touch scans,
-``pass_scans/<scan_id>/scan.json`` and ``chunks/<first frame>.json``.
+so it is the same every time the file is opened): the touch scans,
+``pass_scans/<scan_id>/scan.json`` and ``chunks/<first frame>.json``, and
+the ground's settings, ``field_settings.json``.
 Every file is replaced atomically, and read and written under one lock:
 on Windows, replacing a file that another thread has open fails (and so
 does opening one being replaced), and the scan's worker writes while the
@@ -20,11 +21,13 @@ from pathlib import Path
 
 from backend.vision.passes.models import ScanChunk
 
+from .field_settings_models import FieldSettings
 from .pass_scan_models import PassScanRecord
 
 _VIDEO_PATTERN = re.compile(r"^vid_[0-9a-f]{32}$")
 _SCAN_PATTERN = re.compile(r"^scan_[0-9a-f]{16}$")
 SCAN_NAME = "scan.json"
+FIELD_SETTINGS_NAME = "field_settings.json"
 
 
 class ScanNotFoundError(KeyError):
@@ -52,6 +55,28 @@ class VideoStore:
             temp = path.with_suffix(path.suffix + ".tmp")
             temp.write_bytes(text.encode("utf-8"))
             os.replace(temp, path)
+
+    def _field_path(self, video_id: str) -> Path | None:
+        return self.root / video_id / FIELD_SETTINGS_NAME if _VIDEO_PATTERN.fullmatch(video_id) else None
+
+    def get_field_settings(self, video_id: str) -> FieldSettings:
+        """The video's ground settings; the defaults when none are saved."""
+        path = self._field_path(video_id)
+        if path is None:
+            raise ValueError(f"Not a video id: {video_id!r}.")
+        try:
+            with self._lock:
+                text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return FieldSettings(video_id=video_id)
+        return FieldSettings.model_validate(json.loads(text))
+
+    def save_field_settings(self, record: FieldSettings) -> FieldSettings:
+        path = self._field_path(record.video_id)
+        if path is None:
+            raise ValueError(f"Not a video id: {record.video_id!r}.")
+        self._write(path, record.model_dump_json(indent=2))
+        return record
 
     def save_scan(self, record: PassScanRecord) -> PassScanRecord:
         self._write(self._scan_folder(record.video_id, record.id) / SCAN_NAME, record.model_dump_json(indent=2))

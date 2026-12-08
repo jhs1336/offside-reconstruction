@@ -48,6 +48,24 @@ const TEMPLATE: PitchTemplate = {
     lm('left_penalty_spot', 'Left penalty spot', 11, 34),
   ],
   markings: [{ id: 'penalty_area_left', name: 'Left penalty area', points: [[0, 13.84], [16.5, 13.84]] }],
+  lines: [
+    {
+      id: 'touchline_top',
+      name: 'Top touchline',
+      group: 'Touchlines, goal lines and halfway line',
+      a: [0, 0],
+      b: [105, 0],
+      marking_id: 'touchline_top',
+    },
+    {
+      id: 'halfway_line',
+      name: 'Halfway line',
+      group: 'Touchlines, goal lines and halfway line',
+      a: [52.5, 0],
+      b: [52.5, 68],
+      marking_id: 'halfway_line',
+    },
+  ],
   goal_landmarks: [
     {
       id: 'left_crossbar_top',
@@ -64,7 +82,7 @@ const INCIDENT = {
   id: ID,
   created_at: '2026-11-22T10:00:00Z',
   selection_method: 'manual_frame_selection',
-  video: { file_name: 'match.mkv' },
+  video: { file_name: 'match.mkv', video_id: 'vid_test' },
   timing: { pts: 0, time_s: 0, frame_index: 0 },
   frame_image: { width: 1280, height: 720, pixel_sha256: 'x' },
   annotations: { note: '', points: [], updated_at: '2026-11-22T10:00:00Z' },
@@ -281,10 +299,12 @@ interface Api {
 }
 
 let calls: Call[] = [];
+let fieldSettings: Record<string, unknown> = { line_colours: null, updated_at: null };
 
 /** Answers the app's requests from canned data and records them. */
 function mockApi({ status, stored = null, solve = () => automatic(), manual, unreachable = 0 }: Api = {}) {
   calls = [];
+  fieldSettings = { line_colours: null, updated_at: null };
   let failures = unreachable;
   const reply = (body: unknown, code = 200) => ({
     ok: code < 400,
@@ -325,6 +345,15 @@ function mockApi({ status, stored = null, solve = () => automatic(), manual, unr
           return manual ? reply(manual((body as { points: unknown }).points)) : reply({ detail: 'no' }, 500);
         case `PUT ${calibration}`:
           return reply(record({ method: (body as { method: 'automatic' }).method, validation: validation() }));
+        case 'GET /api/videos/vid_test/field-settings':
+          return reply({ schema_version: 1, video_id: 'vid_test', ...fieldSettings });
+        case 'PUT /api/videos/vid_test/field-settings':
+          fieldSettings = { ...fieldSettings, ...(body as Record<string, unknown>), updated_at: 'now' };
+          return reply({ schema_version: 1, video_id: 'vid_test', ...fieldSettings });
+        case `POST /api/incidents/${ID}/line-colours/sample`: {
+          const { u, v } = body as { u: number; v: number };
+          return reply({ colour: '#ffee00', contrast: 40, u, v });
+        }
         default:
           return reply({ detail: `unexpected ${method} ${path}` }, 500);
       }
@@ -779,5 +808,187 @@ describe('validating a calibration', () => {
     await screen.findByText(/Saved the automatic calibration at/);
     const link = await screen.findByRole('link', { name: /debug image/ });
     expect(link).toHaveAttribute('href', expect.stringMatching(new RegExp(`/api/incidents/${ID}/calibration/debug\\.png\\?v=`)));
+  });
+});
+
+function frameClicker() {
+  const frame = document.querySelector('.frame-viewport') as HTMLElement;
+  vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({
+    left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}),
+  });
+  return (x: number, y: number) => {
+    fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: x, clientY: y });
+    fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: x, clientY: y });
+  };
+}
+
+const manualSolves = () => calls.filter((c) => c.method === 'POST' && c.path === `/api/incidents/${ID}/calibration/solve`);
+
+describe('drawing lines in a manual calibration', () => {
+  it('draws a line with two clicks, fits it with the points, and removes it', async () => {
+    const fit = (): ManualCalibration => ({
+      status: 'insufficient_points',
+      method: null,
+      homography_image_to_pitch: null,
+      homography_pitch_to_image: null,
+      residuals: [],
+      line_residuals: [
+        { line_id: 'touchline_top', image_error_px: 1.25, rms_image_px: 1, inlier: true, leave_one_out_px: null },
+      ],
+      quality: null,
+      warnings: ['Mark at least 4 points and lines in all; a drawn line counts like a point (1 so far).'],
+      projected_markings: [],
+      projected_landmarks: [],
+    });
+    mockApi({ status: { available: false, model: 'semantic_markings.pt', message: 'Model missing.' }, manual: fit });
+    render(<CalibrationView />);
+    await openIncident();
+    fireEvent.click(await screen.findByRole('radio', { name: 'Draw lines' }));
+    expect(screen.getByRole('combobox', { name: 'Line' })).toHaveValue('touchline_top');
+    expect(screen.getByText(/Click two points along the top touchline/)).toBeInTheDocument();
+    const click = frameClicker();
+    click(100, 50);
+    expect(screen.getByText(/Click the other end of the top touchline/)).toBeInTheDocument();
+    click(400, 40);
+    await waitFor(() =>
+      expect(manualSolves().at(-1)?.body).toEqual({
+        points: [],
+        lines: [{ line_id: 'touchline_top', u1: 200, v1: 100, u2: 800, v2: 80 }],
+      }),
+    );
+    // The next line not drawn yet is chosen.
+    expect(screen.getByRole('combobox', { name: 'Line' })).toHaveValue('halfway_line');
+    const lines = await screen.findByRole('table', { name: 'Drawn lines' });
+    expect(within(lines).getByText('Top touchline')).toBeInTheDocument();
+    expect(within(lines).getByText('1.3')).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="drawn-lines"] [data-line="touchline_top"]')).not.toBeNull();
+
+    // Escape abandons a line half drawn.
+    click(300, 300);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByText(/Click two points along the halfway line/)).toBeInTheDocument();
+
+    fireEvent.click(within(lines).getByRole('button', { name: 'Remove Top touchline' }));
+    await waitFor(() => expect(manualSolves().at(-1)?.body).toEqual({ points: [] }));
+    expect(screen.queryByRole('table', { name: 'Drawn lines' })).toBeNull();
+  });
+
+  it('picks a line on the pitch diagram', async () => {
+    mockApi({ status: { available: false, model: 'semantic_markings.pt', message: 'Model missing.' } });
+    render(<CalibrationView />);
+    await openIncident();
+    fireEvent.click(await screen.findByRole('radio', { name: 'Draw lines' }));
+    const halfway = document.querySelector('.pitch-diagram [data-line="halfway_line"]') as Element;
+    fireEvent.click(halfway);
+    expect(screen.getByRole('combobox', { name: 'Line' })).toHaveValue('halfway_line');
+    expect(halfway.getAttribute('class')).toContain('pitch-diagram__straight--active');
+  });
+});
+
+describe('line colours', () => {
+  it('picks a colour from the frame, previews it, and saves it for the video', async () => {
+    mockApi();
+    render(<CalibrationView />);
+    await openIncident();
+    await screen.findByText('High confidence');
+    const before = solves().length;
+    const panel = screen.getByRole('region', { name: 'Line colours' });
+    fireEvent.click(within(panel).getByRole('checkbox', { name: 'Only use lines of chosen colours' }));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Pick a line colour from the frame' }));
+    frameClicker()(50, 25);
+    await within(panel).findByText('#ffee00');
+    const sample = calls.find((c) => c.path === `/api/incidents/${ID}/line-colours/sample`);
+    expect(sample?.body).toEqual({ u: 100, v: 50 });
+    // A pick is not a correction: nothing was placed.
+    expect(solves().length).toBe(before);
+
+    fireEvent.click(within(panel).getByRole('checkbox', { name: /Show the frame as the detectors see it/ }));
+    await waitFor(() =>
+      expect(document.querySelector('.frame-viewport img')?.getAttribute('src')).toBe(
+        `/api/incidents/${ID}/line-colours/preview.jpg?colours=ffee00&tolerance=25`,
+      ),
+    );
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save for this video' }));
+    await within(panel).findByText(/Saved for this video/);
+    expect(calls.find((c) => c.method === 'PUT' && c.path === '/api/videos/vid_test/field-settings')?.body).toEqual({
+      line_colours: { colours: ['#ffee00'], tolerance: 25 },
+    });
+    // The detectors now see other lines, so the frame is calibrated again.
+    await waitFor(() => expect(solves().length).toBe(before + 1));
+  });
+
+  it('starts from the colours saved for the video', async () => {
+    mockApi();
+    fieldSettings = { line_colours: { colours: ['#1d3945'], tolerance: 30 }, updated_at: 'then' };
+    render(<CalibrationView />);
+    await openIncident();
+    const panel = await screen.findByRole('region', { name: 'Line colours' });
+    await within(panel).findByText('#1d3945');
+    expect(within(panel).getByRole('checkbox', { name: 'Only use lines of chosen colours' })).toBeChecked();
+    expect(within(panel).getByRole('button', { name: 'Save for this video' })).toBeDisabled();
+  });
+});
+
+describe('pitch size in a manual calibration', () => {
+  const sized = (): ManualCalibration => ({
+    status: 'ok',
+    method: 'least_squares',
+    homography_image_to_pitch: H,
+    homography_pitch_to_image: H,
+    residuals: [],
+    quality: {
+      rating: 'good',
+      point_count: 6,
+      inlier_count: 6,
+      rms_image_px: 1.2,
+      max_image_px: 2.5,
+      rms_pitch_m: 0.1,
+      max_pitch_m: 0.2,
+      coverage: 0.3,
+      outlier_threshold_px: 6,
+    },
+    warnings: [],
+    projected_markings: [],
+    projected_landmarks: [],
+    dimensions: { ...DIMS, width: 59.36 },
+    size: {
+      length_m: 105,
+      width_m: 59.36,
+      length_sd_m: null,
+      width_sd_m: 0.2,
+      length_measured: false,
+      width_measured: true,
+      length_fixed: false,
+      width_fixed: false,
+    },
+  });
+
+  it('says which of the sizes were measured', async () => {
+    mockApi({ status: { available: false, model: 'semantic_markings.pt', message: 'Model missing.' }, manual: sized });
+    render(<CalibrationView />);
+    await openIncident();
+    expect(await screen.findByTestId('pitch-size')).toHaveTextContent(
+      '105.0 × 59.4 m: length not measured (105 m assumed), width measured (± 0.2 m)',
+    );
+  });
+
+  it('saves a known size for the video and fits again', async () => {
+    mockApi({ status: { available: false, model: 'semantic_markings.pt', message: 'Model missing.' }, manual: sized });
+    render(<CalibrationView />);
+    await openIncident();
+    const panel = await screen.findByRole('region', { name: 'Pitch size' });
+    fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Width (m)' }), { target: { value: '30' } });
+    expect(within(panel).getByRole('alert')).toHaveTextContent(/45–90 m wide/);
+    expect(within(panel).getByRole('button', { name: 'Save for this video' })).toBeDisabled();
+    fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Width (m)' }), { target: { value: '64' } });
+    const before = manualSolves().length;
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save for this video' }));
+    await within(panel).findByText('Saved for this video.');
+    expect(calls.find((c) => c.method === 'PUT' && c.path === '/api/videos/vid_test/field-settings')?.body).toEqual({
+      pitch_length: null,
+      pitch_width: 64,
+    });
+    await waitFor(() => expect(manualSolves().length).toBe(before + 1));
   });
 });

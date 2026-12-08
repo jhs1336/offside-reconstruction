@@ -196,12 +196,15 @@ class KeyframeCalibrator(Protocol):
 @dataclass
 class HybridKeyframes:
     """:class:`KeyframeCalibrator` with the hybrid automatic calibration.
-    ``lock`` serialises use of the calibrator with other callers."""
+    ``lock`` serialises use of the calibrator with other callers;
+    ``line_colours`` (a ``line_colours.LineColourFilter``) keeps only lines
+    of the chosen colours."""
 
     calibrator: object  # hybrid_calibration.HybridCalibrator
     lock: threading.Lock | None = None
     settings: KeyframeSettings = field(default_factory=KeyframeSettings)
     batch: int = 4
+    line_colours: object | None = None
 
     def __call__(self, images: Sequence[np.ndarray], dims: PitchDimensions | None, fixed_size: bool,
                  position_m: tuple[float, float, float] | None) -> list[KeyframeCalibration | None]:
@@ -209,6 +212,7 @@ class HybridKeyframes:
 
         from ..camera_model.refine import CameraPrior
         from ..hybrid_calibration.calibrator import fit_prepared, prepare_from
+        from ..line_colours import apply_line_colours
         from ..pitch_model import DEFAULT_PITCH
 
         cal = self.calibrator
@@ -218,7 +222,8 @@ class HybridKeyframes:
         prior = None if position_m is None else CameraPrior(tuple(float(v) for v in position_m), 5.0, ("track",))
         out: list[KeyframeCalibration | None] = []
         for start in range(0, len(images), self.batch):
-            chunk = [cv2.cvtColor(np.ascontiguousarray(im), cv2.COLOR_RGB2BGR) for im in images[start:start + self.batch]]
+            chunk = [apply_line_colours(cv2.cvtColor(np.ascontiguousarray(im), cv2.COLOR_RGB2BGR), self.line_colours)
+                     for im in images[start:start + self.batch]]
             with self.lock or _NoLock():
                 heat = cal.detector.heatmaps(chunk)
                 for bgr, (probs, scale) in zip(chunk, heat):

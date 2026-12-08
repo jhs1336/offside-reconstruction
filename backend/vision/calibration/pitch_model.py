@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from .models import Landmark, Marking, PitchDimensions, Point2
+from .models import Landmark, Marking, PitchDimensions, PitchLine, Point2
 
 DEFAULT_PITCH = PitchDimensions()
 SIDES = ("left", "right")
@@ -109,6 +109,43 @@ def landmarks(d: PitchDimensions = DEFAULT_PITCH) -> tuple[Landmark, ...]:
 
 def landmark_map(d: PitchDimensions = DEFAULT_PITCH) -> dict[str, Landmark]:
     return {item.id: item for item in landmarks(d)}
+
+
+def straight_lines(d: PitchDimensions = DEFAULT_PITCH) -> tuple[PitchLine, ...]:
+    """Every straight painted line, each as its own line: the touchlines,
+    goal lines and halfway line, and each edge of the penalty and goal
+    areas. A user can draw over any visible stretch of one."""
+    L, W, cz = d.length, d.width, d.width / 2
+
+    def ln(id_: str, name: str, group: str, a: Point2, b: Point2, marking: str) -> PitchLine:
+        return PitchLine(id=id_, name=name, group=group, a=a, b=b, marking_id=marking)
+
+    g = "Touchlines, goal lines and halfway line"
+    out = [
+        ln("touchline_top", "Top touchline", g, (0, 0), (L, 0), "touchline_top"),
+        ln("touchline_bottom", "Bottom touchline", g, (0, W), (L, W), "touchline_bottom"),
+        ln("goal_line_left", "Left goal line", g, (0, 0), (0, W), "goal_line_left"),
+        ln("goal_line_right", "Right goal line", g, (L, 0), (L, W), "goal_line_right"),
+        ln("halfway_line", "Halfway line", g, (L / 2, 0), (L / 2, W), "halfway_line"),
+    ]
+    for side in SIDES:
+        x0, s, t = _end(d, side)
+        for kind, label, depth, half in (("penalty_area", "penalty area", d.penalty_area_depth,
+                                          d.penalty_area_width / 2),
+                                         ("goal_area", "goal area", d.goal_area_depth, d.goal_area_width / 2)):
+            xf, marking, g = x0 + s * depth, f"{kind}_{side}", f"{t} {label}"
+            out += [
+                ln(f"{kind}_{side}_front", f"{t} {label} front edge (parallel to the goal line)", g,
+                   (xf, cz - half), (xf, cz + half), marking),
+                ln(f"{kind}_{side}_top", f"{t} {label} top edge", g, (x0, cz - half), (xf, cz - half), marking),
+                ln(f"{kind}_{side}_bottom", f"{t} {label} bottom edge", g, (x0, cz + half), (xf, cz + half),
+                   marking),
+            ]
+    return tuple(out)
+
+
+def straight_line_map(d: PitchDimensions = DEFAULT_PITCH) -> dict[str, PitchLine]:
+    return {item.id: item for item in straight_lines(d)}
 
 
 def markings(d: PitchDimensions = DEFAULT_PITCH) -> tuple[Marking, ...]:

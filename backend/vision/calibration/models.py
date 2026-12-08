@@ -79,6 +79,21 @@ class Marking(_Model):
     points: tuple[Point2, ...]
 
 
+class PitchLine(_Model):
+    """A straight painted line, as the infinite line through two of its
+    points on the pitch. A user draws the part of it that is visible; where
+    it ends does not matter."""
+
+    id: str
+    name: str
+    group: str
+    #: Two points on the line, pitch metres (its ends on the template).
+    a: Point2
+    b: Point2
+    #: The template marking it belongs to (``markings``).
+    marking_id: str
+
+
 class Correspondence(_Model):
     """One image point matched to a landmark, with the landmark's position."""
 
@@ -87,6 +102,23 @@ class Correspondence(_Model):
     v: Finite
     x: Finite
     z: Finite
+
+
+class LineCorrespondence(_Model):
+    """A line drawn over a painted line in the image, from ``(u1, v1)`` to
+    ``(u2, v2)``, matched to a straight pitch line through ``(x1, z1)`` and
+    ``(x2, z2)``. It fixes where the line runs, not where it ends: worth two
+    constraints, like a point."""
+
+    line_id: str
+    u1: Finite
+    v1: Finite
+    u2: Finite
+    v2: Finite
+    x1: Finite
+    z1: Finite
+    x2: Finite
+    z2: Finite
 
 
 class PointResidual(_Model):
@@ -103,12 +135,34 @@ class PointResidual(_Model):
     leave_one_out_px: float | None
 
 
+class LineResidual(_Model):
+    line_id: str
+    #: Distance of the drawn line's ends from the pitch line mapped into the
+    #: image: the larger of the two, and their root mean square.
+    image_error_px: float
+    rms_image_px: float
+    #: False when the fit rejected the line as inconsistent.
+    inlier: bool
+    #: ``image_error_px`` with the homography fitted without this line;
+    #: ``None`` when the rest cannot determine a homography.
+    leave_one_out_px: float | None
+
+
 class CalibrationQuality(_Model):
     #: ``unchecked`` means the points fix the homography exactly, so their
     #: errors cannot be measured.
     rating: Literal["good", "fair", "poor", "unchecked"]
     point_count: int
     inlier_count: int
+    #: Drawn lines, and those kept; their errors count in the image errors
+    #: below (as distances of each drawn line's two ends).
+    line_count: int = 0
+    line_inlier_count: int = 0
+    #: Fits with drawn lines only: how far (px) the fitted pitch could move
+    #: inside the frame for clicks and drawn ends about 1 px off (at 1920
+    #: wide; scaled with the frame). Large means the evidence leaves the fit
+    #: loose even when it agrees with itself. ``None`` when not worked out.
+    spread_px: float | None = None
     #: Root-mean-square and maximum errors over the inliers.
     rms_image_px: float
     max_image_px: float
@@ -134,14 +188,37 @@ class ProjectedLandmark(_Model):
     v: float
 
 
+class PitchSizeFit(_Model):
+    """The pitch size a manual fit settled on. Each of the length and width
+    is *measured* when the points and lines pin it down (its uncertainty is
+    well under the prior's); otherwise it stays at the size given, and is
+    not known. A size the user entered is held as given (``*_fixed``)."""
+
+    length_m: float
+    width_m: float
+    #: Standard deviations of the estimates (m); ``None`` when held fixed.
+    length_sd_m: float | None = None
+    width_sd_m: float | None = None
+    length_measured: bool = False
+    width_measured: bool = False
+    length_fixed: bool = False
+    width_fixed: bool = False
+
+
 class CalibrationFit(_Model):
     status: Literal["ok", "insufficient_points", "degenerate"]
     method: Literal["exact", "least_squares", "ransac"] | None = None
     homography_image_to_pitch: Matrix3 | None = None
     homography_pitch_to_image: Matrix3 | None = None
     residuals: list[PointResidual] = []
+    line_residuals: list[LineResidual] = []
     quality: CalibrationQuality | None = None
     warnings: list[str] = []
     projected_markings: list[ProjectedMarking] = []
     #: Every landmark whose mapped position falls inside the frame.
     projected_landmarks: list[ProjectedLandmark] = []
+    #: The pitch size the fit used: as given, or with the length or width
+    #: measured from the points and lines (``size`` says which). ``None``
+    #: for a fit that held the size given.
+    dimensions: PitchDimensions | None = None
+    size: PitchSizeFit | None = None

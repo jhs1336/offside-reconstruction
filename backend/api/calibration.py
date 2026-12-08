@@ -1,7 +1,11 @@
 """Calibration routes: the pitch template, live fitting, and per-incident storage.
 
 ``POST /api/calibration/solve`` is stateless so the UI can refit on every
-click; it returns the manual fit and the camera behind it.
+click; it returns the manual fit and the camera behind it. A manual fit
+uses clicked landmarks and lines drawn over straight painted lines
+(``lines``, see ``line_solver``), and measures the pitch's length or width
+where they pin it down; a size entered for the video (``field_settings``)
+is held as given, and is where an automatic calibration starts from.
 ``POST /api/incidents/{id}/calibration/solve`` does the same for a stored
 frame, and validates the fit against the frame's detected lines. ``POST
 /api/incidents/{id}/calibration/automatic`` calibrates the stored frame
@@ -10,6 +14,10 @@ first call for a frame runs the detectors, later ones reuse them. ``PUT
 /api/incidents/{id}/calibration`` fits again on the server, by either
 method, and saves the result, camera and validation included, next to the
 frame, with its debug image (``GET .../calibration/debug.png``).
+
+When the video's ground settings choose line colours (``field_settings``),
+the detectors behind the automatic calibration and every validation see
+only those lines.
 
 Every calibration returned carries its validation (``calibration_validation``):
 its errors against the frame's detections and the user's clicks, and
@@ -39,12 +47,16 @@ from fastapi.responses import FileResponse
 from backend.vision.calibration import (
     CalibrationFit,
     Correspondence,
+    LineCorrespondence,
     PitchDimensions,
     landmark_map,
     landmarks,
     markings,
     solve,
+    straight_line_map,
+    straight_lines,
 )
+from backend.vision.calibration.line_solver import MIN_LINE_PX, SizeFit
 from backend.vision.calibration.camera_model.goal_frame import landmark_3d_map, landmarks_3d
 from backend.vision.calibration.camera_model.models import CameraModel
 from backend.vision.calibration.camera_model.refine import CameraPrior, Click
@@ -57,6 +69,8 @@ from .calibration_models import (
     AutomaticCalibrationStatus,
     AutomaticSolveRequest,
     CalibrationFrame,
+    CalibrationLine,
+    CalibrationLineInput,
     CalibrationPoint,
     CalibrationPointInput,
     CalibrationRecord,
@@ -69,6 +83,7 @@ from .calibration_models import (
 )
 from .calibration_validation import automatic_validation, debug_png, manual_validation, record_mapping, stored
 from .camera_tracking import incident_track_start
+from .field_settings import line_filter_for, pitch_for
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 
@@ -122,20 +137,72 @@ def resolve_points(
     return out
 
 
-def _fit(points: list[CalibrationPoint], width: int, height: int, d: PitchDimensions) -> CalibrationFit:
-    """The manual homography, from the ground landmarks only."""
+def resolve_lines(
+    lines: list[CalibrationLineInput], dimensions: PitchDimensions, width: int, height: int
+) -> list[CalibrationLine]:
+    """Attach each drawn line's pitch line and check the drawing."""
+    known = straight_line_map(dimensions)
+    seen: set[str] = set()
+    out = []
+    for line in lines:
+        pitch = known.get(line.line_id)
+        if pitch is None:
+            raise ValueError(f"Unknown line {line.line_id!r}.")
+        if line.line_id in seen:
+            raise ValueError(f"Line {line.line_id!r} is drawn more than once.")
+        for u, v in ((line.u1, line.v1), (line.u2, line.v2)):
+            if not (0 <= u <= width and 0 <= v <= height):
+                raise ValueError(f"Line end ({u}, {v}) is outside the {width}x{height} frame.")
+        if float(np.hypot(line.u2 - line.u1, line.v2 - line.v1)) < MIN_LINE_PX:
+            raise ValueError(f"The line drawn for {pitch.name.lower()} is too short; draw along more of it.")
+        seen.add(line.line_id)
+        out.append(CalibrationLine(**line.model_dump(), x1=pitch.a[0], z1=pitch.a[1], x2=pitch.b[0], z2=pitch.b[1]))
+    return out
+
+
+def _fit(points: list[CalibrationPoint], width: int, height: int, d: PitchDimensions,
+         lines: list[CalibrationLine] = (), size: SizeFit | None = None) -> CalibrationFit:
+    """The manual homography, from the ground landmarks and drawn lines, and
+    the pitch's length or width where ``size`` lets them be measured."""
     pairs = [Correspondence(landmark_id=p.landmark_id, u=p.u, v=p.v, x=p.x, z=p.z) for p in points if p.y == 0]
-    return solve(pairs, width, height, d)
+    drawn = [LineCorrespondence(**line.model_dump()) for line in lines]
+    return solve(pairs, width, height, d, drawn, size)
+
+
+def _manual_fit(points_in: list[CalibrationPointInput], lines_in: list[CalibrationLineInput], dims: PitchDimensions,
+                size: SizeFit, width: int, height: int, prior: CameraPrior | None = None
+                ) -> tuple[CalibrationFit, list[CalibrationPoint], list[CalibrationLine], PitchDimensions,
+                           CameraModel | None]:
+    """A manual fit, with the pitch size measured where the clicks and lines
+    pin it down: the fit, the points and lines with their positions at the
+    size it settled on, that size, and the camera behind it."""
+    try:
+        points = resolve_points(points_in, dims, width, height)
+        lines = resolve_lines(lines_in, dims, width, height)
+    except ValueError as exc:
+        raise HTTPException(_UNPROCESSABLE, str(exc)) from None
+    fit = _fit(points, width, height, dims, lines, size)
+    fitted = fit.dimensions or dims
+    if fitted != dims:
+        points = resolve_points(points_in, fitted, width, height)
+        lines = resolve_lines(lines_in, fitted, width, height)
+    return fit, points, lines, fitted, _manual_camera(fit, points, width, height, fitted, prior)
 
 
 def _manual_camera(fit: CalibrationFit, points: list[CalibrationPoint], width: int, height: int,
                    d: PitchDimensions, prior: CameraPrior | None = None) -> CameraModel | None:
     """The camera behind a manual fit: its homography, the ground clicks it
-    kept as inliers, and every goal-frame click."""
+    kept as inliers, and every goal-frame click. The camera is fitted to
+    clicks only, so when the fit also used drawn lines, the ground landmarks
+    the homography puts inside the frame (and nobody clicked) stand in for
+    them: the camera then agrees with the homography the lines fixed."""
     if fit.status != "ok" or fit.homography_pitch_to_image is None:
         return None
     inlier = {r.landmark_id for r in fit.residuals if r.inlier}
     clicks = [Click(p.landmark_id, p.u, p.v) for p in points if p.y != 0 or p.landmark_id in inlier]
+    if any(r.inlier for r in fit.line_residuals):
+        clicked = {p.landmark_id for p in points}
+        clicks += [Click(p.landmark_id, p.u, p.v) for p in fit.projected_landmarks if p.landmark_id not in clicked]
     rating = None if fit.quality is None else fit.quality.rating
     model, _ = camera_for_points(np.array(fit.homography_pitch_to_image), width, height, d, clicks, prior,
                                  ground_rating=None if rating == "unchecked" else rating)
@@ -151,21 +218,18 @@ def pitch_template(length: float | None = None, width: float | None = None) -> P
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
     goal = [GoalLandmark(id=g.id, name=g.name, group=g.group, x=g.x, y=g.y, z=g.z) for g in landmarks_3d(d)]
-    return PitchTemplate(dimensions=d, landmarks=list(landmarks(d)), markings=list(markings(d)), goal_landmarks=goal)
+    return PitchTemplate(dimensions=d, landmarks=list(landmarks(d)), markings=list(markings(d)), goal_landmarks=goal,
+                         lines=list(straight_lines(d)))
 
 
 @router.post("/api/calibration/solve")
 def solve_calibration(body: SolveRequest) -> ManualCalibration:
-    try:
-        points = resolve_points(body.points, body.dimensions, body.width, body.height)
-    except ValueError as exc:
-        raise HTTPException(_UNPROCESSABLE, str(exc)) from None
-    fit = _fit(points, body.width, body.height, body.dimensions)
-    camera = _manual_camera(fit, points, body.width, body.height, body.dimensions)
+    fit, points, lines, dims, camera = _manual_fit(body.points, body.lines, body.dimensions, SizeFit(), body.width,
+                                                   body.height)
     validation = None
-    if points:
+    if points or lines:
         validation = manual_validation(None, None, None, fit.homography_pitch_to_image if fit.status == "ok" else None,
-                                       body.dimensions, body.width, body.height, camera, points)
+                                       dims, body.width, body.height, camera, points)
     return ManualCalibration(**fit.model_dump(), camera=camera, validation=validation)
 
 
@@ -184,17 +248,14 @@ def solve_incident_calibration(incident_id: str, body: IncidentSolveRequest, req
     Nothing is saved."""
     incident = _incident(request, incident_id)
     w, h = incident.frame_image.width, incident.frame_image.height
-    try:
-        points = resolve_points(body.points, body.dimensions, w, h)
-    except ValueError as exc:
-        raise HTTPException(_UNPROCESSABLE, str(exc)) from None
-    fit = _fit(points, w, h, body.dimensions)
-    camera = _manual_camera(fit, points, w, h, body.dimensions, camera_prior(_store(request), incident))
+    start, size = pitch_for(request, incident, body.dimensions)
+    fit, points, lines, dims, camera = _manual_fit(body.points, body.lines, start, size, w, h,
+                                                   camera_prior(_store(request), incident))
     validation = None
-    if points:
+    if points or lines:
         homography = fit.homography_pitch_to_image if fit.status == "ok" else None
         validation = manual_validation(_automatic(request), incident.id, _frame_path(request, incident.id), homography,
-                                       body.dimensions, w, h, camera, points)
+                                       dims, w, h, camera, points, line_filter_for(request, incident))
     return ManualCalibration(**fit.model_dump(), camera=camera, validation=validation)
 
 
@@ -254,13 +315,15 @@ def _calibrate_automatically(
     try:
         frame = _store(request).frame_path(incident.id)
         prior = camera_prior(_store(request), incident)
+        line_filter = line_filter_for(request, incident)
         result = _automatic(request).calibrate(incident.id, frame, dimensions, corrections, swap_ends=swap_ends,
-                                               camera_prior=prior)
+                                               camera_prior=prior, line_filter=line_filter)
         if (result.status != "ok" or result.confidence == "low") and not swap_ends:
             start = incident_track_start(_store(request), incident, dimensions)
             if start is not None:
                 from_track = _automatic(request).calibrate(incident.id, frame, dimensions, corrections,
-                                                           camera_prior=prior, track_start=start)
+                                                           camera_prior=prior, track_start=start,
+                                                           line_filter=line_filter)
                 if from_track.status == "ok" and from_track.hypothesis == "track":
                     result = from_track.model_copy(update={"warnings": [TRACK_START_NOTE, *from_track.warnings]})
     except IncidentNotFoundError:
@@ -280,9 +343,10 @@ def automatic_calibration(
     corrections if any, recover its camera and validate it. Nothing is
     saved."""
     incident = _incident(request, incident_id)
-    result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
+    start, _ = pitch_for(request, incident, body.dimensions)
+    result, corrections = _calibrate_automatically(request, incident, start, body.points, body.swap_ends)
     validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
-                                      _corrections_at(result, corrections, incident))
+                                      _corrections_at(result, corrections, incident), line_filter_for(request, incident))
     return AutomaticCalibrationResult(**dict(result), validation=validation)
 
 
@@ -311,12 +375,15 @@ def _stored_camera(camera: CameraModel | None) -> CameraModel | None:
 
 
 def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCalibrationRequest) -> CalibrationRecord:
-    result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
+    if body.lines:
+        raise HTTPException(_UNPROCESSABLE, "Drawn lines are for manual calibration only.")
+    start, _ = pitch_for(request, incident, body.dimensions)
+    result, corrections = _calibrate_automatically(request, incident, start, body.points, body.swap_ends)
     if result.status != "ok" or result.dimensions is None:
         raise HTTPException(_UNPROCESSABLE, " ".join(result.warnings) or "No automatic calibration was found.")
     corrections = _corrections_at(result, corrections, incident)
     validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
-                                      corrections)
+                                      corrections, line_filter_for(request, incident))
     return CalibrationRecord(
         incident_id=incident.id,
         method="automatic",
@@ -335,22 +402,21 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
 
 def _manual_record(request: Request, incident: IncidentRecord, body: SaveCalibrationRequest) -> CalibrationRecord:
     w, h = incident.frame_image.width, incident.frame_image.height
-    try:
-        points = resolve_points(body.points, body.dimensions, w, h)
-    except ValueError as exc:
-        raise HTTPException(_UNPROCESSABLE, str(exc)) from None
-    fit = _fit(points, w, h, body.dimensions)
+    start, size = pitch_for(request, incident, body.dimensions)
+    fit, points, lines, dims, camera = _manual_fit(body.points, body.lines, start, size, w, h,
+                                                   camera_prior(_store(request), incident))
     if fit.status != "ok":
         raise HTTPException(_UNPROCESSABLE, " ".join(fit.warnings) or "The calibration could not be fitted.")
-    camera = _manual_camera(fit, points, w, h, body.dimensions, camera_prior(_store(request), incident))
     validation = manual_validation(_automatic(request), incident.id, _frame_path(request, incident.id),
-                                   fit.homography_pitch_to_image, body.dimensions, w, h, camera, points)
+                                   fit.homography_pitch_to_image, dims, w, h, camera, points,
+                                   line_filter_for(request, incident))
     return CalibrationRecord(
         incident_id=incident.id,
         updated_at=now_utc(),
         frame=_frame(incident),
-        dimensions=body.dimensions,
+        dimensions=dims,
         points=points,
+        lines=lines,
         homography_pitch_to_image=fit.homography_pitch_to_image,
         homography_image_to_pitch=fit.homography_image_to_pitch,
         fit=fit.model_copy(update={"projected_markings": [], "projected_landmarks": []}),

@@ -565,3 +565,136 @@
 .calibration-checks__fail span {
   color: #f87171;
 }
+
+/* Lines drawn over painted lines (manual calibration). */
+.drawn-line line {
+  stroke: #22d3ee;
+  stroke-linecap: round;
+}
+
+.drawn-line circle {
+  fill: #22d3ee;
+}
+
+.drawn-line text {
+  fill: #22d3ee;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.7);
+  stroke-width: 3px;
+}
+
+.drawn-line--active line,
+.drawn-line--active circle {
+  stroke: #38bdf8;
+  fill: #38bdf8;
+}
+
+.drawn-line--active line {
+  stroke: #e0f2fe;
+}
+
+.drawn-line--rejected line {
+  stroke: #f87171;
+}
+
+.drawn-line--rejected circle,
+.drawn-line--rejected text {
+  fill: #f87171;
+}
+
+.drawn-line--draft line {
+  stroke: #e0f2fe;
+}
+
+.drawn-line--draft circle {
+  fill: #e0f2fe;
+}
+
+.calibration-tool {
+  display: flex;
+  gap: 14px;
+  margin: 4px 0 8px;
+}
+
+/* The pitch diagram's straight lines, when drawing lines. */
+.pitch-diagram__straight {
+  cursor: pointer;
+}
+
+.pitch-diagram__hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 22;
+}
+
+.pitch-diagram__stroke {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.55);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.pitch-diagram__straight:hover .pitch-diagram__stroke {
+  stroke: #fff;
+}
+
+.pitch-diagram__straight--drawn .pitch-diagram__stroke {
+  stroke: #22d3ee;
+}
+
+.pitch-diagram__straight--rejected .pitch-diagram__stroke {
+  stroke: #f87171;
+}
+
+.pitch-diagram__straight--active .pitch-diagram__stroke {
+  stroke: #ffeb3b;
+  stroke-width: 8;
+}
+
+.pitch-diagram__straight text {
+  fill: #22d3ee;
+  font-size: 20px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.7);
+  stroke-width: 4px;
+}
+
+.pitch-size__fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pitch-size__fields input {
+  width: 8em;
+}
+
+/* Line colours panel. */
+.line-colours__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.line-colours__swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 8px 0;
+}
+
+.line-colours__swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.line-colours__chip {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+}

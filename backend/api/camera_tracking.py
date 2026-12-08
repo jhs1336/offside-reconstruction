@@ -46,6 +46,7 @@ from .camera_tracking_models import (
     CameraTrackStatus,
     TrackedFrameView,
 )
+from .field_settings import line_filter_for
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
@@ -206,7 +207,9 @@ def start_camera_track(incident_id: str, body: CameraTrackRequest, request: Requ
     if service._calibrator is None and not automatic.status().available:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             automatic.status().message or "Automatic calibration is unavailable.")
-    job = service.start(_store(request), incident, entry, body, automatic.keyframe_calibrator)
+    line_filter = line_filter_for(request, incident)
+    job = service.start(_store(request), incident, entry, body,
+                        lambda: automatic.keyframe_calibrator(line_filter))
     return CameraTrackStatus(state="running" if job.running else "failed", progress=job.progress, error=job.error,
                              record=_stored(_store(request), incident_id))
 

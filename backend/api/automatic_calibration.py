@@ -9,6 +9,10 @@ The same detections validate every calibration of the frame, manual ones
 included (:meth:`AutomaticCalibrationService.detections`). Without the
 model, the classical detector alone finds the lines, so a manual
 calibration is still checked against the painted lines.
+
+When the video's ground settings choose line colours, every frame is
+redrawn with only those lines (``line_colours``) before either detector
+sees it; the caches keep each filter's output apart.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import numpy as np
 
 from backend.vision.calibration import PitchDimensions
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
+from backend.vision.calibration.line_colours import LineColourFilter, apply_line_colours
 
 from .calibration_models import AutomaticCalibrationStatus, CalibrationPoint
 from .media import REPO_ROOT
@@ -51,6 +56,16 @@ def read_frame(path: Path) -> np.ndarray:
     if image is None:
         raise OSError(f"Cannot read the frame image {path}.")
     return image
+
+
+def detector_frame(path: Path, line_filter: LineColourFilter | None = None) -> np.ndarray:
+    """The frame as the line detectors see it: only the chosen colours'
+    lines, when there are any."""
+    return apply_line_colours(read_frame(path), line_filter)
+
+
+def _cache_key(key: str, line_filter: LineColourFilter | None) -> str:
+    return key if line_filter is None else f"{key}#{line_filter.fingerprint()}"
 
 
 class AutomaticCalibrationService:
@@ -127,30 +142,33 @@ class AutomaticCalibrationService:
         finally:
             self._warming = False
 
-    def keyframe_calibrator(self) -> HybridKeyframes:
+    def keyframe_calibrator(self, line_filter: LineColourFilter | None = None) -> HybridKeyframes:
         """The calibrator, loaded if need be, for calibrating a camera track's
-        keyframes; it takes this service's lock for each batch, so tracking
-        and interactive calibration take turns."""
+        keyframes (through ``line_filter``, if any); it takes this service's
+        lock for each batch, so tracking and interactive calibration take
+        turns."""
         from backend.vision.calibration.camera_tracking.keyframes import HybridKeyframes
 
         with self._lock:
             calibrator = self._load()
-        return HybridKeyframes(calibrator, lock=self._lock)
+        return HybridKeyframes(calibrator, lock=self._lock, line_colours=line_filter)
 
-    def prepare(self, key: str, frame_path: Path) -> PreparedFrame:
+    def prepare(self, key: str, frame_path: Path, line_filter: LineColourFilter | None = None) -> PreparedFrame:
         """Both detectors' output for a frame, from the cache when present."""
+        key = _cache_key(key, line_filter)
         with self._lock:
             frame = self._frames.get(key)
             if frame is not None:
                 self._frames.move_to_end(key)
                 return frame
-            frame = self._load().prepare(read_frame(frame_path))
+            frame = self._load().prepare(detector_frame(frame_path, line_filter))
             self._frames[key] = frame
             while len(self._frames) > self.cache_size:
                 self._frames.popitem(last=False)
             return frame
 
-    def detections(self, key: str, frame_path: Path, turned: bool = False) -> Detections:
+    def detections(self, key: str, frame_path: Path, turned: bool = False,
+                   line_filter: LineColourFilter | None = None) -> Detections:
         """What the detectors found in the frame, for validating any
         calibration of it: both detectors when the model is installed (names
         turned end for end with ``turned``, to match a calibration whose ends
@@ -159,14 +177,15 @@ class AutomaticCalibrationService:
 
         if self.status().available:
             try:
-                frame = self.prepare(key, frame_path)
+                frame = self.prepare(key, frame_path, line_filter)
                 return detections_of(frame.turned() if turned else frame)
             except AutomaticCalibrationUnavailable:
                 pass  # a broken checkpoint: fall back on the classical detector
+        key = _cache_key(key, line_filter)
         with self._lock:
             found = self._classical.get(key)
             if found is None:
-                found = classical_detections(read_frame(frame_path))
+                found = classical_detections(detector_frame(frame_path, line_filter))
                 self._classical[key] = found
                 while len(self._classical) > self.cache_size:
                     self._classical.popitem(last=False)
@@ -176,18 +195,19 @@ class AutomaticCalibrationService:
 
     def calibrate(self, key: str, frame_path: Path, dimensions: PitchDimensions,
                   corrections: Sequence[CalibrationPoint] = (), swap_ends: bool = False,
-                  camera_prior: CameraPrior | None = None, track_start: np.ndarray | None = None
-                  ) -> HybridCalibration:
+                  camera_prior: CameraPrior | None = None, track_start: np.ndarray | None = None,
+                  line_filter: LineColourFilter | None = None) -> HybridCalibration:
         """Calibrate the frame, refitted through the user's corrections, and
         recover its camera. Clicks on goal-frame landmarks (``y > 0``) go to
         the camera only. ``swap_ends`` turns the pitch end for end;
         ``camera_prior`` is where other frames of the same camera put it;
         ``track_start`` is where the camera track puts the pitch in the frame
-        (one more start, see ``fit_prepared``)."""
+        (one more start, see ``fit_prepared``); ``line_filter`` keeps only
+        lines of the chosen colours."""
         from backend.vision.calibration.camera_model.refine import Click
         from backend.vision.calibration.hybrid_calibration import Corrections, fit_prepared
 
-        frame = self.prepare(key, frame_path)
+        frame = self.prepare(key, frame_path, line_filter)
         ground = Corrections.of((p.landmark_id, p.u, p.v) for p in corrections if p.y == 0)
         goal = [Click(p.landmark_id, p.u, p.v) for p in corrections if p.y != 0]
         calibrator = self._load()

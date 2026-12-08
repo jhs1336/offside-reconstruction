@@ -1,5 +1,5 @@
 import pitchUrl from '../assets/pitch.png';
-import type { Landmark, Marking, PitchDimensions } from './calibration-api';
+import type { Landmark, Marking, PitchDimensions, PitchLine } from './calibration-api';
 import { DIAGRAM, pathData, pitchToDiagram } from './calibration';
 
 interface PitchDiagramProps {
@@ -13,6 +13,16 @@ interface PitchDiagramProps {
   /** Placed landmarks the fit rejected as outliers. */
   readonly rejected: ReadonlySet<string>;
   readonly onSelect: (landmarkId: string) => void;
+  /**
+   * Drawing lines: the straight lines are shown and clicked instead of the
+   * landmarks. `drawnLines` maps each drawn line to its number.
+   */
+  readonly lineMode?: boolean;
+  readonly lines?: readonly PitchLine[];
+  readonly activeLineId?: string | null;
+  readonly drawnLines?: ReadonlyMap<string, number>;
+  readonly rejectedLines?: ReadonlySet<string>;
+  readonly onSelectLine?: (lineId: string) => void;
 }
 
 /**
@@ -27,9 +37,15 @@ export function PitchDiagram({
   placed,
   rejected,
   onSelect,
+  lineMode = false,
+  lines = [],
+  activeLineId = null,
+  drawnLines = new Map<string, number>(),
+  rejectedLines = new Set<string>(),
+  onSelectLine,
 }: PitchDiagramProps) {
   const active = landmarks.find((l) => l.id === activeId) ?? null;
-  const highlighted = new Set(active?.lines ?? []);
+  const highlighted = new Set(lineMode ? [] : (active?.lines ?? []));
   const toDiagram = (x: number, z: number) => pitchToDiagram(x, z, dimensions);
 
   return (
@@ -39,8 +55,31 @@ export function PitchDiagram({
         viewBox={`0 0 ${DIAGRAM.width} ${DIAGRAM.height}`}
         preserveAspectRatio="none"
         role="group"
-        aria-label="Pitch landmarks"
+        aria-label={lineMode ? 'Pitch lines' : 'Pitch landmarks'}
       >
+        {lineMode
+          ? lines.map((l) => {
+              const d = pathData([toDiagram(l.a[0], l.a[1]), toDiagram(l.b[0], l.b[1])]);
+              const number = drawnLines.get(l.id);
+              const classes = ['pitch-diagram__straight'];
+              if (number !== undefined) classes.push('pitch-diagram__straight--drawn');
+              if (rejectedLines.has(l.id)) classes.push('pitch-diagram__straight--rejected');
+              if (l.id === activeLineId) classes.push('pitch-diagram__straight--active');
+              const [mx, my] = toDiagram((l.a[0] + l.b[0]) / 2, (l.a[1] + l.b[1]) / 2);
+              return (
+                <g key={l.id} className={classes.join(' ')} data-line={l.id} onClick={() => onSelectLine?.(l.id)}>
+                  <title>{l.name}</title>
+                  <path className="pitch-diagram__hit" d={d} />
+                  <path className="pitch-diagram__stroke" d={d} />
+                  {number !== undefined ? (
+                    <text x={mx + 8} y={my - 8}>
+                      {`L${number}`}
+                    </text>
+                  ) : null}
+                </g>
+              );
+            })
+          : null}
         {markings
           .filter((m) => highlighted.has(m.id))
           .map((m) => (
@@ -51,7 +90,7 @@ export function PitchDiagram({
               d={pathData(m.points.map(([x, z]) => toDiagram(x, z)))}
             />
           ))}
-        {landmarks.map((l) => {
+        {(lineMode ? [] : landmarks).map((l) => {
           const [cx, cy] = toDiagram(l.x, l.z);
           const number = placed.get(l.id);
           const classes = ['pitch-diagram__landmark'];

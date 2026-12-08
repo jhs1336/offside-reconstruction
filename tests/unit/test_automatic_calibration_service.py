@@ -93,3 +93,42 @@ def test_the_hybrid_package_exports_load_lazily_and_all_resolve():
         assert getattr(package, name) is not None
     with pytest.raises(AttributeError):
         _ = package.not_a_name
+
+
+def test_a_line_colour_filter_redraws_the_frame_and_is_cached_apart(tiny_checkpoint: Path, tmp_path: Path):
+    from backend.vision.calibration.line_colours import LineColourFilter
+
+    service = AutomaticCalibrationService(tiny_checkpoint, device="cpu")
+    frame = _frame(tmp_path, "a.png")
+    calibrator = service._load()
+    seen = []
+    original = calibrator.prepare
+
+    def counted(bgr):
+        seen.append(bgr.copy())
+        return original(bgr)
+
+    calibrator.prepare = counted  # type: ignore[method-assign]
+    keep_white = LineColourFilter(colours=("#ebf0eb",))
+    keep_yellow = LineColourFilter(colours=("#ffee00",))
+    service.calibrate("a", frame, PitchDimensions())
+    service.calibrate("a", frame, PitchDimensions(), line_filter=keep_white)
+    service.calibrate("a", frame, PitchDimensions(), line_filter=keep_yellow)
+    service.calibrate("a", frame, PitchDimensions(), line_filter=keep_white)
+    assert len(seen) == 3  # one detector run per filter, then the cache
+    white = lambda image: int((image == 255).all(axis=2).sum())  # noqa: E731
+    assert white(seen[0]) == 0  # as recorded: the line is off-white
+    assert white(seen[1]) > 200  # kept, painted white
+    assert white(seen[2]) == 0  # not yellow: painted over
+
+
+def test_classical_detections_use_the_filter_without_the_model(tmp_path: Path):
+    from backend.vision.calibration.line_colours import LineColourFilter
+
+    service = AutomaticCalibrationService(tmp_path / "missing.pt")
+    frame = _frame(tmp_path, "a.png")
+    everything = service.detections("a", frame)
+    nothing = service.detections("a", frame, line_filter=LineColourFilter(colours=("#ffee00",)))
+    assert len(everything.line_points) > 0
+    assert len(nothing.line_points) < len(everything.line_points)
+    assert len(service._classical) == 2
