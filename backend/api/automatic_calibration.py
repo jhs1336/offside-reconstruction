@@ -143,20 +143,19 @@ class AutomaticCalibrationService:
             self._warming = False
 
     def keyframe_calibrator(self, line_filter: LineColourFilter | None = None,
-                            known: PitchDimensions | None = None, known_size: tuple[bool, bool] = (False, False),
-                            camera_prior: CameraPrior | None = None) -> HybridKeyframes:
+                            known: PitchDimensions | None = None, known_size: tuple[bool, bool] = (False, False)
+                            ) -> HybridKeyframes:
         """The calibrator, loaded if need be, for calibrating a camera track's
         keyframes (through ``line_filter``, if any; with the length and/or
         width of ``known`` held where ``known_size`` says they are known for
-        the video; with ``camera_prior`` where a fixed camera is known to
-        be); it takes this service's lock for each batch, so tracking and
-        interactive calibration take turns."""
+        the video); it takes this service's lock for each batch, so tracking
+        and interactive calibration take turns."""
         from backend.vision.calibration.camera_tracking.keyframes import HybridKeyframes
 
         with self._lock:
             calibrator = self._load()
         return HybridKeyframes(calibrator, lock=self._lock, line_colours=line_filter, known=known,
-                               known_size=known_size, camera_prior=camera_prior)
+                               known_size=known_size)
 
     def prepare(self, key: str, frame_path: Path, line_filter: LineColourFilter | None = None) -> PreparedFrame:
         """Both detectors' output for a frame, from the cache when present."""
@@ -173,14 +172,14 @@ class AutomaticCalibrationService:
             return frame
 
     def detections(self, key: str, frame_path: Path, turned: bool = False,
-                   line_filter: LineColourFilter | None = None) -> Detections:
+                   line_filter: LineColourFilter | None = None, classical_only: bool = False) -> Detections:
         """What the detectors found in the frame, for validating any
         calibration of it: both detectors when the model is installed (names
         turned end for end with ``turned``, to match a calibration whose ends
         were swapped), else the classical detector alone. Cached."""
         from backend.vision.calibration.validation import classical_detections, detections_of
 
-        if self.status().available:
+        if self.status().available and not classical_only:
             try:
                 frame = self.prepare(key, frame_path, line_filter)
                 return detections_of(frame.turned() if turned else frame)

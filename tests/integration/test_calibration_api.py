@@ -321,7 +321,7 @@ class FakeAutomatic:
         self.warmed = True
         return self.status()
 
-    def detections(self, key, frame_path, turned=False, line_filter=None) -> Detections:
+    def detections(self, key, frame_path, turned=False, line_filter=None, classical_only=False) -> Detections:
         """Paint exactly where ``H_TRUE`` (with the lens, at 66 m wide) puts
         the markings, named, and two landmarks."""
         self.detected.append((key, turned))
@@ -727,77 +727,7 @@ def test_a_known_pitch_size_is_saved_per_video_and_held_by_manual_fits(client: T
     assert client.get(settings).json()["line_colours"] is not None
 
 
-# --- Fixed camera ----------------------------------------------------------
-
-def _second_incident(client: TestClient, video_id: str, pts: int = 40) -> dict:
-    response = client.post("/api/incidents", json={"video_id": video_id, "pts": pts})
-    assert response.status_code == 201, response.text
-    return response.json()
-
-
-def _identity_match(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
-    """Frames of the test clip match as if the camera had not moved."""
-    from backend.api import fixed_camera
-    from backend.vision.calibration.fixed_camera import FrameMatch
-
-    calls: list[tuple] = []
-
-    def match(reference, frame, reference_k=0.0, frame_k=None, settings=None):
-        calls.append((reference.shape, frame.shape))
-        return FrameMatch(homography=np.eye(3), inliers=321, coverage=0.8)
-
-    monkeypatch.setattr(fixed_camera, "match_frames", match)
-    return calls
-
-
-@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
-def test_a_fixed_camera_carries_a_calibrated_frame_to_one_the_detectors_cannot_read(
-        client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    first = _incident(client)
-    video = first["video"]["video_id"]
-    assert client.put(f"/api/incidents/{first['id']}/calibration", json={"points": _points()}).status_code == 200
-    second = _second_incident(client, video)
-    url = f"/api/incidents/{second['id']}/calibration/automatic"
-    matched = _identity_match(monkeypatch)
-
-    fake = _automatic(client, fail=True)
-    # Off: nothing is carried over.
-    assert client.post(url, json={"points": []}).json()["status"] == "failed"
-    assert not matched
-
-    client.put(f"/api/videos/{video}/field-settings", json={"fixed_camera": True})
-    result = client.post(url, json={"points": []}).json()
-    assert matched, "the reference frame was matched"
-    assert "fixed_camera" in fake.start_names
-    # The frame's own lines could not confirm it, so it comes back rated low.
-    assert result["status"] == "ok" and result["confidence"] == "low"
-    assert result["hypothesis"] == "fixed_camera_carried"
-    assert first["id"] in result["warnings"][0] and "321 image features" in result["warnings"][0]
-    carried = np.array(result["homography_pitch_to_image"])
-    probe = np.array([[10.0, 20.0], [16.5, 40.0]])
-    assert np.abs(hg.apply(carried, probe) - hg.apply(H_TRUE, probe)).max() < 1e-6
-
-    # When the frame's own lines can take it from there, they do.
-    fake.fail, fake.confidence = False, "low"
-    result = client.post(url, json={"points": []}).json()
-    assert result["hypothesis"] == "fixed_camera"
-    assert "fitted to this frame's own painted lines" in result["warnings"][0]
-
-
-@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
-def test_where_the_camera_is_comes_only_from_calibrated_frames(client: TestClient) -> None:
-    first = _incident(client)
-    video = first["video"]["video_id"]
-    camera = client.get(f"/api/videos/{video}/camera").json()
-    assert camera["found"] is False and camera["height_m"] is None and camera["fixed_camera"] is False
-    client.put(f"/api/incidents/{first['id']}/calibration", json={"points": _camera_points()})
-    client.put(f"/api/videos/{video}/field-settings", json={"fixed_camera": True})
-    camera = client.get(f"/api/videos/{video}/camera").json()
-    assert camera["fixed_camera"] is True
-    if camera["found"]:  # the test camera is rated good or usable
-        assert camera["sources"] == [first["id"]]
-        assert camera["height_m"] == pytest.approx(18.0, abs=1.5)
-
+# --- Pitch size changes ------------------------------------------------------
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
 def test_a_new_pitch_size_refits_the_videos_manual_calibrations(client: TestClient) -> None:
@@ -814,3 +744,50 @@ def test_a_new_pitch_size_refits_the_videos_manual_calibrations(client: TestClie
     assert after["updated_at"] != before["updated_at"]  # what was built on it is now out of date
     # The same size again changes nothing.
     assert client.put(f"/api/videos/{video}/field-settings", json={"pitch_width": 64.0}).json()["refitted"] == []
+
+
+# --- Soccer on a football field --------------------------------------------
+
+def test_the_template_has_the_football_lines_only_when_asked(client: TestClient) -> None:
+    plain = client.get("/api/calibration/template").json()["lines"]
+    assert not any(line["id"].startswith("football_") for line in plain)
+    lines = client.get("/api/calibration/template", params={"football": "canadian"}).json()["lines"]
+    football = [line for line in lines if line["id"].startswith("football_")]
+    assert "football_yard_55" in {line["id"] for line in football}
+    assert all(line["group"] == "American football field" for line in football)
+    assert client.get("/api/calibration/template", params={"football": "rugby"}).status_code == 422
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_on_a_football_field_the_network_is_not_used_and_football_lines_can_be_drawn(
+        client: TestClient) -> None:
+    incident = _incident(client)
+    video = incident["video"]["video_id"]
+    fake = _automatic(client)
+    url = f"/api/incidents/{incident['id']}/calibration"
+    saved = client.put(f"/api/videos/{video}/field-settings", json={"football": {"standard": "nfl"}})
+    assert saved.status_code == 200 and saved.json()["football"]["standard"] == "nfl"
+
+    result = client.post(f"{url}/automatic", json={"points": []}).json()
+    assert fake.calls == [], "the network's calibration was not asked for"
+    assert result["status"] == "failed" and "manually" in " ".join(result["warnings"])
+    assert all(f is None for f in fake.filters)
+    assert fake.detected == []  # validated (if at all) by the classical detector alone
+
+    # A football line is accepted, and resolves where the football field starts.
+    from backend.vision.calibration.gridiron.template import field, pitch_lines
+
+    yard = next(line for line in pitch_lines(field("nfl"), PitchDimensions()) if line.id == "football_yard_left_10")
+    drawn = {"line_id": "football_yard_left_10", "u1": 20.0, "v1": 30.0, "u2": 60.0, "v2": 100.0}
+    body = client.post(f"{url}/solve", json={"points": _points(), "lines": [drawn]})
+    assert body.status_code == 200, body.text
+    assert body.json()["football"] is not None
+    saved = client.put(url, json={"points": _points(), "lines": [drawn]}).json()
+    line = saved["lines"][0]
+    assert line["football"] is True and line["x1"] == pytest.approx(yard.a[0])
+
+    # Off again: football lines are unknown, and the network is back.
+    client.put(f"/api/videos/{video}/field-settings", json={"football": None})
+    assert client.post(f"{url}/solve", json={"points": _points(), "lines": [drawn]}).status_code == 422
+    client.post(f"{url}/automatic", json={"points": []})
+    assert fake.calls

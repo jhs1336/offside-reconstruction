@@ -21,8 +21,22 @@ export interface FieldSettings {
   /** Metres, when known; null: measured where possible. */
   readonly pitch_length?: number | null;
   readonly pitch_width?: number | null;
-  /** The camera never moves; it pans, tilts and zooms by software (a Veo) or on a fixed head. */
-  readonly fixed_camera?: boolean;
+  /** The soccer pitch is painted on an American or Canadian football field; null: not. */
+  readonly football?: FootballSettings | null;
+}
+
+export type FootballStandard = 'us_high_school' | 'us_college' | 'nfl' | 'canadian';
+
+export const FOOTBALL_STANDARDS: readonly { readonly id: FootballStandard; readonly label: string }[] = [
+  { id: 'us_high_school', label: 'US high school' },
+  { id: 'us_college', label: 'US college' },
+  { id: 'nfl', label: 'NFL' },
+  { id: 'canadian', label: 'Canadian' },
+];
+
+/** The football field's standard (its size and hash marks). */
+export interface FootballSettings {
+  readonly standard: FootballStandard;
 }
 
 /** A save's answer: what a change of pitch size did to the video's saved calibrations. */
@@ -31,17 +45,6 @@ export interface FieldSettingsSaved extends FieldSettings {
   readonly refitted?: readonly string[];
   /** Automatic ones made for another size, to calibrate again. */
   readonly outdated?: readonly string[];
-}
-
-/** Where the video's calibrated frames put the camera; nothing is assumed before one has. */
-export interface VideoCamera {
-  readonly video_id: string;
-  readonly fixed_camera: boolean;
-  readonly found: boolean;
-  readonly position_m: readonly [number, number, number] | null;
-  readonly height_m: number | null;
-  readonly sigma_m: number | null;
-  readonly sources: readonly string[];
 }
 
 /** The pitch sizes an 11-a-side pitch may have, metres. */
@@ -91,16 +94,12 @@ export function savePitchSize(
   });
 }
 
-export function saveFixedCamera(videoId: string, fixed: boolean): Promise<FieldSettingsSaved> {
+export function saveFootball(videoId: string, football: FootballSettings | null): Promise<FieldSettingsSaved> {
   return requestJson<FieldSettingsSaved>(settingsUrl(videoId), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fixed_camera: fixed }),
+    body: JSON.stringify({ football }),
   });
-}
-
-export function getVideoCamera(videoId: string, signal?: AbortSignal): Promise<VideoCamera> {
-  return requestJson<VideoCamera>(`/api/videos/${encodeURIComponent(videoId)}/camera`, { signal });
 }
 
 export function sampleLineColour(incidentId: string, u: number, v: number): Promise<SampledColour> {

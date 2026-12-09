@@ -46,8 +46,7 @@ from .camera_tracking_models import (
     CameraTrackStatus,
     TrackedFrameView,
 )
-from .field_settings import fixed_camera_for, line_filter_for, pitch_for
-from .fixed_camera import video_camera_prior
+from .field_settings import line_filter_for, pitch_for
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
@@ -208,15 +207,13 @@ def start_camera_track(incident_id: str, body: CameraTrackRequest, request: Requ
     if service._calibrator is None and not automatic.status().available:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             automatic.status().message or "Automatic calibration is unavailable.")
-    # The video's settings: line colours, a known pitch size (held in every
-    # keyframe), and for a fixed camera where other frames put it.
+    # The video's settings: line colours, and a known pitch size (held in
+    # every keyframe).
     line_filter = line_filter_for(request, incident)
     known, size = pitch_for(request, incident, PitchDimensions())
     known_size = (not size.length, not size.width)
-    prior = (video_camera_prior(_store(request), incident.video.video_id, incident.id, fixed=True)
-             if fixed_camera_for(request, incident) else None)
     job = service.start(_store(request), incident, entry, body,
-                        lambda: automatic.keyframe_calibrator(line_filter, known, known_size, prior))
+                        lambda: automatic.keyframe_calibrator(line_filter, known, known_size))
     return CameraTrackStatus(state="running" if job.running else "failed", progress=job.progress, error=job.error,
                              record=_stored(_store(request), incident_id))
 

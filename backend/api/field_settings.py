@@ -39,9 +39,7 @@ from .field_settings_models import (
     FieldSettingsInput,
     FieldSettingsSaved,
     LineColourSampleRequest,
-    VideoCamera,
 )
-from .fixed_camera import video_camera_prior
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, now_utc
 
@@ -68,10 +66,10 @@ def line_filter_for(request: Request, incident: IncidentRecord) -> LineColourFil
     return None if settings is None else settings.line_colours
 
 
-def fixed_camera_for(request: Request, incident: IncidentRecord) -> bool:
-    """Whether the incident's video is set to a fixed camera."""
+def football_for(request: Request, incident: IncidentRecord):
+    """The incident's video's football field settings, or ``None``."""
     settings = _saved(request, incident)
-    return settings is not None and settings.fixed_camera
+    return None if settings is None else settings.football
 
 
 def pitch_for(request: Request, incident: IncidentRecord, dims: PitchDimensions
@@ -119,20 +117,6 @@ def save_field_settings(video_id: str, body: FieldSettingsInput, request: Reques
     if size_changed:
         refitted, outdated = refit_video_calibrations(request, video_id)
     return FieldSettingsSaved(**saved.model_dump(), refitted=refitted, outdated=outdated)
-
-
-@router.get("/api/videos/{video_id}/camera")
-def video_camera(video_id: str, request: Request) -> VideoCamera:
-    """Where the video's calibrated frames put the camera (nothing is assumed
-    before one has)."""
-    settings = _settings(request, video_id)
-    prior = video_camera_prior(request.app.state.incident_store, video_id, fixed=settings.fixed_camera)
-    if prior is None:
-        return VideoCamera(video_id=video_id, fixed_camera=settings.fixed_camera, found=False)
-    x, y, z = prior.position_m
-    return VideoCamera(video_id=video_id, fixed_camera=settings.fixed_camera, found=True,
-                       position_m=(round(x, 2), round(y, 2), round(z, 2)), height_m=round(y, 2),
-                       sigma_m=round(prior.sigma_m, 2), sources=list(prior.sources))
 
 
 def _frame(request: Request, incident_id: str):

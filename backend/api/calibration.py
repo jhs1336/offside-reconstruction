@@ -57,11 +57,12 @@ from backend.vision.calibration import (
     straight_line_map,
     straight_lines,
 )
+from backend.vision.calibration.gridiron.template import Standard
 from backend.vision.calibration.line_solver import MIN_LINE_PX, SizeFit
 from backend.vision.calibration.camera_model.goal_frame import landmark_3d_map, landmarks_3d
 from backend.vision.calibration.camera_model.models import CameraModel
 from backend.vision.calibration.camera_model.refine import CameraPrior, Click
-from backend.vision.calibration.camera_model.solve import camera_for_points
+from backend.vision.calibration.camera_model.solve import camera_for_points, prior_from_positions
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
 
 from .automatic_calibration import AutomaticCalibrationService, AutomaticCalibrationUnavailable
@@ -84,8 +85,7 @@ from .calibration_models import (
 )
 from .calibration_validation import automatic_validation, debug_png, manual_validation, record_mapping, stored
 from .camera_tracking import incident_track_start
-from .field_settings import fixed_camera_for, line_filter_for, pitch_for
-from .fixed_camera import carried_result, carry_to, video_camera_prior
+from .field_settings import football_for, line_filter_for, pitch_for
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 
@@ -138,10 +138,20 @@ def resolve_points(
 
 
 def resolve_lines(
-    lines: list[CalibrationLineInput], dimensions: PitchDimensions, width: int, height: int
+    lines: list[CalibrationLineInput], dimensions: PitchDimensions, width: int, height: int,
+    football: str | None = None,
 ) -> list[CalibrationLine]:
-    """Attach each drawn line's pitch line and check the drawing."""
-    known = straight_line_map(dimensions)
+    """Attach each drawn line's pitch line and check the drawing. With a
+    ``football`` standard (the video's soccer pitch is on a football field)
+    the football field's lines can be drawn too, at its starting offset."""
+    known = dict(straight_line_map(dimensions))
+    football_ids: set[str] = set()
+    if football is not None:
+        from backend.vision.calibration.gridiron.template import field, pitch_lines
+
+        for line in pitch_lines(field(football), dimensions):
+            known[line.id] = line
+            football_ids.add(line.id)
     seen: set[str] = set()
     out = []
     for line in lines:
@@ -156,7 +166,8 @@ def resolve_lines(
         if float(np.hypot(line.u2 - line.u1, line.v2 - line.v1)) < MIN_LINE_PX:
             raise ValueError(f"The line drawn for {pitch.name.lower()} is too short; draw along more of it.")
         seen.add(line.line_id)
-        out.append(CalibrationLine(**line.model_dump(), x1=pitch.a[0], z1=pitch.a[1], x2=pitch.b[0], z2=pitch.b[1]))
+        out.append(CalibrationLine(**line.model_dump(), x1=pitch.a[0], z1=pitch.a[1], x2=pitch.b[0], z2=pitch.b[1],
+                                   football=line.line_id in football_ids))
     return out
 
 
@@ -170,7 +181,7 @@ def _fit(points: list[CalibrationPoint], width: int, height: int, d: PitchDimens
 
 
 def _manual_fit(points_in: list[CalibrationPointInput], lines_in: list[CalibrationLineInput], dims: PitchDimensions,
-                size: SizeFit, width: int, height: int, prior: CameraPrior | None = None
+                size: SizeFit, width: int, height: int, prior: CameraPrior | None = None, football: str | None = None
                 ) -> tuple[CalibrationFit, list[CalibrationPoint], list[CalibrationLine], PitchDimensions,
                            CameraModel | None]:
     """A manual fit, with the pitch size measured where the clicks and lines
@@ -178,14 +189,14 @@ def _manual_fit(points_in: list[CalibrationPointInput], lines_in: list[Calibrati
     size it settled on, that size, and the camera behind it."""
     try:
         points = resolve_points(points_in, dims, width, height)
-        lines = resolve_lines(lines_in, dims, width, height)
+        lines = resolve_lines(lines_in, dims, width, height, football)
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
     fit = _fit(points, width, height, dims, lines, size)
     fitted = fit.dimensions or dims
     if fitted != dims:
         points = resolve_points(points_in, fitted, width, height)
-        lines = resolve_lines(lines_in, fitted, width, height)
+        lines = resolve_lines(lines_in, fitted, width, height, football)
     return fit, points, lines, fitted, _manual_camera(fit, points, width, height, fitted, prior)
 
 
@@ -206,16 +217,24 @@ def _manual_camera(fit: CalibrationFit, points: list[CalibrationPoint], width: i
 
 
 @router.get("/api/calibration/template")
-def pitch_template(length: float | None = None, width: float | None = None) -> PitchTemplate:
+def pitch_template(length: float | None = None, width: float | None = None,
+                   football: Standard | None = None) -> PitchTemplate:
     """Landmarks and markings in pitch metres for the given pitch size, and
-    the goal-frame landmarks above the ground."""
+    the goal-frame landmarks above the ground; with a ``football`` standard,
+    the football field's lines too, at its starting offset (the two fields
+    centred, which is not measured)."""
     try:
         d = PitchDimensions(**{k: v for k, v in (("length", length), ("width", width)) if v is not None})
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
     goal = [GoalLandmark(id=g.id, name=g.name, group=g.group, x=g.x, y=g.y, z=g.z) for g in landmarks_3d(d)]
+    lines = list(straight_lines(d))
+    if football is not None:
+        from backend.vision.calibration.gridiron.template import field, pitch_lines
+
+        lines += pitch_lines(field(football), d)
     return PitchTemplate(dimensions=d, landmarks=list(landmarks(d)), markings=list(markings(d)), goal_landmarks=goal,
-                         lines=list(straight_lines(d)))
+                         lines=lines)
 
 
 @router.post("/api/calibration/solve")
@@ -245,14 +264,15 @@ def solve_incident_calibration(incident_id: str, body: IncidentSolveRequest, req
     incident = _incident(request, incident_id)
     w, h = incident.frame_image.width, incident.frame_image.height
     start, size = pitch_for(request, incident, body.dimensions)
-    fit, points, lines, dims, camera = _manual_fit(body.points, body.lines, start, size, w, h,
-                                                   camera_prior(_store(request), incident,
-                                                                fixed_camera_for(request, incident)))
+    prior = camera_prior(_store(request), incident)
+    football = _football_standard(request, incident)
+    fit, points, lines, dims, camera = _manual_fit(body.points, body.lines, start, size, w, h, prior, football)
     validation = None
     if points or lines:
         homography = fit.homography_pitch_to_image if fit.status == "ok" else None
         validation = manual_validation(_automatic(request), incident.id, _frame_path(request, incident.id), homography,
-                                       dims, w, h, camera, points, line_filter_for(request, incident))
+                                       dims, w, h, camera, points, line_filter_for(request, incident),
+                                       classical=football_for(request, incident) is not None)
     return ManualCalibration(**fit.model_dump(), camera=camera, validation=validation)
 
 
@@ -277,11 +297,33 @@ def warm_up_automatic_calibration(request: Request) -> AutomaticCalibrationStatu
     return _automatic(request).warm_up()
 
 
-def camera_prior(store: IncidentStore, incident: IncidentRecord, fixed: bool = False) -> CameraPrior | None:
+def camera_prior(store: IncidentStore, incident: IncidentRecord) -> CameraPrior | None:
     """Where other incidents from the same video put the camera, from their
-    saved cameras rated good or usable (held tighter for a ``fixed``
-    camera); ``None`` when there are none."""
-    return video_camera_prior(store, incident.video.video_id, incident.id, fixed)
+    saved cameras rated good or usable; ``None`` when there are none."""
+    positions, sources = [], []
+    for summary in store.list():
+        if summary.id == incident.id:
+            continue
+        try:
+            record = store.get_calibration(summary.id)
+        except (IncidentNotFoundError, ValueError):
+            continue
+        cam = record.camera
+        if (record.frame.video_id != incident.video.video_id or cam is None or cam.status != "ok"
+                or cam.pose is None or cam.quality is None or cam.quality.rating not in ("good", "usable")):
+            continue
+        positions.append(cam.pose.position_m)
+        sources.append(summary.id)
+    return prior_from_positions(positions, sources)
+
+
+def _football_standard(request: Request, incident: IncidentRecord) -> str | None:
+    football = football_for(request, incident)
+    return None if football is None else football.standard
+
+
+FOOTBALL_MANUAL = ("Automatic calibration is not available on a football field (the network takes yard lines for "
+                   "soccer markings): calibrate manually; the line tool has the football lines.")
 
 
 def _poor(result: HybridCalibration) -> bool:
@@ -296,51 +338,39 @@ def _calibrate_automatically(
     camera track where the frame alone rates low (see the module docs). Not
     when the user swaps the ends: the track then disagrees with them.
 
-    A length or width known for the video is held as given. With the
-    fixed-camera setting on, a frame that still rates low is started from
-    the calibrations of other frames of the video, carried over by matching
-    image features; when its own lines cannot confirm any of them and there
-    are no corrections, the nearest one carried over is returned, rated low.
+    A length or width known for the video is held as given. On a football
+    field (the video's setting) the football finder is used instead of the
+    network (``gridiron``).
     """
     w, h = incident.frame_image.width, incident.frame_image.height
     store = _store(request)
     dimensions, size = pitch_for(request, incident, dimensions)
     known = (not size.length, not size.width)
-    fixed = fixed_camera_for(request, incident)
     try:
         corrections = resolve_points(points, dimensions, w, h)
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
     try:
         frame = store.frame_path(incident.id)
-        prior = camera_prior(store, incident, fixed)
+        prior = camera_prior(store, incident)
         line_filter = line_filter_for(request, incident)
         service = _automatic(request)
-        result = service.calibrate(incident.id, frame, dimensions, corrections, swap_ends=swap_ends,
-                                   camera_prior=prior, line_filter=line_filter, known_size=known)
-        if _poor(result) and not swap_ends:
+        on_football = football_for(request, incident) is not None
+        if on_football:
+            # A football field: its own finder, never the network (which
+            # takes yard lines for soccer markings).
+            result = HybridCalibration(status="failed", image_width=w, image_height=h, model="none",
+                                       warnings=[FOOTBALL_MANUAL])
+        else:
+            result = service.calibrate(incident.id, frame, dimensions, corrections, swap_ends=swap_ends,
+                                       camera_prior=prior, line_filter=line_filter, known_size=known)
+        if _poor(result) and not swap_ends and not on_football:
             start = incident_track_start(store, incident, dimensions)
             if start is not None:
                 from_track = service.calibrate(incident.id, frame, dimensions, corrections, camera_prior=prior,
                                                track_start=start, line_filter=line_filter, known_size=known)
                 if from_track.status == "ok" and from_track.hypothesis == "track":
                     result = from_track.model_copy(update={"warnings": [TRACK_START_NOTE, *from_track.warnings]})
-        if fixed and _poor(result) and not swap_ends:
-            fallback = None
-            for carried in carry_to(store, incident, frame):
-                fallback = fallback or carried
-                there = resolve_points(points, carried.dimensions, w, h)
-                again = service.calibrate(incident.id, frame, carried.dimensions, there, camera_prior=prior,
-                                          track_start=carried.homography, line_filter=line_filter,
-                                          known_size=known, start_name="fixed_camera")
-                if again.status == "ok" and again.hypothesis == "fixed_camera":
-                    note = carried.note + " It was then fitted to this frame's own painted lines."
-                    result, corrections = again.model_copy(update={"warnings": [note, *again.warnings]}), there
-                    break
-            else:
-                if fallback is not None and result.status != "ok" and not corrections:
-                    result = carried_result(fallback, w, h, service.status().model, prior)
-                    corrections = resolve_points(points, fallback.dimensions, w, h)
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The incident's frame image is missing.") from None
     except AutomaticCalibrationUnavailable as exc:
@@ -360,7 +390,8 @@ def automatic_calibration(
     incident = _incident(request, incident_id)
     result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
     validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
-                                      _corrections_at(result, corrections, incident), line_filter_for(request, incident))
+                                      _corrections_at(result, corrections, incident), line_filter_for(request, incident),
+                                      classical=football_for(request, incident) is not None)
     return AutomaticCalibrationResult(**dict(result), validation=validation)
 
 
@@ -412,7 +443,8 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
         raise HTTPException(_UNPROCESSABLE, " ".join(result.warnings) or "No automatic calibration was found.")
     corrections = _corrections_at(result, corrections, incident)
     validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
-                                      corrections, line_filter_for(request, incident))
+                                      corrections, line_filter_for(request, incident),
+                                      classical=football_for(request, incident) is not None)
     _, size = pitch_for(request, incident, body.dimensions)
     pitch = _knowledge(result.homography_image_to_pitch, result.dimensions,
                        bool(result.length_measured) or not size.length, bool(result.width_measured) or not size.width,
@@ -437,9 +469,9 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
 def _manual_record(request: Request, incident: IncidentRecord, body: SaveCalibrationRequest) -> CalibrationRecord:
     w, h = incident.frame_image.width, incident.frame_image.height
     start, size = pitch_for(request, incident, body.dimensions)
-    fit, points, lines, dims, camera = _manual_fit(body.points, body.lines, start, size, w, h,
-                                                   camera_prior(_store(request), incident,
-                                                                fixed_camera_for(request, incident)))
+    prior = camera_prior(_store(request), incident)
+    football = _football_standard(request, incident)
+    fit, points, lines, dims, camera = _manual_fit(body.points, body.lines, start, size, w, h, prior, football)
     if fit.status != "ok":
         raise HTTPException(_UNPROCESSABLE, " ".join(fit.warnings) or "The calibration could not be fitted.")
     fitted = fit.size
@@ -448,7 +480,8 @@ def _manual_record(request: Request, incident: IncidentRecord, body: SaveCalibra
                        fitted is not None and (fitted.width_measured or fitted.width_fixed), incident)
     validation = manual_validation(_automatic(request), incident.id, _frame_path(request, incident.id),
                                    fit.homography_pitch_to_image, dims, w, h, camera, points,
-                                   line_filter_for(request, incident))
+                                   line_filter_for(request, incident),
+                                   classical=football_for(request, incident) is not None)
     return CalibrationRecord(
         incident_id=incident.id,
         updated_at=now_utc(),

@@ -108,6 +108,18 @@ export interface CalibrationLine extends CalibrationLineInput {
   readonly z1: number;
   readonly x2: number;
   readonly z2: number;
+  /** A football field's line, which moves with the field's offset. */
+  readonly football?: boolean;
+}
+
+/** How far the fit moved the football field from its start (the two fields centred), and whether that was measured. */
+export interface FootballPlacement {
+  readonly shift_x_m: number;
+  readonly shift_z_m: number;
+  readonly x_sd_m: number | null;
+  readonly z_sd_m: number | null;
+  readonly x_measured: boolean;
+  readonly z_measured: boolean;
 }
 
 export interface LineResidual {
@@ -204,6 +216,8 @@ export interface CalibrationFit {
   /** The pitch size the fit used, and which parts of it were measured. */
   readonly dimensions?: PitchDimensions | null;
   readonly size?: PitchSizeFit | null;
+  /** With football lines: where the football field ended up. */
+  readonly football?: FootballPlacement | null;
 }
 
 /** A manual fit and the camera behind it (null until it can be fitted). */
@@ -515,8 +529,10 @@ const json = (method: string, body: unknown): RequestInit => ({
 const calibrationUrl = (incidentId: string) =>
   `/api/incidents/${encodeURIComponent(incidentId)}/calibration`;
 
-export function getPitchTemplate(signal?: AbortSignal): Promise<PitchTemplate> {
-  return requestJson<PitchTemplate>('/api/calibration/template', { signal });
+/** The template; with a football `standard`, the football field's lines too (group "American football field"). */
+export function getPitchTemplate(signal?: AbortSignal, football?: string | null): Promise<PitchTemplate> {
+  const query = football ? `?football=${encodeURIComponent(football)}` : '';
+  return requestJson<PitchTemplate>(`/api/calibration/template${query}`, { signal });
 }
 
 export function solveCalibration(

@@ -119,6 +119,10 @@ class LineCorrespondence(_Model):
     z1: Finite
     x2: Finite
     z2: Finite
+    #: A line of a football field the soccer pitch is painted on
+    #: (``gridiron``): its pitch position is at the field's starting offset,
+    #: and moves with the offset the fit finds.
+    football: bool = False
 
 
 class PointResidual(_Model):
@@ -220,6 +224,21 @@ class PitchSizeFit(_Model):
     width_fixed: bool = False
 
 
+class FootballPlacement(_Model):
+    """How far the fit moved the football field from its starting offset
+    on the soccer pitch (``gridiron.template.start_offset``), metres along
+    and across. Each is *measured* when the evidence pins it down (the soccer
+    markings and the football ones together); otherwise it stays at the
+    start, which is only assumed."""
+
+    shift_x_m: float
+    shift_z_m: float
+    x_sd_m: float | None = None
+    z_sd_m: float | None = None
+    x_measured: bool = False
+    z_measured: bool = False
+
+
 class CalibrationFit(_Model):
     status: Literal["ok", "insufficient_points", "degenerate"]
     method: Literal["exact", "least_squares", "ransac"] | None = None
@@ -237,3 +256,5 @@ class CalibrationFit(_Model):
     #: for a fit that held the size given.
     dimensions: PitchDimensions | None = None
     size: PitchSizeFit | None = None
+    #: With football lines: where the football field ended up.
+    football: FootballPlacement | None = None

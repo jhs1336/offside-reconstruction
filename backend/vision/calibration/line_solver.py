@@ -53,7 +53,7 @@ line's two ends counted among the image errors.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -64,6 +64,7 @@ from .models import (
     CalibrationFit,
     CalibrationQuality,
     Correspondence,
+    FootballPlacement,
     LineCorrespondence,
     LineResidual,
     PitchDimensions,
@@ -91,6 +92,11 @@ LOOSE_PX = 10.0
 #: The pitch sizes the Laws allow for 11-a-side (``PitchDimensions``' limits).
 LENGTH_RANGE = (90.0, 120.0)
 WIDTH_RANGE = (45.0, 90.0)
+#: The size parameters: changes of the pitch's length and width, and of the
+#: football field's offset along and across it (``gridiron``).
+N_SIZE = 4
+#: How far a football field's offset may move from its start (m).
+OFFSET_RANGE = (-60.0, 60.0)
 #: A size is measured when its standard deviation is under this share of
 #: its prior's (as in the automatic fit).
 MEASURED_SHARE = 0.5
@@ -105,14 +111,24 @@ class SizeFit:
     width: bool = True
     length_sigma_m: float = 4.0
     width_sigma_m: float = 3.0
+    #: A football field's offset along and across the pitch, when there are
+    #: football lines: its prior is loose (where the two fields sit is not
+    #: known), so it counts as measured only when the evidence fixes it.
+    offset_x: bool = False
+    offset_z: bool = False
+    offset_sigma_m: float = 10.0
 
     @property
     def sigmas(self) -> np.ndarray:
-        return np.array([self.length_sigma_m, self.width_sigma_m])
+        return np.array([self.length_sigma_m, self.width_sigma_m, self.offset_sigma_m, self.offset_sigma_m])
 
     @property
     def free(self) -> list[int]:
-        return [i for i, on in enumerate((self.length, self.width)) if on]
+        return [i for i, on in enumerate((self.length, self.width, self.offset_x, self.offset_z)) if on]
+
+    def only(self, measured: tuple[bool, ...]) -> SizeFit:
+        """The same priors, with only the ``measured`` parameters free."""
+        return replace(self, length=measured[0], width=measured[1], offset_x=measured[2], offset_z=measured[3])
 
 
 FIXED_SIZE = SizeFit(length=False, width=False)
@@ -120,16 +136,16 @@ FIXED_SIZE = SizeFit(length=False, width=False)
 
 @dataclass(frozen=True)
 class _Data:
-    """The evidence at the size given, and how it moves with the size:
-    ``d*`` are derivatives of pitch positions by ``(length, width)``,
-    ``(k, 2, 2)`` as ``[[dx/dL, dx/dW], [dz/dL, dz/dW]]``."""
+    """The evidence at the size given, and how it moves with the size
+    parameters: ``d*`` are derivatives of pitch positions by ``(length,
+    width, football offset x, football offset z)``, ``(k, 2, 4)``."""
 
     pitch: np.ndarray  # (n, 2) landmark positions
-    dpitch: np.ndarray  # (n, 2, 2)
+    dpitch: np.ndarray  # (n, 2, 4)
     image: np.ndarray  # (n, 2) clicks
     a: np.ndarray  # (m, 2) two points of each pitch line
     b: np.ndarray
-    da: np.ndarray  # (m, 2, 2)
+    da: np.ndarray  # (m, 2, 4)
     db: np.ndarray
     ends: np.ndarray  # (m, 2, 2) drawn ends in the image
 
@@ -139,7 +155,7 @@ class _Data:
 
     @property
     def constraints(self) -> int:
-        return 2 * (len(self.pitch) + len(self.lines_at(np.zeros(2))))
+        return 2 * (len(self.pitch) + len(self.a))
 
     def pitch_at(self, s: np.ndarray) -> np.ndarray:
         """Landmark positions for a size change ``s = (dL, dW)``."""
@@ -161,8 +177,8 @@ def _size_derivatives(position, dims: PitchDimensions) -> np.ndarray:
     derivative (an unknown name)."""
     here = position(dims)
     if here is None:
-        return np.zeros((2, 2))
-    out = np.zeros((2, 2))
+        return np.zeros((2, N_SIZE))
+    out = np.zeros((2, N_SIZE))
     for col, (key, (lo, hi)) in enumerate((("length", LENGTH_RANGE), ("width", WIDTH_RANGE))):
         value = getattr(dims, key)
         step = 1.0 if value + 1.0 <= hi else -1.0
@@ -179,15 +195,23 @@ def _data(correspondences: Sequence[Correspondence], lines: Sequence[LineCorresp
     def end(i: str, which: str):
         return lambda d: (lambda ln: None if ln is None else getattr(ln, which))(straight_line_map(d).get(i))
 
+    # A football line moves with the football field's offset, not with the
+    # soccer pitch's size.
+    moves = np.array([[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
+
+    def line_derivatives(c: LineCorrespondence, which: str) -> np.ndarray:
+        return moves if c.football else _size_derivatives(end(c.line_id, which), dims)
+
     n, m = len(correspondences), len(lines)
     return _Data(
         pitch=np.array([(c.x, c.z) for c in correspondences], dtype=np.float64).reshape(n, 2),
-        dpitch=np.array([_size_derivatives(landmark(c.landmark_id), dims) for c in correspondences]).reshape(n, 2, 2),
+        dpitch=np.array([_size_derivatives(landmark(c.landmark_id), dims)
+                         for c in correspondences]).reshape(n, 2, N_SIZE),
         image=np.array([(c.u, c.v) for c in correspondences], dtype=np.float64).reshape(n, 2),
         a=np.array([(c.x1, c.z1) for c in lines], dtype=np.float64).reshape(m, 2),
         b=np.array([(c.x2, c.z2) for c in lines], dtype=np.float64).reshape(m, 2),
-        da=np.array([_size_derivatives(end(c.line_id, "a"), dims) for c in lines]).reshape(m, 2, 2),
-        db=np.array([_size_derivatives(end(c.line_id, "b"), dims) for c in lines]).reshape(m, 2, 2),
+        da=np.array([line_derivatives(c, "a") for c in lines]).reshape(m, 2, N_SIZE),
+        db=np.array([line_derivatives(c, "b") for c in lines]).reshape(m, 2, N_SIZE),
         ends=np.array([((c.u1, c.v1), (c.u2, c.v2)) for c in lines], dtype=np.float64).reshape(m, 2, 2),
     )
 
@@ -209,7 +233,7 @@ def _linear(data: _Data) -> np.ndarray | None:
     given; ``None`` when the points and lines do not determine it."""
     if data.constraints < MIN_CONSTRAINTS:
         return None
-    lines = data.lines_at(np.zeros(2))
+    lines = data.lines_at(np.zeros(N_SIZE))
     image_all = np.vstack([data.image, data.ends.reshape(-1, 2)])
     pitch_all = np.vstack([data.pitch, data.a, data.b])
     ti, tp = _normaliser(image_all), _normaliser(pitch_all)
@@ -291,7 +315,7 @@ class _Problem:
     free: list[int]
 
     def unpack(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        s = np.zeros(2)
+        s = np.zeros(N_SIZE)
         s[self.free] = x[8:]
         return self.chart.matrix(x[:8]), s
 
@@ -348,8 +372,8 @@ def _refine(h0: np.ndarray, s0: np.ndarray, data: _Data, size: SizeFit, free: li
     base = (problem.chart.base, s0)
     try:
         if free:
-            ranges = np.array([LENGTH_RANGE, WIDTH_RANGE])[free]
-            current = np.array([dims.length, dims.width])[free]
+            ranges = np.array([LENGTH_RANGE, WIDTH_RANGE, OFFSET_RANGE, OFFSET_RANGE])[free]
+            current = np.array([dims.length, dims.width, 0.0, 0.0])[free]
             lower = np.concatenate([np.full(8, -np.inf), ranges[:, 0] - current])
             upper = np.concatenate([np.full(8, np.inf), ranges[:, 1] - current])
             x0 = np.clip(x0, lower + 1e-9, upper - 1e-9)
@@ -369,7 +393,7 @@ def _size_sd(h: np.ndarray, s: np.ndarray, data: _Data, size: SizeFit, free: lis
     """Standard deviations (m) of the free sizes, with the evidence taken to
     be as precise as it agrees (at least ``CLICK_SIGMA_PX``); ``inf`` where
     they cannot be worked out."""
-    out = np.full(2, np.inf)
+    out = np.full(N_SIZE, np.inf)
     residuals = _residuals(h, data, s)
     sigma = max(CLICK_SIGMA_PX * scale, _rms(residuals) if len(residuals) else 0.0)
     found = _covariance(h, s, data, size, free, sigma)
@@ -385,7 +409,7 @@ class _Fit:
     h: np.ndarray
     s: np.ndarray  # size change from the size given (m)
     sd: np.ndarray  # standard deviations of the sizes measured (inf: not)
-    measured: tuple[bool, bool]
+    measured: tuple[bool, ...]  # one per size parameter
 
 
 def _feet(h: np.ndarray, data: _Data, s: np.ndarray) -> np.ndarray:
@@ -407,20 +431,20 @@ def _fit(data: _Data, size: SizeFit, dims: PitchDimensions, scale: float, decide
         return None
     sigma_px = CLICK_SIGMA_PX * scale
     free = size.free
-    h, s = _refine(h, np.zeros(2), data, size, free, dims, sigma_px)
-    sd = np.full(2, np.inf)
+    h, s = _refine(h, np.zeros(N_SIZE), data, size, free, dims, sigma_px)
+    sd = np.full(N_SIZE, np.inf)
     if free and decide:
         sd = _size_sd(h, s, data, size, free, scale)
         measured = [i for i in free if sd[i] < MEASURED_SHARE * size.sigmas[i]]
         if measured != free:
-            s = np.where(np.isin(np.arange(2), measured), s, 0.0)
+            s = np.where(np.isin(np.arange(N_SIZE), measured), s, 0.0)
             h, s = _refine(h, s, data, size, measured, dims, sigma_px)
-            sd = np.where(np.isin(np.arange(2), measured), _size_sd(h, s, data, size, measured, scale), np.inf)
+            sd = np.where(np.isin(np.arange(N_SIZE), measured), _size_sd(h, s, data, size, measured, scale), np.inf)
         free = measured
     h = hg.orient(h, _feet(h, data, s))
     if h is None:
         return None
-    return _Fit(h, s, sd, (0 in free, 1 in free))
+    return _Fit(h, s, sd, tuple(i in free for i in range(N_SIZE)))
 
 
 def spread_px(fit: _Fit, data: _Data, size: SizeFit, width: int, height: int, sigma_px: float) -> float | None:
@@ -431,7 +455,7 @@ def spread_px(fit: _Fit, data: _Data, size: SizeFit, width: int, height: int, si
     of the frame they cover (the mapping is only expected to hold there).
     Large when the evidence leaves the fit loose, as when every drawn line
     runs the same way in the image. ``None`` when it cannot be worked out."""
-    free = [i for i in range(2) if fit.measured[i]]
+    free = [i for i in range(N_SIZE) if fit.measured[i]]
     try:
         found = _covariance(fit.h, fit.s, data, size, free, sigma_px)
         if found is None:
@@ -511,6 +535,8 @@ def solve_with_lines(
     for c in lines:
         if np.hypot(c.u2 - c.u1, c.v2 - c.v1) < MIN_LINE_PX:
             raise ValueError(f"The line drawn for {c.line_id!r} is too short; draw along more of it.")
+    if any(c.football for c in lines) and not (size.offset_x or size.offset_z):
+        size = replace(size, offset_x=True, offset_z=True)
     ids = [c.landmark_id for c in correspondences]
     n, m = len(correspondences), len(lines)
     data = _data(correspondences, lines, dimensions)
@@ -564,8 +590,7 @@ def solve_with_lines(
     h_inv = np.linalg.inv(h)
     point_err, line_err = _errors(h, data, s)
     pitch_err = np.hypot(*(hg.apply(h_inv, data.image) - data.pitch_at(s)).T) if n else np.zeros(0)
-    measured = SizeFit(length=fit.measured[0], width=fit.measured[1], length_sigma_m=size.length_sigma_m,
-                       width_sigma_m=size.width_sigma_m)
+    measured = size.only(fit.measured)
     residuals = [
         PointResidual(landmark_id=ids[i], image_error_px=float(point_err[i]), pitch_error_m=float(pitch_err[i]),
                       inlier=bool(use[i]), leave_one_out_px=_leave_one_out(data, use, i, measured, dimensions, scale))
@@ -634,6 +659,12 @@ def solve_with_lines(
             f"The {'points and lines' if m else 'points'} cover {coverage:.0%} of the frame. Spread them out; the "
             "mapping is least reliable far from them."
         )
+    football = None
+    if any(c.football for c in lines):
+        football = FootballPlacement(
+            shift_x_m=round(float(s[2]), 3), shift_z_m=round(float(s[3]), 3),
+            x_sd_m=float(fit.sd[2]) if fit.measured[2] else None, z_sd_m=float(fit.sd[3]) if fit.measured[3] else None,
+            x_measured=fit.measured[2], z_measured=fit.measured[3])
     projected, visible = project_template(h, fitted, width, height)
     return CalibrationFit(
         status="ok",
@@ -648,4 +679,5 @@ def solve_with_lines(
         projected_landmarks=visible,
         dimensions=fitted,
         size=size_fit,
+        football=football,
     )

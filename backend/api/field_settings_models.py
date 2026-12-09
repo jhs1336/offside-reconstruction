@@ -8,8 +8,9 @@ incident from the video shares them.
   default) means unknown: a manual calibration measures each where its
   points and lines pin it down, and an automatic one starts from 105 x 68 m
   and measures what it can;
-- whether the camera is fixed: it never moves, and pans, tilts and zooms by
-  software (a Veo) or on a fixed head (``vision.calibration.fixed_camera``).
+- whether the soccer pitch is painted on an American or Canadian football
+  field (``vision.calibration.gridiron``), which standard, and the colours
+  of each field's lines when they differ.
 """
 
 from __future__ import annotations
@@ -17,8 +18,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.vision.calibration.gridiron.template import Standard
 from backend.vision.calibration.line_colours import LineColourFilter
 
 FIELD_SETTINGS_SCHEMA_VERSION = 1
@@ -26,6 +28,21 @@ FIELD_SETTINGS_SCHEMA_VERSION = 1
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class FootballSettings(_Model):
+    """Soccer on a football field: its standard (the field's size and hash
+    marks), for the football lines a manual calibration can use."""
+
+    standard: Standard = "nfl"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed(cls, data):
+        # Line colours per field, saved by an earlier version, are ignored.
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k not in ("football_colours", "soccer_colours")}
+        return data
 
 
 class FieldSettingsInput(_Model):
@@ -37,13 +54,20 @@ class FieldSettingsInput(_Model):
     #: The pitch's length and width (m) when known (11-a-side sizes).
     pitch_length: Annotated[float, Field(ge=90, le=120)] | None = None
     pitch_width: Annotated[float, Field(ge=45, le=90)] | None = None
-    #: The camera never moves: frames are carried to one another by matching
-    #: image features, and its position, once frames find it, is held.
-    fixed_camera: bool = False
+    #: ``None``: a soccer pitch alone (the default).
+    football: FootballSettings | None = None
 
 
 class FieldSettings(FieldSettingsInput):
     schema_version: Literal[1] = FIELD_SETTINGS_SCHEMA_VERSION
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed(cls, data):
+        # A fixed-camera setting saved by an earlier version is ignored.
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k not in ("fixed_camera", "pooled_frames")}
+        return data
     video_id: str
     #: ``None`` until the settings are first saved.
     updated_at: datetime | None = None
@@ -57,23 +81,6 @@ class FieldSettingsSaved(FieldSettings):
     refitted: list[str] = []
     #: Automatic ones made for another size: calibrate them again.
     outdated: list[str] = []
-
-
-class VideoCamera(_Model):
-    """Where the video's calibrated frames put the camera. Nothing is
-    assumed: ``found`` is false until a frame's camera is rated good or
-    usable."""
-
-    video_id: str
-    fixed_camera: bool
-    found: bool
-    #: World metres (x along the pitch, y up, z across), the median of the
-    #: frames' cameras, and how tightly it is held (m).
-    position_m: tuple[float, float, float] | None = None
-    height_m: float | None = None
-    sigma_m: float | None = None
-    #: The incidents it came from.
-    sources: list[str] = []
 
 
 class LineColourSampleRequest(_Model):

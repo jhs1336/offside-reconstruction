@@ -109,6 +109,9 @@ class CalibrationLine(CalibrationLineInput):
     z1: float
     x2: float
     z2: float
+    #: A football field's line: its position is at the field's starting
+    #: offset and moves with the offset the fit finds.
+    football: bool = False
 
 
 Lines = Annotated[list[CalibrationLineInput], Field(max_length=MAX_CALIBRATION_LINES)]

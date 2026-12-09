@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -54,7 +55,16 @@ class VideoStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             temp = path.with_suffix(path.suffix + ".tmp")
             temp.write_bytes(text.encode("utf-8"))
-            os.replace(temp, path)
+            # Windows refuses to replace a file another program (a virus
+            # scanner, the indexer) holds for a moment; try a few times.
+            for attempt in range(5):
+                try:
+                    os.replace(temp, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
 
     def _field_path(self, video_id: str) -> Path | None:
         return self.root / video_id / FIELD_SETTINGS_NAME if _VIDEO_PATTERN.fullmatch(video_id) else None

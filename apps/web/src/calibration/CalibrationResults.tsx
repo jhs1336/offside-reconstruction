@@ -111,6 +111,17 @@ export function CalibrationResults({
           </dd>
           <dt>Coverage</dt>
           <dd>{Math.round(q.coverage * 100)}% of the frame</dd>
+          {fit.football ? (
+            <>
+              <dt title="Where the football field sits on the soccer pitch, from the start with the two centred">
+                Football field
+              </dt>
+              <dd data-testid="football-placement">
+                {`moved ${fit.football.shift_x_m.toFixed(2)} m along (${fit.football.x_measured ? 'measured' : 'not measured'}), ` +
+                  `${fit.football.shift_z_m.toFixed(2)} m across (${fit.football.z_measured ? 'measured' : 'not measured'})`}
+              </dd>
+            </>
+          ) : null}
           {fit.size ? (
             <>
               <dt title="Measured where your points and lines pin it down; otherwise assumed, and unknown">

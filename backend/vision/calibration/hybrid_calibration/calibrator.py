@@ -453,9 +453,7 @@ def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
     ``track_max_move_px`` (at ``REFERENCE_WIDTH``; ``None``: no limit) from
     the track's. It is not used when the user swaps the ends, since the track
     then disagrees with the user about which end is which. ``start_name``
-    names that start (the result's ``hypothesis`` when it wins): ``track``,
-    or ``fixed_camera`` for one carried over from another frame of a fixed
-    camera.
+    names that start (the result's ``hypothesis`` when it wins).
     """
     tick = time.perf_counter()
     used = frame.turned() if swap_ends else frame

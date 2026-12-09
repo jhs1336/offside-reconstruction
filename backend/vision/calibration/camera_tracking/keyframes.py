@@ -199,9 +199,7 @@ class HybridKeyframes:
     ``lock`` serialises use of the calibrator with other callers;
     ``line_colours`` (a ``line_colours.LineColourFilter``) keeps only lines
     of the chosen colours. A pitch size known for the video holds the length
-    and/or width of ``known`` (``known_size``) in every keyframe; a fixed
-    camera's position known from other frames (``camera_prior``) replaces
-    the shot's own rough estimate."""
+    and/or width of ``known`` (``known_size``) in every keyframe."""
 
     calibrator: object  # hybrid_calibration.HybridCalibrator
     lock: threading.Lock | None = None
@@ -210,7 +208,6 @@ class HybridKeyframes:
     line_colours: object | None = None
     known: PitchDimensions | None = None
     known_size: tuple[bool, bool] = (False, False)
-    camera_prior: object | None = None  # camera_model.refine.CameraPrior
 
     def __call__(self, images: Sequence[np.ndarray], dims: PitchDimensions | None, fixed_size: bool,
                  position_m: tuple[float, float, float] | None) -> list[KeyframeCalibration | None]:
@@ -232,8 +229,6 @@ class HybridKeyframes:
         else:
             hybrid = known_size_settings(hybrid, *self.known_size)
         prior = None if position_m is None else CameraPrior(tuple(float(v) for v in position_m), 5.0, ("track",))
-        if self.camera_prior is not None:
-            prior = self.camera_prior
         out: list[KeyframeCalibration | None] = []
         for start in range(0, len(images), self.batch):
             chunk = [apply_line_colours(cv2.cvtColor(np.ascontiguousarray(im), cv2.COLOR_RGB2BGR), self.line_colours)

@@ -8,9 +8,9 @@ import { CalibrationOverlay } from './CalibrationOverlay';
 import { CalibrationResults } from './CalibrationResults';
 import { DrawnLinesOverlay } from './DrawnLinesOverlay';
 import { LineColoursPanel } from './LineColoursPanel';
-import { FixedCameraPanel } from './FixedCameraPanel';
+import { FootballPanel } from './FootballPanel';
 import { PitchSizePanel } from './PitchSizePanel';
-import { useFixedCamera } from './use-fixed-camera';
+import { useFootball } from './use-football';
 import { usePitchSize } from './use-pitch-size';
 import { PitchDiagram } from './PitchDiagram';
 import { ValidationPanel } from './ValidationPanel';
@@ -102,7 +102,8 @@ export function CalibrationEditor({
 }: CalibrationEditorProps) {
   const { width, height } = incident.frame_image;
   const landmarks = useMemo(() => pickableLandmarks(template), [template]);
-  const templateLines = template.lines ?? [];
+  const football = useFootball(incident.video.video_id);
+  const templateLines = football.lines ?? template.lines ?? [];
   const initial = useMemo<SavedCalibration | null>(
     () =>
       stored === null
@@ -127,7 +128,6 @@ export function CalibrationEditor({
   const [lineStart, setLineStart] = useState<{ x: number; y: number } | null>(null);
   const colours = useLineColours(incident.video.video_id);
   const pitchSize = usePitchSize(incident.video.video_id);
-  const fixedCamera = useFixedCamera(incident.video.video_id);
   const [picking, setPicking] = useState(false);
   const [lastSample, setLastSample] = useState<SampledColour | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
@@ -155,8 +155,8 @@ export function CalibrationEditor({
   // Fitted once the video's line colours and pitch size are known, and
   // again when either is saved: they change what the detectors find and the
   // pitch the points are fitted to.
-  const refresh = `${filterKey(colours.saved)}|${pitchSize.key}|${fixedCamera.key}`;
-  const settingsLoaded = colours.loaded && pitchSize.loaded && fixedCamera.loaded;
+  const refresh = `${filterKey(colours.saved)}|${pitchSize.key}|${football.key}`;
+  const settingsLoaded = colours.loaded && pitchSize.loaded && football.loaded;
   // A saved automatic calibration made for another size than the one now
   // known for the video.
   const outdatedSize =
@@ -374,7 +374,6 @@ export function CalibrationEditor({
         mode === 'manual' ? lines : [],
       );
       setSaved({ mode, points, lines: mode === 'manual' ? lines : [], swapEnds: mode === 'automatic' && swapEnds });
-      fixedCamera.reload();
       setDebugVersion(record.validation ? record.updated_at : null);
       const time = new Date(record.updated_at).toLocaleTimeString();
       const n = record.points.length;
@@ -415,7 +414,11 @@ export function CalibrationEditor({
             height={height}
             alt={`Stored frame of ${incident.video.file_name}`}
             markers={markers}
-            onPick={picking || (drawing ? activeLineId !== null : activeId !== null) ? place : undefined}
+            onPick={
+              picking || (drawing ? activeLineId !== null : activeId !== null)
+                ? place
+                : undefined
+            }
             onHover={setHover}
             overlay={
               (view.markings !== null && layers.size > 0) || (mode === 'manual' && (lines.length > 0 || lineStart)) ? (
@@ -532,7 +535,7 @@ export function CalibrationEditor({
         onPreviewChange={setPreview}
       />
       <PitchSizePanel state={pitchSize} />
-      <FixedCameraPanel state={fixedCamera} />
+      <FootballPanel state={football} />
       {mode === 'automatic' ? (
         <AutomaticResults
           result={auto.result}

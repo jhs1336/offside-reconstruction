@@ -43,11 +43,13 @@ def clicks_of(points: Sequence[CalibrationPoint]) -> list[Click]:
 
 
 def detections_for(service, key: str, frame: Path, turned: bool = False,
-                   line_filter: LineColourFilter | None = None) -> Detections | None:
+                   line_filter: LineColourFilter | None = None, classical: bool = False) -> Detections | None:
     """The frame's detections from the automatic service (of the chosen
     colours' lines only, with ``line_filter``), or ``None`` when nothing
     could be detected (the validation then uses the clicks only)."""
     try:
+        if classical:
+            return service.detections(key, frame, turned=turned, line_filter=line_filter, classical_only=True)
         return service.detections(key, frame, turned=turned, line_filter=line_filter)
     except Exception:  # noqa: BLE001 - validation must never stop a calibration
         return None
@@ -55,21 +57,25 @@ def detections_for(service, key: str, frame: Path, turned: bool = False,
 
 def automatic_validation(service, key: str, frame: Path, result: HybridCalibration,
                          corrections: Sequence[CalibrationPoint],
-                         line_filter: LineColourFilter | None = None) -> CalibrationValidation:
+                         line_filter: LineColourFilter | None = None, classical: bool = False
+                         ) -> CalibrationValidation:
+    """``classical``: the classical detector's lines only (a football field,
+    where the network is not used)."""
     turned = result.ends != "as_detected"
-    detections = detections_for(service, key, frame, turned, line_filter) if result.status == "ok" else None
+    detections = (detections_for(service, key, frame, turned, line_filter, classical)
+                  if result.status == "ok" else None)
     return validate_automatic(result, detections, clicks_of(corrections))
 
 
 def manual_validation(service, key: str | None, frame: Path | None, homography: Sequence[Sequence[float]] | None,
                       dims: PitchDimensions, width: int, height: int, camera: CameraModel | None,
                       points: Sequence[CalibrationPoint],
-                      line_filter: LineColourFilter | None = None) -> CalibrationValidation:
+                      line_filter: LineColourFilter | None = None, classical: bool = False) -> CalibrationValidation:
     """``key``/``frame`` are ``None`` for the stateless solve, which has no
     frame to detect lines in."""
     detections = None
     if key is not None and frame is not None and homography is not None:
-        detections = detections_for(service, key, frame, line_filter=line_filter)
+        detections = detections_for(service, key, frame, line_filter=line_filter, classical=classical)
     h = None if homography is None else np.array(homography)
     return validate_manual(h, dims, width, height, camera, detections, clicks_of(points))
 
