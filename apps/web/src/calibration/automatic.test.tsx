@@ -888,6 +888,50 @@ describe('drawing lines in a manual calibration', () => {
     expect(screen.queryByRole('table', { name: 'Drawn lines' })).toBeNull();
   });
 
+  it('corrects an automatic calibration with a drawn line, and saves it with the line', async () => {
+    mockApi({
+      solve: () =>
+        automatic({
+          line_corrections: [
+            { line_id: 'touchline_top', u1: 200, v1: 100, u2: 800, v2: 80, image_error_px: 6.5, followed: false },
+          ],
+        }),
+    });
+    render(<CalibrationView />);
+    await openIncident();
+    await waitFor(() => expect(solves().length).toBe(1));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Draw lines' }));
+    expect(screen.getByRole('radiogroup', { name: 'Correction tool' })).toBeInTheDocument();
+    expect(screen.getByText(/Click two points along where the top touchline really runs/)).toBeInTheDocument();
+    const click = frameClicker();
+    click(100, 50);
+    click(400, 40);
+    await waitFor(() =>
+      expect(solves().at(-1)?.body).toEqual({
+        points: [],
+        lines: [{ line_id: 'touchline_top', u1: 200, v1: 100, u2: 800, v2: 80 }],
+      }),
+    );
+    // A correction stays selected, to be redrawn.
+    expect(screen.getByRole('combobox', { name: 'Line' })).toHaveValue('touchline_top');
+    const lines = await screen.findByRole('table', { name: 'Drawn lines' });
+    expect(within(lines).getByText('Top touchline')).toBeInTheDocument();
+    expect(within(lines).getByText('6.5')).toBeInTheDocument();
+    expect(within(lines).getByText('not followed')).toBeInTheDocument();
+    expect(document.querySelector('[data-line="touchline_top"].drawn-line--rejected')).not.toBeNull();
+
+    const save = screen.getByRole('button', { name: 'Save calibration' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
+      method: 'automatic',
+      points: [],
+      lines: [{ line_id: 'touchline_top', u1: 200, v1: 100, u2: 800, v2: 80 }],
+    });
+    expect(await screen.findByText(/Saved the automatic calibration with 1 correction/)).toBeInTheDocument();
+  });
+
   it('picks a line on the pitch diagram', async () => {
     mockApi({ status: { available: false, model: 'semantic_markings.pt', message: 'Model missing.' } });
     render(<CalibrationView />);

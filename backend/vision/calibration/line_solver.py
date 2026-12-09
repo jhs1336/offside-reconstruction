@@ -259,6 +259,14 @@ def _linear(data: _Data) -> np.ndarray | None:
     return np.linalg.inv(g)
 
 
+def linear_homography(correspondences: Sequence[Correspondence], lines: Sequence[LineCorrespondence],
+                      dimensions: PitchDimensions) -> np.ndarray | None:
+    """``H_pitch_to_image`` through points and lines by the direct linear
+    transform alone, at the size given (no refinement, no outliers);
+    ``None`` when they do not determine it."""
+    return _linear(_data(correspondences, lines, dimensions))
+
+
 def _errors(h: np.ndarray, data: _Data, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Each point's image error (px), and each drawn end's perpendicular
     distance from its pitch line in the image (px, ``(m, 2)``)."""

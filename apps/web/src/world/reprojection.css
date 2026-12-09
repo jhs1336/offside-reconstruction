@@ -103,3 +103,8 @@
 .incident-scene--reprojecting .scene-label {
   visibility: hidden;
 }
+
+/* Labels turned off in the scene's bar: the scene alone. */
+.incident-scene--unlabelled .scene-label {
+  visibility: hidden;
+}

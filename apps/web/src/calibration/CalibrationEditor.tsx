@@ -88,10 +88,12 @@ const NO_LINES: readonly CalibrationLineInput[] = [];
  * position under it, and the validation panel gives the decision and the
  * reprojection errors. Remount (change `key`) for another incident.
  *
- * A manual calibration can also use lines: choose a straight painted line
- * and click two points along it; where they are on the line does not
- * matter. The line colours panel chooses which colours of line the
- * detectors use, for the whole video.
+ * Lines can be used too: choose a straight painted line and click two
+ * points along it; where they are on the line does not matter. In a manual
+ * calibration they are correspondences like the points; in an automatic one
+ * they are corrections (the pitch is refitted through them), handy where a
+ * line is off but none of its corners is in view. The line colours panel
+ * chooses which colours of line the detectors use, for the whole video.
  */
 export function CalibrationEditor({
   incident,
@@ -173,11 +175,20 @@ export function CalibrationEditor({
     mode === 'manual' ? lines : NO_LINES,
     refresh,
   );
-  const auto = useAutomaticCalibration(incident.id, points, mode === 'automatic' && settingsLoaded, swapEnds, refresh);
+  const auto = useAutomaticCalibration(
+    incident.id,
+    points,
+    mode === 'automatic' && settingsLoaded,
+    swapEnds,
+    refresh,
+    mode === 'automatic' ? lines : NO_LINES,
+  );
 
-  const drawing = mode === 'manual' && tool === 'lines';
+  // Automatic calibration never runs on a football field, so its corrections are soccer lines only.
+  const lineChoices = mode === 'automatic' ? (template.lines ?? []) : templateLines;
+  const drawing = tool === 'lines';
   const active = landmarks.find((l) => l.id === activeId) ?? null;
-  const activeLine = templateLines.find((l) => l.id === activeLineId) ?? null;
+  const activeLine = lineChoices.find((l) => l.id === activeLineId) ?? null;
   const placed = new Map(points.map((p, i) => [p.landmark_id, i + 1]));
   const drawn = new Map(lines.map((l, i) => [l.line_id, i + 1]));
   const dirty = hasUnsavedChanges(mode, points, saved, swapEnds, lines);
@@ -203,7 +214,7 @@ export function CalibrationEditor({
         goalFrames: r?.camera?.projected_goal_frames ?? [],
         predicted: new Map([...cameraPredictions(r?.camera), ...automaticPredictions(r?.corrections ?? [])]),
         rejected: new Set((r?.corrections ?? []).filter((c) => !c.followed).map((c) => c.landmark_id)),
-        rejectedLines: new Set<string>(),
+        rejectedLines: new Set((r?.line_corrections ?? []).filter((c) => !c.followed).map((c) => c.line_id)),
         canSave: r !== null && !auto.pending,
         validation: auto.result?.validation ?? null,
         pending: auto.pending,
@@ -275,8 +286,10 @@ export function CalibrationEditor({
     const isNew = !drawn.has(activeLineId);
     editLines(next);
     setLineStart(null);
-    if (isNew) {
-      setActiveLineId(nextLine(templateLines, new Set(next.map((l) => l.line_id)), activeLineId) ?? activeLineId);
+    // A correction usually stands alone, so it stays selected to be redrawn;
+    // manual lines move on to the next one not drawn.
+    if (isNew && mode === 'manual') {
+      setActiveLineId(nextLine(lineChoices, new Set(next.map((l) => l.line_id)), activeLineId) ?? activeLineId);
     }
   };
 
@@ -349,6 +362,7 @@ export function CalibrationEditor({
     const worst = (view.validation?.landmarks ?? [])
       .filter((r) => r.source === 'network' && known.has(r.landmark_id) && !placed.has(r.landmark_id))
       .sort((a, b) => (b.error_px ?? 0) - (a.error_px ?? 0))[0];
+    changeTool('points');
     setActiveId(worst?.landmark_id ?? landmarks.find((l) => !placed.has(l.id))?.id ?? null);
   };
 
@@ -371,12 +385,12 @@ export function CalibrationEditor({
         points,
         mode === 'automatic' ? 'automatic' : 'manual_correspondences',
         mode === 'automatic' && swapEnds,
-        mode === 'manual' ? lines : [],
+        lines,
       );
-      setSaved({ mode, points, lines: mode === 'manual' ? lines : [], swapEnds: mode === 'automatic' && swapEnds });
+      setSaved({ mode, points, lines, swapEnds: mode === 'automatic' && swapEnds });
       setDebugVersion(record.validation ? record.updated_at : null);
       const time = new Date(record.updated_at).toLocaleTimeString();
-      const n = record.points.length;
+      const n = record.points.length + (mode === 'automatic' ? lines.length : 0);
       setSaveMessage(
         mode === 'automatic'
           ? `Saved the automatic calibration${n ? ` with ${n} correction${n === 1 ? '' : 's'}` : ''} at ${time}.`
@@ -421,7 +435,7 @@ export function CalibrationEditor({
             }
             onHover={setHover}
             overlay={
-              (view.markings !== null && layers.size > 0) || (mode === 'manual' && (lines.length > 0 || lineStart)) ? (
+              (view.markings !== null && layers.size > 0) || lines.length > 0 || lineStart ? (
                 <>
                   {view.markings !== null && layers.size > 0 ? (
                     <CalibrationOverlay
@@ -438,17 +452,15 @@ export function CalibrationEditor({
                       layers={layers}
                     />
                   ) : null}
-                  {mode === 'manual' ? (
-                    <DrawnLinesOverlay
-                      width={width}
-                      height={height}
-                      lines={lines}
-                      templateLines={templateLines}
-                      activeId={drawing ? activeLineId : null}
-                      rejected={view.rejectedLines}
-                      draft={lineStart === null ? null : { start: lineStart, end: hover }}
-                    />
-                  ) : null}
+                  <DrawnLinesOverlay
+                    width={width}
+                    height={height}
+                    lines={lines}
+                    templateLines={lineChoices}
+                    activeId={drawing ? activeLineId : null}
+                    rejected={view.rejectedLines}
+                    draft={lineStart === null ? null : { start: lineStart, end: hover }}
+                  />
                 </>
               ) : undefined
             }
@@ -480,7 +492,7 @@ export function CalibrationEditor({
               setActiveId(id);
             }}
             lineMode={drawing}
-            lines={templateLines}
+            lines={lineChoices}
             activeLineId={activeLineId}
             drawnLines={drawn}
             rejectedLines={view.rejectedLines}
@@ -506,7 +518,7 @@ export function CalibrationEditor({
         }}
         onRevert={revert}
         onSave={() => void save()}
-        canClear={points.length > 0 || (mode === 'manual' && lines.length > 0)}
+        canClear={points.length > 0 || lines.length > 0}
         canRevert={saved !== null && dirty}
         canSave={view.canSave && dirty && !saving}
         saving={saving}
@@ -514,7 +526,7 @@ export function CalibrationEditor({
         saveError={saveError}
         tool={tool}
         onToolChange={changeTool}
-        lines={templateLines}
+        lines={lineChoices}
         activeLine={activeLine}
         drawnLines={new Set(drawn.keys())}
         onSelectLine={selectLine}
@@ -549,6 +561,14 @@ export function CalibrationEditor({
           onManual={() => changeMode('manual')}
           swapEnds={swapEnds}
           onSwapEnds={changeEnds}
+          lines={lines}
+          templateLines={lineChoices}
+          activeLineId={drawing ? activeLineId : null}
+          onSelectLine={(id) => {
+            changeTool('lines');
+            selectLine(id);
+          }}
+          onRemoveLine={(id) => editLines(removeLine(lines, id))}
         />
       ) : (
         <CalibrationResults

@@ -30,7 +30,7 @@ from backend.vision.calibration import PitchDimensions
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
 from backend.vision.calibration.line_colours import LineColourFilter, apply_line_colours
 
-from .calibration_models import AutomaticCalibrationStatus, CalibrationPoint
+from .calibration_models import AutomaticCalibrationStatus, CalibrationLine, CalibrationPoint
 from .media import REPO_ROOT
 
 if TYPE_CHECKING:
@@ -201,10 +201,11 @@ class AutomaticCalibrationService:
                   corrections: Sequence[CalibrationPoint] = (), swap_ends: bool = False,
                   camera_prior: CameraPrior | None = None, track_start: np.ndarray | None = None,
                   line_filter: LineColourFilter | None = None, known_size: tuple[bool, bool] = (False, False),
-                  start_name: str = "track") -> HybridCalibration:
+                  start_name: str = "track", lines: Sequence[CalibrationLine] = ()) -> HybridCalibration:
         """Calibrate the frame, refitted through the user's corrections, and
         recover its camera. Clicks on goal-frame landmarks (``y > 0``) go to
-        the camera only. ``swap_ends`` turns the pitch end for end;
+        the camera only; ``lines`` are straight painted lines the user drew
+        over (soccer lines only). ``swap_ends`` turns the pitch end for end;
         ``camera_prior`` is where other frames of the same camera put it;
         ``track_start`` is where the camera track puts the pitch in the frame
         (one more start, see ``fit_prepared``, named ``start_name``);
@@ -216,7 +217,8 @@ class AutomaticCalibrationService:
         from backend.vision.calibration.hybrid_calibration.calibrator import known_size_settings
 
         frame = self.prepare(key, frame_path, line_filter)
-        ground = Corrections.of((p.landmark_id, p.u, p.v) for p in corrections if p.y == 0)
+        ground = Corrections.of(((p.landmark_id, p.u, p.v) for p in corrections if p.y == 0),
+                                ((ln.line_id, ln.u1, ln.v1, ln.u2, ln.v2) for ln in lines if not ln.football))
         goal = [Click(p.landmark_id, p.u, p.v) for p in corrections if p.y != 0]
         calibrator = self._load()
         settings = known_size_settings(calibrator.settings, *known_size)

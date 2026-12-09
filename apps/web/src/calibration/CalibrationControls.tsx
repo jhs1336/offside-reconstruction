@@ -43,9 +43,21 @@ interface CalibrationControlsProps {
   readonly lineStarted?: boolean;
 }
 
-function lineInstruction(active: PitchLine | null, drawn: ReadonlySet<string>, started: boolean): string {
+function lineInstruction(
+  mode: EditorMode,
+  active: PitchLine | null,
+  drawn: ReadonlySet<string>,
+  started: boolean,
+): string {
   if (active === null) return 'Choose a line.';
   if (started) return `Click the other end of the ${active.name.toLowerCase()}. Press Escape to start again.`;
+  if (mode === 'automatic') {
+    return (
+      `Click two points along where the ${active.name.toLowerCase()} really runs on the frame, as far apart as you can see it` +
+      (drawn.has(active.id) ? ' (this replaces your line).' : '; the pitch is refitted through your line.') +
+      ' Its corners need not be in view: only where it runs counts.'
+    );
+  }
   return (
     `Click two points along the ${active.name.toLowerCase()} on the frame, as far apart as you can see it` +
     (drawn.has(active.id) ? ' (this replaces its drawing).' : '.') +
@@ -56,7 +68,7 @@ function lineInstruction(active: PitchLine | null, drawn: ReadonlySet<string>, s
 function instruction(mode: EditorMode, active: Landmark | null, placed: ReadonlyMap<string, number>): string {
   if (active === null) {
     return mode === 'automatic'
-      ? 'To correct a line, choose a landmark on it here or on the pitch diagram, then click where that landmark really is on the frame.'
+      ? 'To correct a line, choose a landmark on it here or on the pitch diagram, then click where that landmark really is on the frame; or choose Draw lines and draw over where the painted line really runs.'
       : 'Choose a landmark.';
   }
   const where =
@@ -108,7 +120,7 @@ export function CalibrationControls({
   lineStarted = false,
 }: CalibrationControlsProps) {
   const automatic = mode === 'automatic';
-  const drawing = !automatic && tool === 'lines';
+  const drawing = tool === 'lines';
   return (
     <div className="frame-panel calibration__controls">
       <div className="frame-panel__row calibration__method">
@@ -131,8 +143,8 @@ export function CalibrationControls({
           </button>
         )}
       </div>
-      {!automatic && onToolChange && lines.length > 0 ? (
-        <div className="calibration-tool" role="radiogroup" aria-label="Manual tool">
+      {onToolChange && lines.length > 0 ? (
+        <div className="calibration-tool" role="radiogroup" aria-label={automatic ? 'Correction tool' : 'Manual tool'}>
           <label>
             <input
               type="radio"
@@ -187,7 +199,7 @@ export function CalibrationControls({
         </label>
       )}
       <p className="frame-panel__note" aria-live="polite">
-        {drawing ? lineInstruction(activeLine, drawnLines, lineStarted) : instruction(mode, active, placed)}
+        {drawing ? lineInstruction(mode, activeLine, drawnLines, lineStarted) : instruction(mode, active, placed)}
       </p>
       {!drawing && active?.approximate ? (
         <p className="calibration__approximate" role="note">

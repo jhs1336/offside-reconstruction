@@ -1,8 +1,10 @@
 import type {
   AutomaticCalibration,
+  CalibrationLineInput,
   CalibrationPointInput,
   Confidence,
   Landmark,
+  PitchLine,
 } from './calibration-api';
 import { CameraSummary } from './CameraSummary';
 
@@ -21,6 +23,12 @@ interface AutomaticResultsProps {
   /** True when the user has turned the pitch end for end. */
   readonly swapEnds: boolean;
   readonly onSwapEnds: (swap: boolean) => void;
+  /** The user's drawn lines, with the template's names for them. */
+  readonly lines?: readonly CalibrationLineInput[];
+  readonly templateLines?: readonly PitchLine[];
+  readonly activeLineId?: string | null;
+  readonly onSelectLine?: (lineId: string) => void;
+  readonly onRemoveLine?: (lineId: string) => void;
 }
 
 const ENDS: Record<string, string> = {
@@ -61,9 +69,16 @@ export function AutomaticResults({
   onManual,
   swapEnds,
   onSwapEnds,
+  lines = [],
+  templateLines = [],
+  activeLineId = null,
+  onSelectLine,
+  onRemoveLine,
 }: AutomaticResultsProps) {
   const names = new Map(landmarks.map((l) => [l.id, l.name]));
   const corrections = new Map((result?.corrections ?? []).map((c) => [c.landmark_id, c]));
+  const lineNames = new Map(templateLines.map((l) => [l.id, l.name]));
+  const lineCorrections = new Map((result?.line_corrections ?? []).map((c) => [c.line_id, c]));
   const ok = result?.status === 'ok' ? result : null;
   const level = ok?.confidence ?? null;
 
@@ -138,11 +153,13 @@ export function AutomaticResults({
       {ok ? <CameraSummary camera={ok.camera} pitchWidth={ok.dimensions?.width ?? 68} /> : null}
 
       <h3>Your corrections</h3>
-      {points.length === 0 ? (
+      {points.length === 0 && lines.length === 0 ? (
         <p className="frame-panel__note">
-          None. If a line is off, choose a landmark on it and click where that landmark really is.
+          None. If a line is off, choose a landmark on it and click where that landmark really is, or draw over
+          where the painted line really runs (useful when none of its corners is in view).
         </p>
-      ) : (
+      ) : null}
+      {points.length === 0 ? null : (
         <table className="calibration-points">
           <thead>
             <tr>
@@ -181,6 +198,47 @@ export function AutomaticResults({
                       aria-label={`Remove ${names.get(p.landmark_id) ?? p.landmark_id}`}
                       onClick={() => onRemove(p.landmark_id)}
                     >
+                      ×
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {lines.length === 0 ? null : (
+        <table className="calibration-points" aria-label="Drawn lines">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Line</th>
+              <th title="How far the calibration's line passes from the farther end of your line">Miss px</th>
+              <th>
+                <span className="visually-hidden">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => {
+              const c = lineCorrections.get(l.line_id);
+              const missed = c !== undefined && !c.followed;
+              const name = lineNames.get(l.line_id) ?? l.line_id;
+              const classes = [];
+              if (l.line_id === activeLineId) classes.push('calibration-points__row--active');
+              if (missed) classes.push('calibration-points__row--rejected');
+              return (
+                <tr key={l.line_id} className={classes.join(' ') || undefined}>
+                  <td>{i + 1}</td>
+                  <td>
+                    <button type="button" className="calibration-points__name" onClick={() => onSelectLine?.(l.line_id)}>
+                      {name}
+                    </button>
+                    {missed ? <span className="calibration-points__flag"> not followed</span> : null}
+                  </td>
+                  <td>{px(c?.image_error_px)}</td>
+                  <td>
+                    <button type="button" aria-label={`Remove ${name}`} onClick={() => onRemoveLine?.(l.line_id)}>
                       ×
                     </button>
                   </td>

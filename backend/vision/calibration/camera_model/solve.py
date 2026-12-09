@@ -45,7 +45,7 @@ from .models import (
 )
 from .pose import decompose, nearest_camera
 from .quality import QualityRules, assess
-from .refine import CameraFit, CameraPrior, CameraSettings, Click, GroundSamples, fit_camera
+from .refine import CameraFit, CameraPrior, CameraSettings, Click, GroundSamples, LineClick, fit_camera
 
 #: Settings for cameras behind automatic calibrations: line-pixel evidence,
 #: whose formal covariance is inflated (``CameraSettings.uncertainty_inflation``).
@@ -206,7 +206,8 @@ def _solve(h: np.ndarray, k: float, width: int, height: int, base: PitchDimensio
            prior: CameraPrior | None, given_focal_px: float | None, settings: CameraSettings, rules: QualityRules,
            lens: bool, size: bool, click_sigma_px: float | None, robust_clicks: bool, dims: PitchDimensions,
            homography_for_agreement: np.ndarray | None, ground_rating: str | None,
-           samples: GroundSamples | None = None) -> tuple[CameraModel, CameraFit | None]:
+           samples: GroundSamples | None = None, line_clicks: Sequence[LineClick] = ()
+           ) -> tuple[CameraModel, CameraFit | None]:
     focal_prior = settings.focal_prior
     if given_focal_px is not None:
         focal_prior = FocalPrior(fov_deg=fov_for_focal(given_focal_px, width), sigma_log=GIVEN_FOCAL_SIGMA_LOG)
@@ -222,7 +223,8 @@ def _solve(h: np.ndarray, k: float, width: int, height: int, base: PitchDimensio
 
     def run(p: CameraPrior | None) -> CameraFit:
         return fit_camera(cam0, result, base, detection, evidence, list(clicks), p, s, lens=lens, size=size,
-                          click_sigma_px=click_sigma_px, robust_clicks=robust_clicks, samples=samples)
+                          click_sigma_px=click_sigma_px, robust_clicks=robust_clicks, samples=samples,
+                          line_clicks=list(line_clicks))
 
     fit = run(None)
     if prior is not None:
@@ -234,7 +236,7 @@ def _solve(h: np.ndarray, k: float, width: int, height: int, base: PitchDimensio
                             "may be a different camera.")
     if fit.goal_classes:
         evidence_used.append("goal frame")
-    if fit.clicks:
+    if fit.clicks or line_clicks:
         evidence_used.append("clicks")
     if samples is not None:
         evidence_used.append("fitted pitch")
@@ -248,20 +250,22 @@ def _solve(h: np.ndarray, k: float, width: int, height: int, base: PitchDimensio
 def camera_for_hybrid(result: FitResult, base: PitchDimensions, detection: SemanticDetection, evidence,
                       mask: np.ndarray | None = None, clicks: Sequence[Click] = (), prior: CameraPrior | None = None,
                       given_focal_px: float | None = None, settings: CameraSettings = AUTOMATIC_SETTINGS,
-                      rules: QualityRules = QualityRules(), ground_rating: str | None = None
-                      ) -> tuple[CameraModel, CameraFit | None]:
+                      rules: QualityRules = QualityRules(), ground_rating: str | None = None,
+                      line_clicks: Sequence[LineClick] = ()) -> tuple[CameraModel, CameraFit | None]:
     """The camera behind a hybrid automatic calibration. ``base`` is the
     pitch size the hybrid was given (its priors' centre), used when
     ``settings.fit_pitch_size``; otherwise the camera keeps the hybrid's
     fitted size. ``clicks`` are the user's corrections, on the ground or the
-    goal frame; ``ground_rating`` is the hybrid's confidence."""
+    goal frame, and ``line_clicks`` the straight lines they drew over;
+    ``ground_rating`` is the hybrid's confidence."""
     size = settings.fit_pitch_size
     return _solve(result.homography, result.k, result.width, result.height, base if size else result.dimensions,
                   result=result,
                   detection=detection, evidence=evidence, mask=mask, clicks=clicks, prior=prior,
                   given_focal_px=given_focal_px, settings=settings, rules=rules, lens=True, size=size,
                   click_sigma_px=None, robust_clicks=False, dims=result.dimensions,
-                  homography_for_agreement=result.homography, ground_rating=ground_rating)
+                  homography_for_agreement=result.homography, ground_rating=ground_rating,
+                  line_clicks=line_clicks)
 
 
 #: Manual clicks are placed by eye: about this precise (px at 960 wide).

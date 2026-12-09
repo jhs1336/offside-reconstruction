@@ -182,6 +182,7 @@ uv run --no-sync python -m backend.vision.evaluation semantic --split test --rep
 
 - Opening an incident that has no saved calibration calibrates its frame automatically. It draws the pitch lines over the frame and shows the rating and its reasons.
 - To correct a line that is off, choose a landmark on it and click where that landmark really is. The frame is refitted through the click.
+- Or choose **Draw lines** and click two points along where a straight painted line really runs. Its corners need not be in view; only where it runs counts. The frame is refitted through the line, and the drawn lines are saved with the calibration (`lines`).
 - If the two ends of the pitch are the wrong way round (common from behind a goal), *Swap ends* turns them. Other incidents from the same video, once saved, choose the end automatically.
 - *Calibrate manually instead*, or unticking the option, gives the manual calibration of before, unchanged.
 - Either way the result shows the [camera](#camera-model) behind the calibration, and the goal frames drawn through it.
@@ -195,7 +196,7 @@ The app asks the backend to load the model in the background when it opens; that
 | --- | --- |
 | `GET /api/calibration/automatic` | Whether automatic calibration can run here |
 | `POST /api/calibration/automatic/warm-up` | Start loading the model in the background |
-| `POST /api/incidents/{id}/calibration/automatic` | Calibrate the stored frame, through `points` (the user's corrections) if given, turned end for end with `"swap_ends": true`; nothing is saved |
+| `POST /api/incidents/{id}/calibration/automatic` | Calibrate the stored frame, through `points` and `lines` (the user's corrections) if given, turned end for end with `"swap_ends": true`; nothing is saved |
 | `PUT /api/incidents/{id}/calibration` | Save, with `"method": "automatic"` (and `swap_ends`) or the default `"manual_correspondences"` |
 
 Design, tuning, results and the correction method are in [`docs/experiments/hybrid-pitch-calibration.md`](./docs/experiments/hybrid-pitch-calibration.md).
@@ -682,7 +683,7 @@ The **3D viewer** tab loads it and shows the reconstruction next to the footage:
 - **Top-down** and **Side-on** have no perspective, so positions and the offside plane are to scale. Side-on looks across the pitch with the plane edge-on.
 - **Along the line** stands on the plane.
 
-The plane starts at the selection's reference line and has a slider. The footage can show it through the camera's lens, with the people, their roles and the reprojection check. Click a person, the ball or a check to inspect it. **Store this scene** keeps it with a copy of its meshes.
+The plane starts at the selection's reference line and has a slider. **Labels** in the scene's bar hides the name tags (people, ball, recording camera) to see the scene alone; it stays available when the scene fills the page. The footage can show it through the camera's lens, with the people, their roles and the reprojection check. Click a person, the ball or a check to inspect it. **Store this scene** keeps it with a copy of its meshes.
 
 | Endpoint | What it does |
 |---|---|

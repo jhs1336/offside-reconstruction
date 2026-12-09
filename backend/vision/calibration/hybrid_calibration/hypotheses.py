@@ -17,9 +17,9 @@ refined one wins (see ``calibrator``):
 - ``circle``: for midfield views, which show the centre circle, the
   halfway line and a touchline but too few points (see
   :func:`circle_hypothesis`).
-- ``corrections``: when a user has clicked four or more landmarks to
-  correct the result, the homography through those clicks, so a fit the
-  user disagrees with entirely can be replaced, not only bent.
+- ``corrections``: when a user has clicked landmarks or drawn lines to
+  correct the result, four or more in all, the homography through them, so
+  a fit the user disagrees with entirely can be replaced, not only bent.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ import numpy as np
 
 from .. import homography as hg
 from ..models import PitchDimensions
-from ..pitch_model import DEFAULT_PITCH, landmark_map
+from ..pitch_model import DEFAULT_PITCH, landmark_map, straight_line_map
 from ..semantic_markings.classes import KEYPOINT_BY_ID, LINE_BY_ID, LINE_IDS, line_pitch_points
 from ..semantic_markings.detector import calibrate
 from ..semantic_markings.models import SemanticDetection, SemanticKeypoint, SemanticLine
@@ -78,10 +78,25 @@ def network_hypothesis(detection: SemanticDetection, dims: PitchDimensions = DEF
 
 def corrections_hypothesis(corrections: Corrections, dims: PitchDimensions = DEFAULT_PITCH) -> np.ndarray | None:
     """The plain homography through the user's clicks, when four or more
-    are in general position (as the manual solver requires)."""
+    are in general position (as the manual solver requires); with drawn
+    lines, through the clicks and lines together (each line counts like a
+    point)."""
     if len(corrections) < 4:
         return None
     template = landmark_map(dims)
+    if corrections.line_ids:
+        from ..line_solver import linear_homography
+        from ..models import Correspondence, LineCorrespondence
+
+        known = straight_line_map(dims)
+        if any(i not in known for i in corrections.line_ids):
+            return None
+        points = [Correspondence(landmark_id=i, u=u, v=v, x=template[i].x, z=template[i].z)
+                  for i, (u, v) in zip(corrections.landmark_ids, corrections.image)]
+        lines = [LineCorrespondence(line_id=i, u1=e[0, 0], v1=e[0, 1], u2=e[1, 0], v2=e[1, 1], x1=known[i].a[0],
+                                    z1=known[i].a[1], x2=known[i].b[0], z2=known[i].b[1])
+                 for i, e in zip(corrections.line_ids, corrections.line_ends)]
+        return linear_homography(points, lines, dims)
     pitch = np.array([(template[i].x, template[i].z) for i in corrections.landmark_ids])
     if not (hg.has_general_position(pitch, 0.5) and hg.has_general_position(corrections.image, 2.0)):
         return None

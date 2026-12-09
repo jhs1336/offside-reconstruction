@@ -46,7 +46,7 @@ from ..models import PitchDimensions
 from ..pitch_model import DEFAULT_PITCH, landmark_map
 from ..semantic_markings.models import SemanticDetection
 from .evidence import REFERENCE_WIDTH, Evidence
-from .fit import Corrections, FitResult, FitSettings, correction_errors, refine
+from .fit import Corrections, FitResult, FitSettings, correction_errors, line_correction_errors, refine
 from .hypotheses import (
     circle_hypothesis,
     corrections_hypothesis,
@@ -118,9 +118,10 @@ def score(result: FitResult, detection: SemanticDetection) -> float:
 
 
 def agreeing(result: FitResult, corrections: Corrections | None) -> int:
-    """How many of the user's clicks the fit lands on."""
+    """How many of the user's clicks and drawn lines the fit lands on."""
     _, errors = correction_errors(result, corrections)
-    return int((errors <= AGREE_PX * result.width / REFERENCE_WIDTH).sum())
+    tol = AGREE_PX * result.width / REFERENCE_WIDTH
+    return int((errors <= tol).sum()) + int((line_correction_errors(result, corrections) <= tol).sum())
 
 
 def _candidate(name: str, result: FitResult, detection: SemanticDetection, corrections: Corrections | None

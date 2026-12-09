@@ -90,6 +90,23 @@ class CorrectionResidual(_Model):
     followed: bool = True
 
 
+class LineCorrectionResidual(_Model):
+    """How the calibration treats one straight line a user drew over to
+    correct it."""
+
+    line_id: str
+    #: The drawn ends, image pixels.
+    u1: float
+    v1: float
+    u2: float
+    v2: float
+    #: How far the fitted painted line passes from the farther drawn end
+    #: (px, perpendicular); ``None`` when an end is behind the camera.
+    image_error_px: float | None
+    #: False when the fit misses the line by enough to warn about it.
+    followed: bool = True
+
+
 class HybridCalibration(_Model):
     method: Literal["hybrid"] = "hybrid"
     status: Literal["ok", "failed"]
@@ -134,6 +151,8 @@ class HybridCalibration(_Model):
     projected_landmarks: list[ProjectedLandmark] = []
     #: Landmarks the user clicked to correct the fit, in the order given.
     corrections: list[CorrectionResidual] = []
+    #: Straight lines the user drew over to correct the fit, in the order given.
+    line_corrections: list[LineCorrectionResidual] = []
     #: Which starting point the fit came from (see ``hypotheses``).
     hypothesis: str | None = None
     #: Semantic checkpoint used.

@@ -25,25 +25,26 @@ from pathlib import Path
 import numpy as np
 
 from .. import homography as hg
-from ..camera_model.refine import CameraPrior, Click
+from ..camera_model.refine import CameraPrior, Click, LineClick
 from ..camera_model.solve import camera_for_hybrid
 from ..correspondence.symmetry import choose_end, turned_detection, turned_evidence
 from ..marking_detection import DEFAULT_SETTINGS as CLASSICAL_DEFAULTS
 from ..marking_detection import DetectionSettings, run_stages
 from ..models import PitchDimensions, Point2, ProjectedLandmark, ProjectedMarking
-from ..pitch_model import DEFAULT_PITCH, landmark_map, landmarks, markings
+from ..pitch_model import DEFAULT_PITCH, landmark_map, landmarks, markings, straight_line_map
 from ..semantic_markings.classes import LINE_BY_ID, LINE_IDS
 from ..semantic_markings.detector import DEFAULT_CHECKPOINT, SemanticMarkingDetector
 from ..semantic_markings.models import SemanticDetection
 from . import evidence
 from .evidence import REFERENCE_WIDTH, Evidence
-from .fit import Corrections, correction_errors
+from .fit import Corrections, correction_errors, line_correction_errors
 from .lens import distort
 from .models import (
     Confidence,
     CorrectionResidual,
     HybridCalibration,
     HybridQuality,
+    LineCorrectionResidual,
     MarkingEvidence,
 )
 from .pipeline import FrameFit, HybridSettings, anchors_for, fit_frame, moved_px
@@ -209,13 +210,14 @@ def known_size_settings(settings: HybridSettings, length: bool, width: bool) -> 
 
 
 def _corrections(ff: FrameFit, corrections: Corrections | None, confidence: Confidence, warnings: list[str]
-                 ) -> tuple[list[CorrectionResidual], Confidence]:
-    """Each correction's residual; warnings and a lower rating for those
-    the fit cannot follow."""
+                 ) -> tuple[list[CorrectionResidual], list[LineCorrectionResidual], Confidence]:
+    """Each correction's residual, clicked points and drawn lines; warnings
+    and a lower rating for those the fit cannot follow."""
     r = ff.candidate.result
     fitted, errors = correction_errors(r, corrections)
     if corrections is None or not len(corrections):
-        return [], confidence
+        return [], [], confidence
+    line_errors = line_correction_errors(r, corrections)
     scale = r.width / REFERENCE_WIDTH
     names = landmark_map(r.dimensions)
     out = []
@@ -233,12 +235,26 @@ def _corrections(ff: FrameFit, corrections: Corrections | None, confidence: Conf
                 f"The fitted pitch misses your point for the {names[landmark_id].name.lower()} by "
                 f"{errors[i]:.0f} px: the painted lines near it, or your other points, disagree with it. "
                 "Check that point, or add points around it.")
-    worst = float(errors.max())
+    lines_out = []
+    line_names = straight_line_map(r.dimensions)
+    for i, line_id in enumerate(corrections.line_ids):
+        (u1, v1), (u2, v2) = (tuple(float(c) for c in end) for end in corrections.line_ends[i])
+        ok = bool(np.isfinite(line_errors[i]))
+        missed = bool(line_errors[i] > CORRECTION_WARN_PX * scale)
+        lines_out.append(LineCorrectionResidual(line_id=line_id, u1=u1, v1=v1, u2=u2, v2=v2,
+                                                image_error_px=float(line_errors[i]) if ok else None,
+                                                followed=not missed))
+        if missed:
+            name = line_names[line_id].name.lower() if line_id in line_names else line_id
+            warnings.append(
+                f"The fitted pitch misses your line for the {name} by {line_errors[i]:.0f} px: the painted lines "
+                "near it, or your other corrections, disagree with it. Check that line.")
+    worst = float(np.concatenate([errors, line_errors]).max())
     if worst > CONTRADICT_PX * scale:
         confidence = "low"
     elif worst > AGREE_PX * scale and confidence == "high":
         confidence = "medium"
-    return out, confidence
+    return out, lines_out, confidence
 
 
 def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarray | None = None,
@@ -259,7 +275,7 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
     h = hg.orient(r.homography, seen) if len(seen) else r.homography
     h = h if h is not None else r.homography
     confidence, warnings = rate(a, w, rules)
-    corrected, confidence = _corrections(ff, corrections, confidence, warnings)
+    corrected, corrected_lines, confidence = _corrections(ff, corrections, confidence, warnings)
     projected, visible = project_template(h, r.k, w, hgt, r.dimensions)
 
     support_px = SUPPORT_PX * w / REFERENCE_WIDTH
@@ -313,6 +329,7 @@ def describe(ff: FrameFit | None, detection: SemanticDetection, field: np.ndarra
         projected_markings=projected,
         projected_landmarks=visible,
         corrections=corrected,
+        line_corrections=corrected_lines,
         hypothesis=ff.candidate.hypothesis,
         model=detection.model,
         warnings=warnings,
@@ -474,11 +491,15 @@ def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
     if camera and ff is not None:
         tick = time.perf_counter()
         clicks = list(goal_clicks)
+        line_clicks: list[LineClick] = []
         if corrections is not None:
             ground = [Click(i, float(u), float(v)) for i, (u, v) in zip(corrections.landmark_ids, corrections.image)]
             clicks = ground + clicks
+            line_clicks = [LineClick(i, *(float(c) for c in ends.ravel()))
+                           for i, ends in zip(corrections.line_ids, corrections.line_ends)]
         model, _ = camera_for_hybrid(ff.candidate.result, dims, used.detection, used.evidence, used.field, clicks,
-                                     camera_prior, given_focal_px, ground_rating=result.confidence)
+                                     camera_prior, given_focal_px, ground_rating=result.confidence,
+                                     line_clicks=line_clicks)
         update["camera"] = model
         timings["camera"] = round((time.perf_counter() - tick) * 1000, 1)
     return result.model_copy(update={**update, "timings_ms": timings})

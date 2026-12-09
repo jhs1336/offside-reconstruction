@@ -14,11 +14,13 @@ two steps, like iterative closest point with names:
    detector barely sees contribute points sampled along the network's own
    line instead, also at a lower weight.
 
-A user correcting the result clicks landmarks on the frame
-(:class:`Corrections`). Each click is a strong constraint on where its
-landmark lands, kept outside the robust loss so it is never discarded as
-an outlier: the fit passes through the clicks, and the painted lines fix
-the rest of the model.
+A user correcting the result clicks landmarks on the frame, or draws over
+the visible stretch of a straight painted line (:class:`Corrections`). Each
+click is a strong constraint on where its landmark lands, and each drawn
+line one on where its painted line runs (both drawn ends must lie on it,
+wherever along it they are). Both are kept outside the robust loss so they
+are never discarded as outliers: the fit passes through them, and the
+painted lines fix the rest of the model.
 
 The model has up to eleven parameters:
 
@@ -108,23 +110,38 @@ class FitSettings:
 
 @dataclass(frozen=True)
 class Corrections:
-    """Landmarks a user clicked on the frame to correct the calibration:
-    template landmark IDs and the clicked image pixels (as seen, so with the
-    lens distortion)."""
+    """What a user marked on the frame to correct the calibration: landmarks
+    clicked (template landmark IDs and the clicked image pixels) and straight
+    painted lines drawn over (line class IDs, the same names as
+    ``pitch_model.straight_lines``, and the two drawn ends). Image positions
+    are as seen, so with the lens distortion. A drawn line fixes where its
+    painted line runs, not where it ends."""
 
     landmark_ids: tuple[str, ...] = ()
     image: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
+    line_ids: tuple[str, ...] = ()
+    #: ``(m, 2, 2)``: each drawn line's two ends.
+    line_ends: np.ndarray = field(default_factory=lambda: np.zeros((0, 2, 2)))
 
     def __len__(self) -> int:
-        return len(self.landmark_ids)
+        """Points and lines together: each fixes two degrees of freedom."""
+        return len(self.landmark_ids) + len(self.line_ids)
 
     @staticmethod
-    def of(points: Iterable[tuple[str, float, float]]) -> Corrections:
+    def of(points: Iterable[tuple[str, float, float]],
+           lines: Iterable[tuple[str, float, float, float, float]] = ()) -> Corrections:
         items = list(points)
         ids = tuple(i for i, _, _ in items)
         if len(set(ids)) != len(ids):
             raise ValueError("Each landmark can be corrected only once.")
-        return Corrections(ids, np.array([(u, v) for _, u, v in items], dtype=np.float64).reshape(-1, 2))
+        drawn = list(lines)
+        line_ids = tuple(i for i, *_ in drawn)
+        if len(set(line_ids)) != len(line_ids):
+            raise ValueError("Each line can be drawn only once.")
+        return Corrections(ids, np.array([(u, v) for _, u, v in items], dtype=np.float64).reshape(-1, 2),
+                           line_ids,
+                           np.array([((u1, v1), (u2, v2)) for _, u1, v1, u2, v2 in drawn],
+                                    dtype=np.float64).reshape(-1, 2, 2))
 
 
 @dataclass
@@ -251,13 +268,33 @@ def correction_errors(result: FitResult, corrections: Corrections | None) -> tup
     """For each correction: where the fit puts its landmark in the image
     (``nan`` when behind the camera) and the distance to the click (``inf``
     then)."""
-    if corrections is None or not len(corrections):
+    if corrections is None or not corrections.landmark_ids:
         return np.zeros((0, 2)), np.zeros(0)
     template = landmark_map(result.dimensions)
     image, front = result.to_image(np.array([(template[i].x, template[i].z) for i in corrections.landmark_ids]))
     image = np.where(front[:, None], image, np.nan)
     errors = np.hypot(*(image - corrections.image).T)
     return image, np.where(np.isfinite(errors), errors, np.inf)
+
+
+def line_correction_errors(result: FitResult, corrections: Corrections | None) -> np.ndarray:
+    """For each drawn line: how far the fitted painted line passes from the
+    farther of its two drawn ends (px, perpendicular, lens removed); ``inf``
+    when an end is behind the camera."""
+    if corrections is None or not corrections.line_ids:
+        return np.zeros(0)
+    prims = primitives(result.dimensions)
+    out = np.full(len(corrections.line_ids), np.inf)
+    for i, line_id in enumerate(corrections.line_ids):
+        prim = prims.get(line_id)
+        if prim is None or prim.kind != "line":
+            continue
+        ends = undistort(corrections.line_ends[i], result.k, result.width, result.height)
+        d, _, _ = distances(result.homography, prim, ends)
+        _, front = to_pitch(result.homography, ends)
+        if np.all(front) and np.all(np.isfinite(d)):
+            out[i] = float(np.max(np.abs(d)))
+    return out
 
 
 @dataclass
@@ -289,6 +326,14 @@ class GroundProblem:
     user_image: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
     user_index: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     user_weight: float = 0.0
+    #: Drawn lines' ends (two per line) and index into ``basis.line_ids``,
+    #: with ``user_weight``; their residuals come after the clicks'.
+    user_line_points: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
+    user_line_index: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+
+    @property
+    def has_user(self) -> bool:
+        return bool(len(self.user_image) or len(self.user_line_points))
 
     @property
     def robust_size(self) -> int:
@@ -298,7 +343,7 @@ class GroundProblem:
 
     @property
     def size(self) -> int:
-        return self.robust_size + 2 * len(self.user_image)
+        return self.robust_size + 2 * len(self.user_image) + len(self.user_line_points)
 
     def residuals(self, h: np.ndarray, x: np.ndarray) -> np.ndarray:
         k = self.layout.k(x)
@@ -342,6 +387,12 @@ class GroundProblem:
             proj = distort(proj, k, self.width, self.height)
             err = np.where(front[:, None] & np.isfinite(proj), proj - self.user_image, _BEHIND)
             out.append(err.ravel() * self.user_weight)
+        if len(self.user_line_points):
+            p = undistort(self.user_line_points, k, self.width, self.height)
+            lines = (self.basis.lines(dl, dw) @ h_inv)[self.user_line_index]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                d = (p[:, 0] * lines[:, 0] + p[:, 1] * lines[:, 1] + lines[:, 2]) / np.hypot(lines[:, 0], lines[:, 1])
+            out.append(np.where(np.isfinite(d), d, _BEHIND) * self.user_weight)
         return np.concatenate(out) if out else np.zeros(0)
 
 
@@ -439,18 +490,24 @@ def ground_problem(h: np.ndarray, k: float, size: tuple[float, float], ev: Evide
         kp_image, kp_index = kp_image[keep], kp_index[keep]
         used = [kp.landmark_id for kp, ok in zip(kps, keep) if ok]
     user_image, user_index = np.zeros((0, 2)), np.zeros(0, dtype=np.int64)
+    user_lines, user_line_index = np.zeros((0, 2)), np.zeros(0, dtype=np.int64)
     if corrections is not None and len(corrections):
         # Never gated: a correction holds however far the model is from it.
         unknown = [i for i in corrections.landmark_ids if i not in landmark_pos]
         if unknown:
             raise ValueError(f"Unknown landmark {unknown[0]!r}.")
+        unknown = [i for i in corrections.line_ids if i not in line_pos]
+        if unknown:
+            raise ValueError(f"Unknown straight line {unknown[0]!r}.")
         user_image = corrections.image
         user_index = np.array([landmark_pos[i] for i in corrections.landmark_ids], dtype=np.int64)
+        user_lines = corrections.line_ends.reshape(-1, 2)
+        user_line_index = np.repeat(np.array([line_pos[i] for i in corrections.line_ids], dtype=np.int64), 2)
     problem = GroundProblem(
         w, hgt, tb, stack(lp, (0, 2)), stack(li, (0,), np.int64), stack(lw, (0,)), stack(cp, (0, 2)),
         stack(ci, (0,), np.int64), stack(cw, (0,)), kp_image, kp_index, 1 / s.px(s.keypoint_sigma_px, w), layout,
         (1 / s.lens_prior_sigma, 1 / s.length_prior_m, 1 / s.width_prior_m),
-        user_image, user_index, 1 / s.px(s.correction_sigma_px, w),
+        user_image, user_index, 1 / s.px(s.correction_sigma_px, w), user_lines, user_line_index,
     )
     return problem, used, network_lines
 
@@ -494,7 +551,7 @@ def refine(h0: np.ndarray, ev: Evidence, detection: SemanticDetection, s: FitSet
         hn0 = hn0 / np.linalg.norm(hn0)
         # With corrections the robust loss is applied here, to every residual
         # but theirs; without, the solver applies it, as tuned.
-        split = problem.robust_size if len(problem.user_image) else None
+        split = problem.robust_size if problem.has_user else None
 
         def fun(x: np.ndarray) -> np.ndarray:
             r = problem.residuals(a_inv @ _chart(hn0, x[:8]) @ b, x)

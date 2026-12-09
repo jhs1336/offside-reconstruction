@@ -50,7 +50,7 @@ export function hasUnsavedChanges(
   return (
     mode !== saved.mode ||
     !samePoints(points, saved.points) ||
-    (mode === 'manual' && !sameLines(lines, saved.lines ?? [])) ||
+    !sameLines(lines, saved.lines ?? []) ||
     (mode === 'automatic' && swapEnds !== (saved.swapEnds ?? false))
   );
 }

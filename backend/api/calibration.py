@@ -332,11 +332,13 @@ def _poor(result: HybridCalibration) -> bool:
 
 def _calibrate_automatically(
     request: Request, incident: IncidentRecord, dimensions: PitchDimensions, points: list[CalibrationPointInput],
-    swap_ends: bool = False,
-) -> tuple[HybridCalibration, list[CalibrationPoint]]:
-    """The automatic calibration of the incident's frame, started from the
-    camera track where the frame alone rates low (see the module docs). Not
-    when the user swaps the ends: the track then disagrees with them.
+    swap_ends: bool = False, lines_in: list[CalibrationLineInput] = (),
+) -> tuple[HybridCalibration, list[CalibrationPoint], list[CalibrationLine]]:
+    """The automatic calibration of the incident's frame, through the
+    user's corrections (clicked landmarks, and straight lines drawn over
+    where they really run), started from the camera track where the frame
+    alone rates low (see the module docs). Not when the user swaps the
+    ends: the track then disagrees with them.
 
     A length or width known for the video is held as given. On a football
     field (the video's setting) the football finder is used instead of the
@@ -348,6 +350,8 @@ def _calibrate_automatically(
     known = (not size.length, not size.width)
     try:
         corrections = resolve_points(points, dimensions, w, h)
+        # Soccer lines only: automatic calibration is not used on a football field.
+        lines = resolve_lines(list(lines_in), dimensions, w, h)
     except ValueError as exc:
         raise HTTPException(_UNPROCESSABLE, str(exc)) from None
     try:
@@ -363,12 +367,13 @@ def _calibrate_automatically(
                                        warnings=[FOOTBALL_MANUAL])
         else:
             result = service.calibrate(incident.id, frame, dimensions, corrections, swap_ends=swap_ends,
-                                       camera_prior=prior, line_filter=line_filter, known_size=known)
+                                       camera_prior=prior, line_filter=line_filter, known_size=known, lines=lines)
         if _poor(result) and not swap_ends and not on_football:
             start = incident_track_start(store, incident, dimensions)
             if start is not None:
                 from_track = service.calibrate(incident.id, frame, dimensions, corrections, camera_prior=prior,
-                                               track_start=start, line_filter=line_filter, known_size=known)
+                                               track_start=start, line_filter=line_filter, known_size=known,
+                                               lines=lines)
                 if from_track.status == "ok" and from_track.hypothesis == "track":
                     result = from_track.model_copy(update={"warnings": [TRACK_START_NOTE, *from_track.warnings]})
     except IncidentNotFoundError:
@@ -377,7 +382,7 @@ def _calibrate_automatically(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
     except OSError as exc:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Cannot read the frame: {exc}") from None
-    return result, corrections
+    return result, corrections, lines
 
 
 @router.post("/api/incidents/{incident_id}/calibration/automatic")
@@ -388,7 +393,8 @@ def automatic_calibration(
     corrections if any, recover its camera and validate it. Nothing is
     saved."""
     incident = _incident(request, incident_id)
-    result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
+    result, corrections, _ = _calibrate_automatically(request, incident, body.dimensions, body.points,
+                                                      body.swap_ends, body.lines)
     validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
                                       _corrections_at(result, corrections, incident), line_filter_for(request, incident),
                                       classical=football_for(request, incident) is not None)
@@ -402,6 +408,16 @@ def _corrections_at(result: HybridCalibration, corrections: list[CalibrationPoin
         return corrections
     return resolve_points([CalibrationPointInput(landmark_id=p.landmark_id, u=p.u, v=p.v) for p in corrections],
                           result.dimensions, incident.frame_image.width, incident.frame_image.height)
+
+
+def _lines_at(result: HybridCalibration, lines: list[CalibrationLine], incident: IncidentRecord
+              ) -> list[CalibrationLine]:
+    """The drawn lines' pitch lines at the pitch size the fit settled on."""
+    if result.dimensions is None or not lines:
+        return lines
+    return resolve_lines([CalibrationLineInput(**ln.model_dump(include={"line_id", "u1", "v1", "u2", "v2"}))
+                          for ln in lines], result.dimensions, incident.frame_image.width,
+                         incident.frame_image.height)
 
 
 def _frame(incident: IncidentRecord) -> CalibrationFrame:
@@ -436,12 +452,12 @@ def _stored_camera(camera: CameraModel | None) -> CameraModel | None:
 
 
 def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCalibrationRequest) -> CalibrationRecord:
-    if body.lines:
-        raise HTTPException(_UNPROCESSABLE, "Drawn lines are for manual calibration only.")
-    result, corrections = _calibrate_automatically(request, incident, body.dimensions, body.points, body.swap_ends)
+    result, corrections, lines = _calibrate_automatically(request, incident, body.dimensions, body.points,
+                                                          body.swap_ends, body.lines)
     if result.status != "ok" or result.dimensions is None:
         raise HTTPException(_UNPROCESSABLE, " ".join(result.warnings) or "No automatic calibration was found.")
     corrections = _corrections_at(result, corrections, incident)
+    lines = _lines_at(result, lines, incident)
     validation = automatic_validation(_automatic(request), incident.id, _frame_path(request, incident.id), result,
                                       corrections, line_filter_for(request, incident),
                                       classical=football_for(request, incident) is not None)
@@ -457,6 +473,7 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
         frame=_frame(incident),
         dimensions=result.dimensions,
         points=corrections,
+        lines=lines,
         homography_pitch_to_image=result.homography_pitch_to_image,
         homography_image_to_pitch=result.homography_image_to_pitch,
         lens_k=result.lens_k,

@@ -16,9 +16,10 @@ are:
   post and crossbar lines, against the image of each post's and
   crossbar's centreline (``goal_frame``). Posts give the image direction of
   the vertical; the crossbar, 2.5 m up, gives scale off the ground.
-- **User clicks** on landmarks, on the ground or on the goal frame: plain
-  (not robust) residuals with a small sigma, so the camera passes through
-  them.
+- **User clicks** on landmarks, on the ground or on the goal frame, and
+  straight lines the user drew over (each drawn end's distance from its
+  painted line): plain (not robust) residuals with a small sigma, so the
+  camera passes through them.
 - **Priors:** the focal length (``intrinsics.FocalPrior``), and optionally
   the camera position from other frames of the same camera
   (:class:`CameraPrior`).
@@ -49,7 +50,7 @@ from ..hybrid_calibration.fit import (
     ground_problem,
 )
 from ..hybrid_calibration.lens import undistort
-from ..hybrid_calibration.template import basis, primitives
+from ..hybrid_calibration.template import basis, inverse, primitives
 from ..models import PitchDimensions
 from ..pitch_model import landmark_map
 from ..semantic_markings.classes import mirrored
@@ -124,6 +125,18 @@ class Click:
     landmark_id: str
     u: float
     v: float
+
+
+@dataclass(frozen=True)
+class LineClick:
+    """A straight painted line a user drew over: its ID (as
+    ``pitch_model.straight_lines`` names it) and two image points on it."""
+
+    line_id: str
+    u1: float
+    v1: float
+    u2: float
+    v2: float
 
 
 def landmark_world(landmark_id: str, dims: PitchDimensions) -> np.ndarray | None:
@@ -289,7 +302,7 @@ def fit_camera(start: Camera, result: FitResult | None, base: PitchDimensions, d
                evidence: Evidence | None, clicks: list[Click] = (), prior: CameraPrior | None = None,
                s: CameraSettings = CameraSettings(), lens: bool = True, size: bool = True,
                click_sigma_px: float | None = None, robust_clicks: bool = False,
-               samples: GroundSamples | None = None) -> CameraFit:
+               samples: GroundSamples | None = None, line_clicks: list[LineClick] = ()) -> CameraFit:
     """Refine ``start`` on the evidence.
 
     ``result`` is the hybrid fit the evidence was assigned under (its pitch
@@ -301,6 +314,8 @@ def fit_camera(start: Camera, result: FitResult | None, base: PitchDimensions, d
     the lens coefficient and pitch size are fitted. ``samples`` are ground
     points with where a manual calibration's homography puts them, so the
     camera follows the whole fitted pitch and not only the clicks.
+    ``line_clicks`` are straight lines the user drew over, weighted like the
+    clicks.
     """
     w, hgt = start.width, start.height
     gs = s.ground
@@ -326,6 +341,10 @@ def fit_camera(start: Camera, result: FitResult | None, base: PitchDimensions, d
     clicks = [c for c in clicks if is_landmark(c.landmark_id)]
     click_image = np.array([(c.u, c.v) for c in clicks]).reshape(-1, 2)
     click_world = _affine_landmarks([c.landmark_id for c in clicks], base)
+    line_pos = {name: i for i, name in enumerate(tb.line_ids)}
+    line_clicks = [c for c in line_clicks if c.line_id in line_pos]
+    line_ends = np.array([((c.u1, c.v1), (c.u2, c.v2)) for c in line_clicks], dtype=np.float64).reshape(-1, 2)
+    line_index = np.repeat(np.array([line_pos[c.line_id] for c in line_clicks], dtype=np.int64), 2)
 
     cam = start
     k = start.lens_k
@@ -376,6 +395,18 @@ def fit_camera(start: Camera, result: FitResult | None, base: PitchDimensions, d
                 proj, front = c.project(world)
                 err = np.where(front[:, None] & np.isfinite(proj), proj - click_image, _BEHIND) / sigma_click
                 (robust if robust_clicks else plain).append(err.ravel())
+            if len(line_clicks):
+                h_inv = inverse(c.ground_homography())
+                if h_inv is None:
+                    d = np.full(len(line_ends), _BEHIND)
+                else:
+                    lines = (tb.lines(dl, dw) @ h_inv)[line_index]
+                    p = undistort(line_ends, kk, w, hgt)
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        d = (p[:, 0] * lines[:, 0] + p[:, 1] * lines[:, 1] + lines[:, 2]) / np.hypot(lines[:, 0],
+                                                                                                      lines[:, 1])
+                    d = np.where(np.isfinite(d), d, _BEHIND)
+                (robust if robust_clicks else plain).append(d / sigma_click)
             plain.append(np.array([(np.log(c.focal_px) - log_prior) / s.focal_prior.sigma_log]))
             if prior is not None:
                 plain.append((c.centre - np.asarray(prior.position_m)) / prior.sigma_m)

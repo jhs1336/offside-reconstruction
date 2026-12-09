@@ -90,7 +90,7 @@ export interface PitchTemplate {
   readonly markings: readonly Marking[];
   /** Goal-frame landmarks, used by the camera only. */
   readonly goal_landmarks?: readonly GoalLandmark[];
-  /** Straight lines that can be drawn over in a manual calibration. */
+  /** Straight lines that can be drawn over: manual correspondences, or corrections to an automatic calibration. */
   readonly lines?: readonly PitchLine[];
 }
 
@@ -433,6 +433,19 @@ export interface CorrectionResidual {
   readonly followed: boolean;
 }
 
+/** How the automatic calibration treats one straight line the user drew over to correct it. */
+export interface LineCorrectionResidual {
+  readonly line_id: string;
+  readonly u1: number;
+  readonly v1: number;
+  readonly u2: number;
+  readonly v2: number;
+  /** How far the fitted line passes from the farther drawn end (px); null when behind the camera. */
+  readonly image_error_px: number | null;
+  /** False when the fit misses the line by enough to warn about it. */
+  readonly followed: boolean;
+}
+
 export interface AutomaticQuality {
   readonly support_points: number;
   readonly markings_seen: number;
@@ -475,6 +488,8 @@ export interface AutomaticCalibration {
   readonly projected_markings: readonly ProjectedMarking[];
   readonly projected_landmarks: readonly ProjectedLandmark[];
   readonly corrections: readonly CorrectionResidual[];
+  /** Lines the user drew to correct the fit (absent from older backends). */
+  readonly line_corrections?: readonly LineCorrectionResidual[];
   readonly hypothesis: string | null;
   readonly model: string;
   /** Written for the user. */
@@ -506,7 +521,7 @@ export interface CalibrationRecord {
   readonly dimensions: PitchDimensions;
   /** Manual: the correspondences. Automatic: the user's corrections. */
   readonly points: readonly CalibrationPoint[];
-  /** Manual only: the drawn lines. */
+  /** The drawn lines: manual correspondences, or automatic corrections. */
   readonly lines?: readonly CalibrationLine[];
   readonly homography_pitch_to_image: Matrix3;
   readonly homography_image_to_pitch: Matrix3;
@@ -579,14 +594,12 @@ export function saveCalibration(
   swapEnds = false,
   lines: readonly CalibrationLineInput[] = [],
 ): Promise<CalibrationRecord> {
-  const body =
-    method === 'automatic'
-      ? swapEnds
-        ? { method, points, swap_ends: true }
-        : { method, points }
-      : lines.length > 0
-        ? { method, points, lines }
-        : { method, points };
+  const body = {
+    method,
+    points,
+    ...(lines.length > 0 ? { lines } : {}),
+    ...(method === 'automatic' && swapEnds ? { swap_ends: true } : {}),
+  };
   return requestJson<CalibrationRecord>(calibrationUrl(incidentId), json('PUT', body));
 }
 
@@ -604,15 +617,21 @@ export function warmUpAutomatic(signal?: AbortSignal): Promise<AutomaticCalibrat
 
 /**
  * Calibrate the incident's frame automatically, refitted through the user's
- * corrections, turned end for end when `swapEnds`. Nothing is saved.
+ * corrections (clicked landmarks and drawn lines), turned end for end when
+ * `swapEnds`. Nothing is saved.
  */
 export function solveAutomatic(
   incidentId: string,
   points: readonly CalibrationPointInput[],
   signal?: AbortSignal,
   swapEnds = false,
+  lines: readonly CalibrationLineInput[] = [],
 ): Promise<AutomaticCalibration> {
-  const body = swapEnds ? { points, swap_ends: true } : { points };
+  const body = {
+    points,
+    ...(lines.length > 0 ? { lines } : {}),
+    ...(swapEnds ? { swap_ends: true } : {}),
+  };
   return requestJson<AutomaticCalibration>(`${calibrationUrl(incidentId)}/automatic`, {
     ...json('POST', body),
     signal,

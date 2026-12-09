@@ -52,7 +52,7 @@ from backend.vision.calibration.hybrid_calibration.verify import Assessment, Cam
 from backend.vision.calibration.marking_detection.pipeline import Stages
 from backend.vision.calibration.marking_detection.ridges import Centreline
 from backend.vision.calibration.models import PitchDimensions
-from backend.vision.calibration.pitch_model import DEFAULT_PITCH, landmark_map
+from backend.vision.calibration.pitch_model import DEFAULT_PITCH, landmark_map, straight_line_map
 from backend.vision.calibration.semantic_markings.classes import KEYPOINT_IDS, LINE_BY_ID, LINE_IDS
 from backend.vision.calibration.semantic_markings.detector import build_network, save_checkpoint
 from backend.vision.calibration.semantic_markings.labels import SemanticLabels
@@ -566,6 +566,23 @@ def _clicks(ids: list[str], h: np.ndarray = VIEW, dims: PitchDimensions = DEFAUL
     return Corrections.of((i, u + offset[0], v + offset[1]) for i, (u, v) in zip(ids, img))
 
 
+def _drawn(spans: dict[str, tuple[float, float]], h: np.ndarray = VIEW, dims: PitchDimensions = DEFAULT_PITCH,
+           points: Corrections | None = None, offset: tuple[float, float] = (0.0, 0.0)) -> Corrections:
+    """The user drawing over each straight line where the true camera shows
+    it, between the given fractions of its length (with ``points`` clicked
+    too)."""
+    lines = straight_line_map(dims)
+    drawn = []
+    for line_id, (t1, t2) in spans.items():
+        a, b = np.array(lines[line_id].a), np.array(lines[line_id].b)
+        img, front = project(h, np.array([a + t1 * (b - a), a + t2 * (b - a)]))
+        assert front.all() and np.all((img >= 0) & (img <= [W, H])), line_id
+        (u1, v1), (u2, v2) = img + offset
+        drawn.append((line_id, u1, v1, u2, v2))
+    clicked = points or Corrections()
+    return Corrections.of(zip(clicked.landmark_ids, *clicked.image.T), drawn)
+
+
 def test_cauchy_residuals_give_the_solvers_cauchy_cost():
     r = np.array([-30.0, -2.0, -0.1, 0.0, 1e-8, 0.5, 4.0])
     f = 2.0
@@ -576,6 +593,57 @@ def test_cauchy_residuals_give_the_solvers_cauchy_cost():
 def test_corrections_reject_a_landmark_given_twice():
     with pytest.raises(ValueError):
         Corrections.of([("centre_spot", 1, 2), ("centre_spot", 3, 4)])
+    with pytest.raises(ValueError):
+        Corrections.of([], [("halfway_line", 1, 2, 3, 4), ("halfway_line", 5, 6, 7, 8)])
+
+
+def test_a_drawn_line_fixes_what_the_painted_lines_cannot_show():
+    # As with the click above: the top touchline is not detected, so the fit
+    # keeps a 68 m width on a 65 m pitch. Drawing over the stretch of the
+    # touchline in view (its corner need not be) fixes it.
+    dims = PitchDimensions(width=65.0)
+    present = {"goal_line_left", "goal_area_left_top", "goal_area_left_front", "goal_area_left_bottom",
+               "penalty_area_left_top", "penalty_area_left_front", "penalty_area_left_bottom", "penalty_arc_left"}
+    ev = synthetic_evidence(VIEW, dims=dims, classes=present)
+    det = synthetic_detection(VIEW, dims=dims)
+    det = det.model_copy(update={"keypoints": [k for k in det.keypoints if k.landmark_id != "corner_top_left"]})
+    drawn = _drawn({"touchline_top": (0.05, 0.25)}, dims=dims)
+    after = describe(fit_frame(det, ev, corrections=drawn), det, corrections=drawn)
+    h = np.array(after.homography_pitch_to_image)
+    assert landmark_error(h, after.lens_k, after.dimensions, VIEW, dims_true=dims) < 0.5
+    assert abs(after.dimensions.width - 65.0) < 0.3
+    (residual,) = after.line_corrections
+    assert residual.line_id == "touchline_top" and residual.image_error_px < 0.5 and residual.followed
+    assert after.corrections == []
+
+
+def test_drawn_lines_replace_a_fit_the_network_got_wrong():
+    # As with four clicks: four drawn lines (no corner clicked; two across
+    # the pitch, two along it) start a fit through them that the painted
+    # lines then refine.
+    bad = synthetic_detection(nudged(VIEW, 70.0, 40.0, 4.0))
+    ev = synthetic_evidence(VIEW)
+    drawn = _drawn({"goal_line_left": (0.3, 0.55), "penalty_area_left_front": (0.1, 0.9),
+                    "penalty_area_left_top": (0.2, 0.8), "goal_area_left_top": (0.1, 0.9)})
+    assert corrections_hypothesis(drawn) is not None
+    fixed = describe(fit_frame(bad, ev, corrections=drawn), bad, corrections=drawn)
+    assert landmark_error(np.array(fixed.homography_pitch_to_image), fixed.lens_k, fixed.dimensions, VIEW) < 0.5
+
+
+def test_a_line_against_clear_painted_lines_is_reported_not_followed():
+    det, ev = synthetic_detection(VIEW), synthetic_evidence(VIEW)
+    span = {"penalty_area_left_front": (0.2, 0.8)}
+    for offset, level in ((8.0, "medium"), (25.0, "low")):
+        # Moved down: the edge runs diagonally, so about 0.8 of it is across the line.
+        drawn = _drawn(span, offset=(0.0, offset))
+        cal = describe(fit_frame(det, ev, corrections=drawn), det, corrections=drawn)
+        h = np.array(cal.homography_pitch_to_image)
+        assert landmark_error(h, cal.lens_k, cal.dimensions, VIEW) < offset / 3
+        assert cal.line_corrections[0].image_error_px > offset / 2 and not cal.line_corrections[0].followed
+        assert cal.confidence == level
+        assert "misses your line for the left penalty area front edge" in cal.warnings[-1]
+    cal = describe(fit_frame(det, ev, corrections=_drawn(span)), det, corrections=_drawn(span))
+    assert cal.confidence == "high" and not cal.warnings and cal.line_corrections[0].image_error_px < 0.1
 
 
 def test_one_click_fixes_what_the_painted_lines_cannot_show():
@@ -642,6 +710,18 @@ def test_corrections_hypothesis_needs_four_clicks_in_general_position():
     line = ["left_penalty_area_goal_line_top", "left_goal_area_goal_line_top", "left_goal_post_top",
             "left_goal_post_bottom"]
     assert corrections_hypothesis(_clicks(line)) is None
+
+
+def test_corrections_hypothesis_counts_drawn_lines_like_clicks():
+    lines = {"goal_line_left": (0.3, 0.55), "penalty_area_left_front": (0.1, 0.9),
+             "penalty_area_left_top": (0.2, 0.8)}
+    h = corrections_hypothesis(_drawn(lines, points=_clicks(["left_penalty_spot"])))
+    assert h is not None and landmark_error(h, 0.0, DEFAULT_PITCH, VIEW) < 1e-3
+    h = corrections_hypothesis(_drawn({**lines, "goal_area_left_top": (0.1, 0.9)}))
+    assert h is not None and landmark_error(h, 0.0, DEFAULT_PITCH, VIEW) < 1e-3
+    assert corrections_hypothesis(_drawn(lines)) is None
+    # Three lines across the pitch meet at one point (at infinity): not enough.
+    assert corrections_hypothesis(_drawn({**lines, "goal_area_left_front": (0.1, 0.9)})) is None
 
 
 def test_mapping_helpers_work_from_stored_values():

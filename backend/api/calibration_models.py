@@ -139,6 +139,8 @@ class AutomaticSolveRequest(_Model):
     dimensions: PitchDimensions = PitchDimensions()
     #: The user's corrections: landmarks clicked where they really are.
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)] = []
+    #: More corrections: straight painted lines drawn over where they really run.
+    lines: Lines = []
     #: Turn the pitch end for end: the user says the detected ends are the
     #: wrong way round.
     swap_ends: bool = False
@@ -149,7 +151,8 @@ class SaveCalibrationRequest(_Model):
     dimensions: PitchDimensions = PitchDimensions()
     #: Manual: the correspondences. Automatic: the corrections, often none.
     points: Annotated[list[CalibrationPointInput], Field(max_length=MAX_CALIBRATION_POINTS)]
-    #: Manual only: lines drawn over straight painted lines.
+    #: Lines drawn over straight painted lines: manual correspondences, or
+    #: automatic corrections.
     lines: Lines = []
     #: Automatic only: as in :class:`AutomaticSolveRequest`.
     swap_ends: bool = False

@@ -256,6 +256,15 @@ On the incident frames, a click 3 px from where the fit put a landmark gives:
 - on a touchline corner at the frame edge, with little evidence nearby, a fit that follows to within 0.7 px;
 - on the midfield frames' halfway-line crossings, a fit that stays with the paint, 2.5 px from the click.
 
+**Drawn lines as corrections (added later).** A user can also draw over the visible stretch of a straight painted line (the manual line tool's lines, same names). Each of the two drawn ends gets a plain residual, its perpendicular distance from the painted line through the model, with the clicks' σ, so a line fixes where its painted line runs but not where it ends. Lines count like clicks toward the four of the corrections start (a direct linear fit to clicks and lines together, `line_solver.linear_homography`), toward choosing the start, and in the warnings (`line_corrections`, "misses your line"). The camera fit takes them too (`LineClick`). Saved automatic calibrations keep them as `lines`.
+
+Checked on synthetic frames: drawing over the stretch of a touchline in view (its corner out of the frame) fixes the 65 m-wide pitch above as the corner click did. Four lines (two each way) replace a wrong fit. A line 8 or 25 px off clear paint is reported, not followed, and the rating is capped the same way.
+
+Measured:
+
+- **The hp Veo frames** (youth game on an American football field, where the network finds too little): the automatic fit fails on all three frames that have the user's manual lines. The same lines as corrections give a fit on two of them. Scored at the user's clicked points, which the fit never sees, with the width entered (59.4 m): inc_8322 gets a median of 9.3 px at 1920 wide, against 18.6 px for a manual fit to the same 5 lines alone. inc_4cb6 gets 27.6 px from 3 lines. Both are rated low, rightly. Without the width they are 34 and 80 px.
+- **SoccerNet dev, a simulated user** (657 frames, 3 per match). The automatic fit was right on 225 frames and wrong on 395. A simulated user corrected each wrong frame with its worst-fitting annotated straight line (its two annotated ends, 1 px noise), and the frame was scored on the annotations it did not use. Across all 395 frames, both lines and clicks made the held-out markings worse on average. The worst-fitting annotation is often itself mislabelled or imprecise, so correcting towards it does harm; this hits the clicks as much as the lines. On the 52 wrong frames whose annotations are self-consistent (a homography fitted to all of them reproduces each within 4 px), the corrections help a little: every held-out marking within 5 px went from 38 to 40 frames with one line (3 fixed, 1 made wrong), from 42 to 44 with two lines (none made wrong), and from 14 to 18 with one click (none made wrong). Broadcast frames rarely need it; it is for views where no corner is in sight or the network fails.
+
 **Storage.** `calibration.json` is now schema version 2. For both methods it carries `homography_pitch_to_image`, `homography_image_to_pitch` and `lens_k`; manual calibrations have `lens_k = 0`. An automatic calibration also stores:
 
 - the corrections, as `points`;

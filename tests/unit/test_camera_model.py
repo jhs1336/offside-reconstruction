@@ -39,10 +39,12 @@ from backend.vision.calibration.camera_model.intrinsics import (
 )
 from backend.vision.calibration.camera_model.pose import nearest_camera
 from backend.vision.calibration.camera_model.quality import visible_ground
-from backend.vision.calibration.camera_model.refine import CameraSettings
+from backend.vision.calibration.camera_model.refine import CameraSettings, LineClick
+from backend.vision.calibration.hybrid_calibration.calibrator import PreparedFrame, fit_prepared
+from backend.vision.calibration.hybrid_calibration.fit import Corrections
 from backend.vision.calibration.hybrid_calibration.pipeline import fit_frame
 from backend.vision.calibration.models import PitchDimensions
-from backend.vision.calibration.pitch_model import DEFAULT_PITCH, landmarks
+from backend.vision.calibration.pitch_model import DEFAULT_PITCH, landmarks, straight_line_map
 from backend.vision.calibration.semantic_markings.classes import LINE_BY_ID
 from backend.vision.calibration.semantic_markings.models import SemanticDetection, SemanticLine
 from tests.unit.test_hybrid_calibration import synthetic_detection, synthetic_evidence
@@ -342,6 +344,38 @@ def test_clicks_on_the_goal_frame():
     moved = Click(click.landmark_id, click.u + 2.0, click.v)
     model, _ = camera_for_hybrid(result, DEFAULT_PITCH, det, ev, clicks=[moved])
     assert 0.3 < model.quality.clicks[0].image_error_px < 1.9
+
+
+def test_a_drawn_line_correction_moves_the_camera_where_the_lines_are_silent():
+    """The pitch is 65 m wide but the top touchline is not detected, so the
+    ground evidence cannot see the width: the camera keeps 68 m and puts the
+    touchline off. Drawing over the touchline (a correction to the whole
+    automatic calibration: the hybrid fit, then its camera) puts it on the
+    line."""
+    dims = PitchDimensions(width=65.0)
+    h = MAIN.ground_homography()
+    present = {"goal_line_left", "goal_area_left_top", "goal_area_left_front", "goal_area_left_bottom",
+               "penalty_area_left_top", "penalty_area_left_front", "penalty_area_left_bottom", "penalty_arc_left"}
+    ev = synthetic_evidence(h, MAIN.lens_k, dims=dims, classes=present)
+    det = synthetic_detection(h, MAIN.lens_k, dims=dims)
+    det = det.model_copy(update={"keypoints": [k for k in det.keypoints if k.landmark_id != "corner_top_left"]})
+    # The top touchline (z = 0) does not move with the width.
+    a, b = np.array([3.0, 0.0, 0.0]), np.array([25.0, 0.0, 0.0])
+    ends, front = MAIN.project(np.array([a, b]))
+    assert front.all() and np.all((ends >= 0) & (ends <= [W, H]))
+    click = LineClick("touchline_top", *ends[0], *ends[1])
+
+    def miss(model) -> float:
+        (p, q), _ = camera_of(model).project(np.array([a, b]))
+        n = np.array([q[1] - p[1], p[0] - q[0]]) / np.hypot(*(q - p))
+        return max(abs((ends[0] - p) @ n), abs((ends[1] - p) @ n))
+
+    frame = PreparedFrame(det, ev, None, {})
+    plain = fit_prepared(frame).camera
+    drawn = Corrections.of([], [(click.line_id, click.u1, click.v1, click.u2, click.v2)])
+    fixed = fit_prepared(frame, corrections=drawn).camera
+    assert miss(plain) > 3.0
+    assert "clicks" in fixed.evidence and miss(fixed) < 0.5
 
 
 def test_goal_lines_named_as_the_other_goal_are_still_used():

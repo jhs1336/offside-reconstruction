@@ -349,6 +349,8 @@ export function IncidentScene({
   const [difference, setDifference] = useState(false);
   const [orbit, setOrbit] = useState(false);
   const [showReprojection, setShowReprojection] = useState(false);
+  // Off: the scene without the floating name tags (people, ball, recording camera).
+  const [showLabels, setShowLabels] = useState(true);
   // Through the recording camera exactly (rotation, principal point, lens) once the world scene has it.
   const looking = view.view === 'camera' && worldCamera !== null;
   // The video lines up with the render only at the camera's own pose: not while orbiting.
@@ -379,6 +381,7 @@ export function IncidentScene({
       className={[
         'incident-scene',
         reprojecting ? 'incident-scene--reprojecting' : null,
+        showLabels ? null : 'incident-scene--unlabelled',
         corner !== null ? 'incident-scene--cornered' : null,
       ]
         .filter(Boolean)
@@ -524,7 +527,7 @@ export function IncidentScene({
             </button>
           ))}
         </div>
-        <div className="incident-scene__compare" role="group" aria-label="Recording camera">
+        <div className="incident-scene__compare" role="group" aria-label="Display options">
           {looking ? (
             <>
               {frameSrc !== null ? (
@@ -579,6 +582,10 @@ export function IncidentScene({
               Recording camera
             </label>
           ) : null}
+          <label title="The name tags over the people, the ball and the recording camera">
+            <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} />
+            Labels
+          </label>
         </div>
       </div>
     </div>

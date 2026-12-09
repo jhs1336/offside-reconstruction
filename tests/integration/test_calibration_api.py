@@ -312,6 +312,8 @@ class FakeAutomatic:
         self.filters: list[object] = []
         self.known_sizes: list[tuple[bool, bool]] = []
         self.start_names: list[str | None] = []
+        #: The drawn line corrections each call was given: line ID and pitch z of its first end.
+        self.lines: list[list[tuple[str, float]]] = []
 
     def status(self) -> AutomaticCalibrationStatus:
         return AutomaticCalibrationStatus(available=self.available, model="fake.pt",
@@ -346,8 +348,9 @@ class FakeAutomatic:
 
     def calibrate(self, key, frame_path, dimensions, corrections=(), swap_ends=False,
                   camera_prior=None, track_start=None, line_filter=None, known_size=(False, False),
-                  start_name="track") -> HybridCalibration:
+                  start_name="track", lines=()) -> HybridCalibration:
         self.filters.append(line_filter)
+        self.lines.append([(ln.line_id, ln.z1) for ln in lines])
         self.known_sizes.append(known_size)
         self.start_names.append(start_name if track_start is not None else None)
         if not self.available:
@@ -646,8 +649,26 @@ def test_a_manual_calibration_with_lines_is_saved_and_reloaded(client: TestClien
     front = record["lines"][1]
     assert front["x1"] == front["x2"] == 16.5
     assert record["fit"]["quality"]["line_count"] == 4
-    refused = client.put(url, json={"method": "automatic", "points": [], "lines": lines})
-    assert refused.status_code == 422
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_drawn_lines_correct_an_automatic_calibration(client: TestClient) -> None:
+    fake = _automatic(client)
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration"
+    lines = [_line("penalty_area_left_top")]
+    solved = client.post(f"{url}/automatic", json={"lines": lines})
+    assert solved.status_code == 200, solved.text
+    # The backend supplies each line's pitch position (at the size given).
+    assert fake.lines[-1] == [("penalty_area_left_top", 34 - 20.16)]
+    saved = client.put(url, json={"method": "automatic", "points": [], "lines": lines})
+    assert saved.status_code == 200, saved.text
+    record = client.get(url).json()
+    assert record["method"] == "automatic" and [line["line_id"] for line in record["lines"]] == ["penalty_area_left_top"]
+    # Stored at the width the fit measured (66 m).
+    assert record["lines"][0]["z1"] == pytest.approx(33 - 20.16)
+    bad = client.post(f"{url}/automatic", json={"lines": [{**lines[0], "line_id": "nope"}]})
+    assert bad.status_code == 422
 
 
 # --- Line colours (per video) ---------------------------------------------
