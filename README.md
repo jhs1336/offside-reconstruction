@@ -699,6 +699,28 @@ uv run --no-sync python -m backend.vision.evaluation final-scenes --report data/
 
 Details and results on the saved incidents: [`docs/experiments/final-scene.md`](./docs/experiments/final-scene.md).
 
+## Offside analysis
+
+[`backend/vision/offside`](./backend/vision/offside) works out what the offside boundary depends on, at the frame the ball is played. It is a calculation of its own, separate from the 3D viewer:
+
+- **The attack**: the selection's attacking team and direction (suggested, or chosen by the user), and one axis that always grows towards the goal attacked.
+- **The second-last opponent**: every opponent, goalkeeper included, is measured at the part of their 3D body nearest that goal line, without the arms below the armpit, and sorted. People standing off the pitch are left out unless the user sets them as defenders. When the goal and its goalkeeper are out of the frame, one opponent is assumed to be behind everyone in view; the user can correct how many.
+- **The ball**: at its reconstructed height, on the same axis, and how far ahead of or behind the second-last opponent it is.
+
+It needs detections, a calibration and teams. Without current 3D bodies people are measured where they stand, which is less accurate and marked so. The offside line, the attackers' margins and a decision are not worked out yet. The Offside selection view shows the result.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/incidents/{id}/offside[?approach=auto\|none\|appearance\|geometric\|hybrid]` | The attack, the ranked opponents, the second-last and the ball |
+| `PUT` / `DELETE /api/incidents/{id}/selection/opponents-out-of-view` | How many opponents are out of the frame: `{"count": 1}` |
+
+```powershell
+# Check the arm boundary against the body model (needs SAM 3D Body's weights)
+uv run --no-sync python -m backend.vision.evaluation arm-boundary
+```
+
+The rules, choices and results are in [`docs/experiments/offside-analysis.md`](./docs/experiments/offside-analysis.md).
+
 ## Ball detection and tracking
 
 [`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.

@@ -36,6 +36,8 @@ class Corrections:
     direction: AttackDirection | None = None
     #: ``key -> role`` (``None``: not selected).
     roles: Mapping[str, OffsideRole | None] = field(default_factory=dict)
+    #: Opponents out of the frame, nearer the goal than anyone in view.
+    opponents_out_of_view: int | None = None
 
 
 ROLE_NAMES: dict[OffsideRole, str] = {"attacker": "an attacker", "defender": "a defender", "passer": "the passer"}
@@ -91,4 +93,5 @@ def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball:
     return OffsideSelection(dimensions=dimensions, pitch=pitch, camera=camera, kits=list(kits), people=list(people),
                             ball=ball,
                             automatic_ball=automatic_ball, attack=attack, members=members, line=final.line,
+                            opponents_out_of_view=corrections.opponents_out_of_view,
                             settings=settings, warnings=notes)

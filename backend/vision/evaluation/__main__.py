@@ -137,6 +137,11 @@ camera tracks, and what the saved incidents' own tracks give
 and summarises it: its parts, its coherence checks and how well it redraws
 the frame (``final_scene_report``).
 
+    uv run python -m backend.vision.evaluation arm-boundary
+
+``arm-boundary`` works out again which vertices of the body model are arm,
+for offside, and compares them with the stored ones (``arm_boundary``).
+
     uv run python -m backend.vision.evaluation pass-detection [--split valid|test] [--ball tracker|truth]
         [--stage a|ab] [--rule trajectory|interaction|combined] [--tolerance N] [--settings K=V,...]
         [--sweep "K=A,B;K2=C,D"] [--fit] [--build-poses] [--dump FILE] [--report FILE]
@@ -310,9 +315,12 @@ def main(argv: list[str] | None = None) -> int:
     from .final_scene_report import add_parser as _final_scene_parser
 
     _final_scene_parser(sub)
+    from .arm_boundary import add_parser as _arm_boundary_parser
+
+    _arm_boundary_parser(sub)
     args = parser.parse_args(argv)
     if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies", "body-confidence",
-                        "ball-height", "final-scenes"):
+                        "ball-height", "final-scenes", "arm-boundary"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

@@ -73,6 +73,9 @@ class SelectionRecord(_Model):
     #: ``None``: the system's.
     attack_team: TeamId | None = None
     attack_direction: AttackDirection | None = None
+    #: Opponents out of the frame, nearer the goal than anyone in view
+    #: (``None``: the system's assumption, ``backend.vision.offside``).
+    opponents_out_of_view: Annotated[int, Field(ge=0, le=2)] | None = None
     roles: list[RoleCorrection] = []
     placements: list[PlacementCorrection] = []
     ball: BallCorrection | None = None
@@ -124,6 +127,11 @@ class AttackTeamChange(_Model):
 
 class AttackDirectionChange(_Model):
     direction: AttackDirection
+
+
+class HiddenOpponentsChange(_Model):
+    #: More than two change nothing: the last two are then both out of view.
+    count: Annotated[int, Field(ge=0, le=2)]
 
 
 class PlacementChange(_Model):

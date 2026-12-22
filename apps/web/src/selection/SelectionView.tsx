@@ -15,6 +15,8 @@ import { BALL_KEY, membersByKey, peopleByKey, pickAt, ROLE_KEYS } from './select
 import { SelectionOverlay } from './SelectionOverlay';
 import { AttackSection, BallInspector, PersonInspector, RoleLists, type Tool } from './SelectionPanel';
 import { useSelection } from './use-selection';
+import { OffsidePanel } from '../offside/OffsidePanel';
+import { useOffside } from '../offside/use-offside';
 import { useWorldScene } from '../world/use-world';
 import { ReprojectionOverlay } from '../world/ReprojectionOverlay';
 import { ReprojectionPanel } from '../world/ReprojectionPanel';
@@ -70,6 +72,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
   const worldApproach = bodies !== null && bodies.size > 0 ? bodyApproach : null;
   const worldVersion = useMemo(() => ({ selection, bodyRecord }), [selection, bodyRecord]);
   const world = useWorldScene(incident.id, { approach: worldApproach }, worldVersion);
+  const offside = useOffside(incident.id, selection !== null, worldVersion);
   // A chosen object that is gone (removed, detected again) is not selected.
   const selectedKey =
     chosen !== null && selection !== null && (chosen === BALL_KEY ? selection.ball !== null : people.has(chosen))
@@ -291,6 +294,14 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
                 onTool={setTool}
               />
             ) : null}
+            <OffsidePanel
+              incidentId={incident.id}
+              offside={offside}
+              people={people}
+              selectedKey={selectedKey}
+              onSelect={choose}
+              state={state}
+            />
             <RoleLists selection={selection} selectedKey={selectedKey} onSelect={choose} />
             {selection.line !== null ? (
               <p className="selection__note">

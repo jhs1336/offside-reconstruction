@@ -154,6 +154,8 @@ export interface OffsideSelection {
   readonly attack: AttackChoice;
   readonly members: readonly SelectionMember[];
   readonly line: SuggestionLine | null;
+  /** Opponents out of the frame, as the user said; null or missing: not said. */
+  readonly opponents_out_of_view?: number | null;
   readonly settings: SelectionSettings;
   readonly warnings: readonly string[];
 }
@@ -212,6 +214,15 @@ export function setAttackDirection(incidentId: string, direction: AttackDirectio
 
 export function resetAttackDirection(incidentId: string): Promise<SelectionStatus> {
   return requestJson<SelectionStatus>(`${base(incidentId)}/attack/direction`, remove);
+}
+
+/** How many opponents are out of the frame, nearer the goal than everyone in view (2: two or more). */
+export function setOpponentsOutOfView(incidentId: string, count: number): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/opponents-out-of-view`, send('PUT', { count }));
+}
+
+export function resetOpponentsOutOfView(incidentId: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/opponents-out-of-view`, remove);
 }
 
 /** A person's offside role by hand (`null`: not selected). */

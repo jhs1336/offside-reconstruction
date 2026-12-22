@@ -17,6 +17,9 @@ Corrections (stored in ``selection.json``; each route returns the new
 ``SelectionStatus``):
 
 - ``PUT``/``DELETE .../selection/attack/team`` and ``.../attack/direction``;
+- ``PUT``/``DELETE .../selection/opponents-out-of-view``: how many opponents
+  are out of the frame, nearer the goal than anyone in view (``{"count":
+  1}``), for the second-last opponent (``backend.vision.offside``);
 - ``PUT``/``DELETE .../selection/members/{key}/role`` (``{"role":
   "attacker"}``, ``"defender"``, ``"passer"`` or ``null`` for none; one
   passer at a time);
@@ -88,6 +91,7 @@ from .selection_models import (
     AttackTeamChange,
     BallChange,
     BallCorrection,
+    HiddenOpponentsChange,
     PersonInput,
     PersonTeamChange,
     PlacementChange,
@@ -476,7 +480,8 @@ def _status(ctx: Context) -> SelectionStatus:
         if ball is None:
             warnings.append("The ball you put could not be put on the pitch.")
     corrections = Corrections(team=ctx.record.attack_team, direction=ctx.record.attack_direction,
-                              roles={c.key: c.role for c in ctx.record.roles})
+                              roles={c.key: c.role for c in ctx.record.roles},
+                              opponents_out_of_view=ctx.record.opponents_out_of_view)
     selection = compose(people, ctx.calibration.dimensions, ball=ball,
                         automatic_ball=automatic if ctx.record.ball is not None else None,
                         camera=_camera(ctx.calibration), kits=ctx.teams.result.teams if ctx.teams else (),
@@ -562,6 +567,18 @@ def set_attack_direction(incident_id: str, change: AttackDirectionChange, reques
 def reset_attack_direction(incident_id: str, request: Request) -> SelectionStatus:
     store = _store(request)
     return _save(store, _ready(store, incident_id), attack_direction=None)
+
+
+@router.put("/api/incidents/{incident_id}/selection/opponents-out-of-view")
+def set_opponents_out_of_view(incident_id: str, change: HiddenOpponentsChange, request: Request) -> SelectionStatus:
+    store = _store(request)
+    return _save(store, _ready(store, incident_id), opponents_out_of_view=change.count)
+
+
+@router.delete("/api/incidents/{incident_id}/selection/opponents-out-of-view")
+def reset_opponents_out_of_view(incident_id: str, request: Request) -> SelectionStatus:
+    store = _store(request)
+    return _save(store, _ready(store, incident_id), opponents_out_of_view=None)
 
 
 def _with_role(ctx: Context, key: str, role) -> list[RoleCorrection]:

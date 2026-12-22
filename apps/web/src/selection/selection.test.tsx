@@ -4,6 +4,7 @@ import type { IncidentRecord } from '../video/incidents-api';
 import { sceneBall, sceneFigures, scenePitch, sourceCameraView, yawOfFacing, yawTowards } from '../scene/incident-scene';
 import type { OffsideSelection, ScenePerson, SelectionMember, SelectionStatus } from './selection-api';
 import type { BallReconstruction, WorldObject, WorldScene } from '../world/world-api';
+import type { OffsideInputs, OpponentPosition } from '../offside/offside-api';
 import { BALL_KEY, byRole, pickAt, ROLE_COLOUR } from './selection';
 import { SelectionOverlay } from './SelectionOverlay';
 import { SelectionEditor } from './SelectionView';
@@ -312,6 +313,42 @@ describe('selection overlay', () => {
   });
 });
 
+const opponent = (key: string, rank: number, goalDistance: number, over: Partial<OpponentPosition> = {}): OpponentPosition => ({
+  key, team: 1, goalkeeper: false, reason: 'in Team B, the defending team', geometry: 'mesh', points: 12139,
+  goal_side: { world_m: [105 - goalDistance, 0.4, 30], attack_x_m: 105 - goalDistance, part: 'left foot', confidence: 'high' },
+  attack_x_m: 105 - goalDistance, goal_distance_m: goalDistance, beyond_goal_line: false,
+  feet_attack_x_m: 104.7 - goalDistance, sigma_m: 0.2, rank, notes: [], ...over,
+});
+
+/** The backend's answer for `count` opponents out of view (`corrected`: the user said so). */
+function offsideInputs(count: number, corrected: boolean): OffsideInputs {
+  const second = count === 1 ? 'det_002' : 'det_003';
+  const distance = count === 1 ? 16.6 : 19.7;
+  return {
+    schema_version: 1, moment: { frame_index: 30, time_s: 1.2 }, approach: 'hybrid', align: 'image',
+    attack: {
+      team: 0, team_source: 'automatic', direction: 'right', direction_source: 'automatic', goal_line_x_m: 105, sign: 1,
+      length_m: 105, goal_line_known: true,
+    },
+    opponents: [opponent('det_002', 1, 16.6), opponent('det_003', 2, 19.7)],
+    off_pitch: [],
+    hidden: {
+      count, source: corrected ? 'corrected' : 'automatic', automatic_count: 1,
+      reason: 'no goalkeeper is in view and the goal is out of the frame', goal_in_view: false,
+    },
+    second_last: {
+      status: corrected ? 'identified' : 'assumed', key: second, attack_x_m: 105 - distance, goal_distance_m: distance,
+      sigma_m: 0.2, close: [], reason: 'why',
+    },
+    ball: {
+      world_m: [61, 1.92, 30], height_m: 1.92, height_sigma_m: 0.2, radius_m: 0.11, state: 'airborne', method: 'trajectory',
+      source: 'automatic', centre_attack_x_m: 61, attack_x_m: 61.11, sigma_m: 0.2, goal_distance_m: 43.89,
+      on_ground_attack_x_m: 64.8, ahead_of_second_last_m: 61.11 - (105 - distance), notes: ['In the air, 1.92 m up.'],
+    },
+    goal_side_in_view: 0.3, warnings: [],
+  };
+}
+
 let calls: string[] = [];
 let bodies: unknown[] = [];
 
@@ -341,6 +378,16 @@ function mockApi(initial: SelectionStatus) {
         case `GET /api/incidents/${ID}/teams`:
           return reply({ state: 'current', record: null });
         case `GET /api/incidents/${ID}/selection`:
+          return reply(current);
+        case `GET /api/incidents/${ID}/offside`: {
+          const said = current.selection?.opponents_out_of_view ?? null;
+          return reply({ state: 'ready', reason: null, inputs: offsideInputs(said ?? 1, said !== null) });
+        }
+        case `PUT /api/incidents/${ID}/selection/opponents-out-of-view`:
+          current = ready({
+            ...current.selection!,
+            opponents_out_of_view: (JSON.parse(String(init!.body)) as { count: number }).count,
+          });
           return reply(current);
         case `GET /api/incidents/${ID}/world`:
           return reply({ state: 'unavailable', reason: 'not in this test', scene: null, stored_at: null, stored_current: null });
@@ -412,6 +459,31 @@ describe('selection editor', () => {
     expect(
       await within(screen.getByRole('list', { name: 'Attacking players' })).findByText('det_003'),
     ).toBeInTheDocument();
+  });
+
+  it('shows the second-last opponent and the ball, and takes how many opponents are out of view', async () => {
+    mockApi(ready(selection()));
+    render(<SelectionEditor incident={INCIDENT} />);
+    const panel = await screen.findByRole('region', { name: 'Second-last opponent and ball' });
+    const list = await within(panel).findByRole('list', { name: 'Opponents from the goal line' });
+    const rows = () => within(list).getAllByRole('button').map((b) => b.textContent);
+    expect(rows()).toEqual([
+      expect.stringMatching(/det_0022nd last.*16\.60 m · left foot, 0\.40 m up/),
+      expect.not.stringContaining('2nd last'),
+    ]);
+    expect(within(panel).getByText(/assuming a goalkeeper out of view/)).toBeInTheDocument();
+    expect(within(panel).getByText(/1\.92 m up · in the air/)).toBeInTheDocument();
+    expect(within(panel).getByText(/27\.29 m further from the goal line/)).toBeInTheDocument();
+    // Picking an opponent selects them everywhere.
+    fireEvent.click(within(list).getByRole('button', { name: /det_003/ }));
+    expect(screen.getByRole('region', { name: 'Selected person det_003' })).toBeInTheDocument();
+    // Nobody out of view: the other one is second-last, measured again.
+    const choice = within(panel).getByRole('group', { name: 'Opponents out of view behind them' });
+    fireEvent.click(within(choice).getByRole('button', { name: '0' }));
+    await waitFor(() => expect(rows()[1]).toContain('2nd last'));
+    expect(bodies).toContainEqual({ count: 0 });
+    expect(within(panel).getByText(/Set by you \(system: 1/)).toBeInTheDocument();
+    expect(within(panel).queryByText(/assuming a goalkeeper/)).toBeNull();
   });
 
   it('gives a referee no role and sends the direction', async () => {

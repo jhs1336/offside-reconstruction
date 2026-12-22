@@ -195,6 +195,9 @@ class OffsideSelection(_Model):
     #: One per person, in ``people`` order.
     members: list[SelectionMember]
     line: SuggestionLine | None = None
+    #: How many opponents the user says are out of the frame, nearer the
+    #: attacked goal line than everyone in view (``None``: not said).
+    opponents_out_of_view: int | None = None
     settings: SelectionSettings = SelectionSettings()
     warnings: list[str] = []
 

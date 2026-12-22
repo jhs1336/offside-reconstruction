@@ -79,6 +79,20 @@ def assemble(store: IncidentStore, incident_id: str, ctx: selection_api.Context,
              align: AlignMode):
     """The world scene of a ready selection context, with the selection it
     was built from and the body record used (``None``: none)."""
+    scene, sel, record = place(store, incident_id, ctx, approach, align)
+    reprojection = _reprojection(store, incident_id, ctx, sel.selection, scene, record)
+    inputs = WorldInputs(selection=sel.inputs, selection_corrected_at=sel.corrected_at, approach=approach,
+                         bodies_created_at=record.created_at if record is not None else None, align=align)
+    stored = _get(store.get_world, incident_id)
+    return WorldStatus(state="ready", inputs=inputs, scene=scene, reprojection=reprojection,
+                       stored_at=stored.created_at if stored is not None else None,
+                       stored_current=None if stored is None else stored.inputs == inputs), sel, record
+
+
+def place(store: IncidentStore, incident_id: str, ctx: selection_api.Context, approach: Approach | None,
+          align: AlignMode):
+    """The world scene alone, without the reprojection check, with its
+    selection and the body record used."""
     sel = selection_api._status(ctx)
     warnings: list[str] = []
     record = None
@@ -90,13 +104,7 @@ def assemble(store: IncidentStore, incident_id: str, ctx: selection_api.Context,
             warnings.append(f"The {approach} bodies were left out: {reason}")
             record = None
     scene = build_scene(sel.selection, ctx.projector, record.result if record is not None else None, align, warnings)
-    reprojection = _reprojection(store, incident_id, ctx, sel.selection, scene, record)
-    inputs = WorldInputs(selection=sel.inputs, selection_corrected_at=sel.corrected_at, approach=approach,
-                         bodies_created_at=record.created_at if record is not None else None, align=align)
-    stored = _get(store.get_world, incident_id)
-    return WorldStatus(state="ready", inputs=inputs, scene=scene, reprojection=reprojection,
-                       stored_at=stored.created_at if stored is not None else None,
-                       stored_current=None if stored is None else stored.inputs == inputs), sel, record
+    return scene, sel, record
 
 
 # --- the reprojection check ------------------------------------------------------

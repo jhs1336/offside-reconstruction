@@ -384,3 +384,22 @@
   font-size: 12px;
   opacity: 0.8;
 }
+
+.offside__second {
+  margin: 0;
+}
+
+.offside__second[data-status='assumed'],
+.offside__second[data-status='missing'] {
+  color: #ffd54f;
+}
+
+.offside__tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #9d7bff;
+  color: #10131a;
+  font-size: 0.75em;
+  font-weight: 600;
+}
