@@ -35,6 +35,25 @@ def default_media_roots() -> list[Path]:
     return [root.expanduser().resolve() for root in roots]
 
 
+#: What a video file is called.
+VIDEO_SUFFIXES = frozenset({".mkv", ".mp4", ".mov", ".m4v", ".avi", ".webm", ".ts", ".mts"})
+
+
+def list_video_files(roots: list[Path], limit: int = 500) -> list[Path]:
+    """The video files inside the allowed folders, by path, at most ``limit``.
+    Hidden folders are left out, and links to folders are not followed."""
+    found: list[Path] = []
+    for root in roots:
+        for folder, folders, names in os.walk(root):
+            folders[:] = sorted(f for f in folders if not f.startswith("."))
+            for name in sorted(names):
+                if os.path.splitext(name)[1].lower() in VIDEO_SUFFIXES:
+                    found.append(Path(folder, name))
+                    if len(found) >= limit:
+                        return found
+    return found
+
+
 def resolve_local_path(path: str, roots: list[Path]) -> Path:
     """Return the real, absolute path of a video inside an allowed folder.
 

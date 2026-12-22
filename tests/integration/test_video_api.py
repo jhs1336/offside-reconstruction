@@ -82,6 +82,18 @@ def test_registered_video_reports_measured_timing(video: dict) -> None:
     assert details["last_time_s"] == pytest.approx(0.52)
 
 
+def test_lists_the_video_files_of_the_media_folders(client: TestClient, media: Path) -> None:
+    (media / "match" / ".cache").mkdir(parents=True)
+    (media / "match" / "half.MP4").write_bytes(b"not probed")
+    (media / "match" / "notes.txt").write_text("not a video")
+    (media / "match" / ".cache" / "hidden.mkv").write_bytes(b"")
+    files = {f["file_name"]: f for f in client.get("/api/videos").json()}
+    assert "notes.txt" not in files and "hidden.mkv" not in files
+    half = files["half.MP4"]
+    assert half["folder"] == "match" and half["size_bytes"] == len(b"not probed")
+    assert Path(half["path"]) == (media / "match" / "half.MP4").resolve()
+
+
 def test_registering_the_same_file_twice_reuses_the_entry(
     client: TestClient, media: Path, video: dict
 ) -> None:

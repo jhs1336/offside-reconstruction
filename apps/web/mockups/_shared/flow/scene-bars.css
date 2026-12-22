@@ -1,0 +1,12 @@
+.sb { position: absolute; z-index: 5; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--rule); border-radius: calc(var(--radius) * 1.5); background: var(--panel); color: var(--text); }
+.sb button { border: 0; border-radius: var(--radius); background: none; }
+.sb button:hover { background: var(--hover); }
+.sb-views { top: var(--bars-top, 12px); left: var(--bars-left, 12px); flex-direction: column; }
+.sb-views button { display: grid; justify-items: center; width: 74px; padding: 6px 0 4px; color: var(--dim); font-size: 11.5px; }
+.sb-views svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.sb-views button[aria-pressed='true'] { background: var(--on); color: var(--on-text); }
+.sb-display { bottom: 12px; left: var(--bars-left, 12px); }
+.sb-display button { padding: 4px 11px; }
+.sb-display button[aria-pressed='true']::before { content: '✓ '; }
+.sb-display button[aria-pressed='false'] { color: var(--dim); }
+.sb-select { height: 26px; margin-right: 4px; padding: 0 4px; border: 0; border-radius: calc(var(--radius) * 0.75); background: var(--raised); color: var(--text); }

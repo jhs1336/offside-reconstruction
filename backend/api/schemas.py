@@ -28,6 +28,16 @@ class LocalPathSource(_Model):
 VideoSource = Annotated[LocalPathSource, Field(discriminator="kind")]
 
 
+class VideoFile(_Model):
+    """A video file that can be opened, from the allowed media folders."""
+
+    path: str
+    file_name: str
+    #: Its folder below the allowed one ("" at its top).
+    folder: str
+    size_bytes: int
+
+
 class RegisterVideoRequest(_Model):
     source: VideoSource
 

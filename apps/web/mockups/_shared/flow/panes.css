@@ -1,0 +1,31 @@
+/* Coloured by each mockup: --bg, --panel, --raised, --edge, --text, --dim, --on, --on-text, --focus, --radius. */
+.pn { position: absolute; inset: 0; overflow: hidden; background: var(--edge); }
+.pn-pane { position: absolute; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+.pn-pane[data-hidden] { visibility: hidden; }
+.pn[data-busy] .pn-picture { pointer-events: none; }
+.pn-pane > header { display: flex; flex: none; align-items: center; gap: 2px; height: 34px; padding: 0 4px 0 10px; background: var(--panel); color: var(--text); }
+.pn-pane > header strong { margin-right: auto; font-weight: 600; }
+.pn-picture { flex: 1; min-height: 0; }
+.pn-pane[data-window] { z-index: 6; border-radius: var(--radius); box-shadow: 0 0 0 1px var(--edge), 0 10px 28px rgb(0 0 0 / 35%); }
+.pn-pane[data-window] > header { cursor: grab; touch-action: none; user-select: none; }
+.pn-pane[data-window] > header:active { cursor: grabbing; }
+.pn-icon { display: grid; place-items: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: calc(var(--radius) * 0.6); background: none; color: var(--dim); }
+.pn-icon:hover { background: var(--raised); color: var(--text); }
+.pn-grip { position: absolute; z-index: 2; touch-action: none; }
+.pn-grip[data-x='0'] { right: 14px; left: 14px; height: 7px; }
+.pn-grip[data-y='0'] { top: 14px; bottom: 14px; width: 7px; }
+.pn-grip:not([data-x='0'], [data-y='0']) { width: 15px; height: 15px; }
+.pn-grip[data-x='-1'] { left: 0; }
+.pn-grip[data-x='1'] { right: 0; }
+.pn-grip[data-y='-1'] { top: 0; }
+.pn-grip[data-y='1'] { bottom: 0; }
+.pn-divider { position: absolute; z-index: 3; background: var(--edge); touch-action: none; }
+.pn-divider:hover, .pn-divider:focus-visible { background: var(--focus); outline: 0; }
+
+.pn-switch { display: flex; gap: 8px; }
+.pn-switch > div { display: flex; padding: 2px; border-radius: var(--radius); background: var(--raised); }
+.pn-switch button { height: 26px; padding: 0 12px; border: 0; border-radius: calc(var(--radius) * 0.75); background: none; color: var(--text); }
+.pn-switch button.pn-icon { width: 32px; padding: 0; }
+.pn-switch button:hover:enabled { background: var(--hover); }
+.pn-switch button[aria-pressed='true'] { background: var(--on) !important; color: var(--on-text); }
+.pn-switch button:disabled { color: var(--dim); opacity: 0.6; cursor: not-allowed; }

@@ -1,0 +1,347 @@
+/** One incident: its steps along the top, the pictures in the middle, a bar of details on each side. */
+import { useEffect, useRef, useState } from 'react';
+import type { BodyApproach } from '../../bodies/bodies-api';
+import { updateAnnotations, createIncident } from '../../video/incidents-api';
+import { clock, messageOf, videoName } from '../format';
+import { Frames, MomentDetails, MomentList, MomentPicture } from '../moment/Moment';
+import { useMoment } from '../moment/use-moment';
+import { go, type StepId } from '../route';
+import { Alert, Button, Check, IconButton, Menu, MenuItem, Select, Tips, Working } from '../ui/controls';
+import { Icon } from '../ui/Icon';
+import { BodiesDetails, BodiesList } from './BodiesPanels';
+import { footagePicture, saveData, savePicture } from './export';
+import { Footage } from './Footage';
+import { Matchday } from './Matchday';
+import { OffsideDetails, OffsideList } from './OffsidePanels';
+import { LayoutSwitch, Panes } from './Panes';
+import { PlayersDetails, PlayersList, TeamsDetails, TeamsList } from './PeoplePanels';
+import { PitchDetails, PitchList } from './PitchPanels';
+import { STEPS } from './steps';
+import { VIEWS, type View } from './views';
+import { LINE_COLOURS, useWork, type WorkProps } from './work';
+import { World, type WorldHandle } from './World';
+
+function Process({ work }: WorkProps) {
+  return (
+    <ol className="process" aria-label="Steps">
+      {STEPS.map((s, i) => {
+        const state = work.loaded ? work.stateOf(i) : i === work.at ? 'open' : 'locked';
+        return (
+          <li key={s.id} data-state={state}>
+            <button type="button" aria-label={`${s.name}${state === 'done' ? ', done' : state === 'stale' ? ', out of date' : ''}`} aria-current={i === work.at ? 'step' : undefined} disabled={state === 'locked'} data-tip={state === 'locked' ? `Finish ${STEPS[Math.max(0, i - 1)].name} first` : state === 'stale' ? 'Out of date' : s.question} onClick={() => work.goTo(i)}>
+              <b>{state === 'done' ? <Icon name="check" /> : state === 'stale' ? <Icon name="redo" /> : i + 1}</b>
+              {s.name}
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function ShowMenu({ work }: WorkProps) {
+  const { display: d, show, step } = work;
+  const offside = step.id === 'offside';
+  return (
+    <Menu label="What to show" button={<Icon name="show" />}>
+      {offside ? (
+        <>
+          <Check label="Offside plane" on={d.plane} onChange={(plane) => show({ plane })} />
+          <Check label="Distance" on={d.distance} onChange={(on) => show({ distance: on })} />
+        </>
+      ) : null}
+      <Check label="Player numbers" on={d.numbers} onChange={(numbers) => show({ numbers })} />
+      <Check label="Grass" on={d.grass} onChange={(grass) => show({ grass })} />
+      <Check label="How sure each part is" on={d.unsure} onChange={(unsure) => show({ unsure })} />
+      {d.unsure ? <p className="key"><i style={{ background: '#cbd5e1' }} />Sure<i style={{ background: '#fbb315' }} />Less<i style={{ background: '#dc3c3d' }} />Guessed</p> : null}
+      {offside ? (
+        <div className="swatches" role="group" aria-label="Colour of the line">
+          <span>Line colour</span>
+          {LINE_COLOURS.map(([name, colour]) => <button key={name} type="button" aria-label={name} data-tip={name} aria-pressed={d.lineColour === colour} style={{ background: colour }} onClick={() => show({ lineColour: colour })} />)}
+        </div>
+      ) : null}
+    </Menu>
+  );
+}
+
+/** Where the 3D is seen from. It folds to its icons, and remembers that. */
+function Views({ work }: WorkProps) {
+  const small = work.display.smallViews;
+  return (
+    <div className="bar views" data-small={small || undefined}>
+      <div role="group" aria-label="3D view">
+        {VIEWS.map((v, i) => (
+          <button key={v.id} type="button" aria-label={v.name} aria-pressed={v.id === work.view.id} data-tip={small ? v.name : undefined} data-keys={String(i + 1)} onClick={() => work.setView(v.id)}>
+            <Icon name={v.icon} />{small ? null : v.name}
+          </button>
+        ))}
+      </div>
+      <footer>
+        <ShowMenu work={work} />
+        <IconButton icon={small ? 'wide' : 'narrow'} label={small ? 'Show the names' : 'Only show the icons'} onClick={() => work.show({ smallViews: !small })} />
+      </footer>
+    </div>
+  );
+}
+
+/** Why the bodies (and so the answer) are out of date, and the way to put that right. */
+function StaleNote({ work }: WorkProps) {
+  const { bodies, building, step } = work;
+  if (bodies.stale === null || building || !['bodies', 'offside'].includes(step.id)) return null;
+  const pitch = /calibration/i.test(bodies.stale);
+  return (
+    <div className="stale" role="status">
+      <p>{pitch ? 'The pitch changed' : 'The people changed'} after the bodies were made, so {step.id === 'bodies' ? 'they are' : 'the answer is'} out of date.</p>
+      <button type="button" disabled={work.follow.running !== null} onClick={() => void work.rebuild(bodies.method)}>Rebuild in 3D</button>
+    </div>
+  );
+}
+
+function StepList({ work }: WorkProps) {
+  switch (work.step.id) {
+    case 'pitch': return <PitchList work={work} />;
+    case 'players': return <PlayersList work={work} />;
+    case 'teams': return <TeamsList work={work} />;
+    case 'bodies': return <BodiesList work={work} />;
+    case 'offside': return <OffsideList work={work} />;
+    default: return null;
+  }
+}
+
+export function Workspace({ id, step }: { readonly id: string; readonly step: StepId | null }) {
+  const work = useWork(id, step);
+  const { incident, video, display, show, layout, setLayout, shown, tool, setTool } = work;
+  const moment = work.step.id === 'moment';
+  const [method, setMethod] = useState<BodyApproach | null>(null);
+  const approach = method ?? work.bodies.method;
+  const [result, setResult] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const world = useRef<WorldHandle | null>(null);
+
+  // --- jobs that need no decision start by themselves -------------------------
+  // Finding everyone, then their feet: once for each set of inputs, so that a failure is not tried for ever.
+  const tried = useRef(new Set<string>());
+  const { at, calibration, detections, job, people } = work;
+  const inputs = people.status?.inputs ?? null;
+  const todo =
+    at < 2 || !calibration || job !== null || people.busy ? null
+      : detections === null ? `detect|${calibration.updated_at}`
+        : inputs?.placement === 'boxes' ? `feet|${inputs.detections_created_at}|${inputs.detections_corrected_at}|${inputs.calibration_updated_at}` : null;
+  const { detect } = work;
+  const { findGround } = people;
+  useEffect(() => {
+    if (todo === null || tried.current.has(todo)) return;
+    tried.current.add(todo);
+    void (todo.startsWith('detect') ? detect() : findGround());
+  }, [todo, detect, findGround]);
+
+  // --- the moment, and starting another incident from it -----------------------
+  const chosenFrame = incident?.timing.frame_index ?? null;
+  const { ballPoints } = work.follow;
+  const m = useMoment({
+    video: video.status === 'ready' ? video.video : null,
+    timeline: video.timeline,
+    start: chosenFrame ?? 0,
+    active: moment,
+    ballAt: (f) => {
+      const p = ballPoints?.find((b) => b.frame_index === f);
+      return p ? [p.x, p.y] : null;
+    },
+  });
+  const [starting, setStarting] = useState(false);
+  const takeFrame = async () => {
+    if (m.timeline === null || m.videoId === null) return;
+    setStarting(true);
+    setError(null);
+    try {
+      const from = m.suggested === null ? null : { scan_id: m.suggested.scanId, touch_id: m.suggested.touch.id };
+      const made = await createIncident(m.videoId, m.timeline.pts[m.frame], { note: '', points: [] }, from);
+      go({ screen: 'incident', id: made.id, step: 'pitch' });
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setStarting(false);
+    }
+  };
+  // The note is saved a moment after typing stops. Points marked elsewhere are sent back as they were.
+  const noteTimer = useRef(0);
+  const saveNote = (note: string) => {
+    clearTimeout(noteTimer.current);
+    noteTimer.current = window.setTimeout(() => {
+      const points = (incident?.annotations.points ?? []).map(({ label, x, y }) => ({ label, x, y }));
+      updateAnnotations(id, { note, points }).then(() => setError(null), (err: unknown) => setError(messageOf(err)));
+    }, 600);
+  };
+
+  // --- keys -----------------------------------------------------------------
+  const { setView } = work;
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.target as Element).closest?.('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape') setTool(null);
+      const v = VIEWS[Number(e.key) - 1];
+      if (v && shown !== 'footage') setView(v.id);
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, [shown, setTool, setView]);
+
+  const name = incident ? videoName(incident.video.file_name) : '';
+  const time = incident ? clock(incident.timing.time_s) : '';
+  useEffect(() => {
+    document.title = name ? `${name} ${time}, Offside` : 'Offside';
+    return () => void (document.title = 'Offside');
+  }, [name, time]);
+
+  const file = `${name} ${time.replace(':', '-')}`;
+  const saving = (request: () => Promise<unknown>) => () => {
+    setError(null);
+    request().catch((err: unknown) => setError(messageOf(err)));
+  };
+  const saveFootage = saving(async () => savePicture(await footagePicture(work), file));
+  const save3d = saving(async () => {
+    const picture = world.current?.picture() ?? null;
+    if (picture === null) throw new Error('Show the 3D first.');
+    await savePicture(picture, `${file} 3D`);
+  });
+
+  const small = shown === 'both' && layout.arrange === 'window' && layout.main === '3d';
+  const footage = moment && video.status === 'ready' ? <MomentPicture moment={m} small={small} /> : <Footage work={work} small={small} />;
+  const { scene3d } = work;
+  const offsideStep = work.step.id === 'offside';
+  const view3d = work.has3d && scene3d !== null ? (
+    <World
+      ref={world}
+      scene={scene3d}
+      meshes={work.meshes}
+      teams={work.teams}
+      view={work.view.id}
+      turn={work.view.turn}
+      line={offsideStep ? work.line3d : null}
+      attacker={offsideStep ? work.attacker : null}
+      current={work.current}
+      hover={work.hover}
+      display={display}
+      onPick={work.pick}
+      onHover={work.setHover}
+    />
+  ) : null;
+
+  return (
+    <div className="app" data-left={display.left || undefined} data-right={display.right || undefined} style={{ '--accent': display.lineColour } as React.CSSProperties}>
+      <header className="top">
+        <div className="file">
+          <IconButton icon="back" label="All incidents" onClick={() => go({ screen: 'library' })} />
+          <h1>{name}</h1>
+          <span>{time}</span>
+        </div>
+        <Process work={work} />
+        <Next work={work} approach={approach} onExport={{ footage: saveFootage, scene: save3d, data: () => saveData(work, file) }} onResult={() => setResult(true)} />
+      </header>
+
+      <aside className="side side--left" aria-label={work.step.name}>
+        <div className="ask"><h2>{work.step.name}</h2><p>{work.step.question}</p></div>
+        {work.error !== null ? <section className="section"><Alert tone="bad" title="The incident could not be read"><p>{work.error}</p></Alert></section>
+          : moment ? (video.status === 'unavailable' || video.status === 'error' ? null : <MomentList moment={m} />) : <StepList work={work} />}
+      </aside>
+
+      <main className="main">
+        <div className="tools">
+          <IconButton icon="left" label={display.left ? 'Hide the left bar' : 'Show the left bar'} on={display.left} onClick={() => show({ left: !display.left })} />
+          <LayoutSwitch layout={layout} onLayout={setLayout} shown={shown} ready={work.has3d} />
+          <IconButton icon="right" label={display.right ? 'Hide the right bar' : 'Show the right bar'} on={display.right} onClick={() => show({ right: !display.right })} />
+        </div>
+        <div className="pictures">
+          <Panes
+            layout={layout}
+            onLayout={setLayout}
+            shown={shown}
+            footage={footage}
+            scene={view3d}
+            sceneTools={
+              <>
+                <Select kind="view" label="3D view" value={work.view.id} onChange={(v) => work.setView(v as View)} options={VIEWS.map((v) => [v.id, v.name] as const)} />
+                <ShowMenu work={work} />
+              </>
+            }
+            bars={<Views work={work} />}
+          />
+          <StaleNote work={work} />
+          {error !== null ? <div className="stale" role="alert"><p>{error}</p><button type="button" onClick={() => setError(null)}>Close</button></div> : null}
+        </div>
+        {moment ? <Frames moment={m} chosenFrame={chosenFrame} /> : null}
+      </main>
+
+      <aside className="side side--right" aria-label="Details" data-old={(work.bodies.stale !== null && offsideStep) || undefined} data-busy={(offsideStep && (work.people.busy || work.scene.busy)) || undefined} aria-busy={offsideStep && work.scene.busy} data-tool={tool?.id}>
+        {!work.loaded && work.error === null && !moment ? <section className="section"><Working label="Opening" /></section> : null}
+        {moment && incident !== null ? (
+          video.status === 'ready' ? (
+            <MomentDetails moment={m} chosenFrame={chosenFrame} note={incident.annotations.note} onNote={saveNote} onUse={() => void takeFrame()} busy={starting}>
+              {video.verification?.status === 'mismatch' ? <Alert title="The video file has changed"><p>{video.verification.messages.join(' ')} The saved frame is still used.</p></Alert> : null}
+            </MomentDetails>
+          ) : (
+            <section className="section">
+              {video.status === 'unavailable' || video.status === 'error' ? <Alert title="The video cannot be opened"><p>{video.error} The saved frame still works for every other step.</p></Alert> : <Working label="Opening the video" />}
+            </section>
+          )
+        ) : null}
+        {work.loaded ? (
+          <>
+            {work.step.id === 'pitch' ? <PitchDetails work={work} /> : null}
+            {work.step.id === 'players' ? <PlayersDetails work={work} /> : null}
+            {work.step.id === 'teams' ? <TeamsDetails work={work} /> : null}
+            {work.step.id === 'bodies' ? <BodiesDetails work={work} method={approach} onMethod={setMethod} /> : null}
+            {work.step.id === 'offside' ? <OffsideDetails work={work} /> : null}
+          </>
+        ) : null}
+      </aside>
+      <Tips />
+      {result && scene3d !== null && work.attacker !== null ? <Matchday work={work} onClose={() => setResult(false)} /> : null}
+    </div>
+  );
+}
+/** The one button that goes on, and in the last step what can be done with the answer. */
+function Next({ work, approach, onExport, onResult }: WorkProps & {
+  readonly approach: BodyApproach;
+  readonly onExport: { readonly footage: () => void; readonly scene: () => void; readonly data: () => void };
+  readonly onResult: () => void;
+}) {
+  const { step, pitch, progress, bodies, building, follow, job, people } = work;
+  if (!work.loaded) return <div className="next" />;
+  const on = STEPS[work.at + 1];
+  const main = (text: string, disabled: boolean, act: () => void, tip?: string) => (
+    <div className="next"><Button kind="main" disabled={disabled} tip={tip} onClick={act}>{text}</Button></div>
+  );
+  switch (step.id) {
+    case 'pitch':
+      return main(
+        pitch.saving ? 'Saving' : `Continue to ${on.name}`,
+        !pitch.canSave || pitch.unnamed,
+        () => void (async () => {
+          if (!pitch.unsaved || (await pitch.save())) work.goOn();
+        })(),
+        pitch.unnamed ? 'Say which line each drawing follows first' : undefined,
+      );
+    case 'players':
+      return main(`Continue to ${on.name}`, !progress.detected || job !== null || people.busy, work.goOn);
+    case 'teams':
+      return main(`Continue to ${on.name}`, !progress.attack || people.busy, work.goOn, progress.attack ? undefined : 'Choose who attacks, and which way');
+    case 'bodies':
+      return !progress.bodies || building
+        ? main(building ? 'Rebuilding' : 'Rebuild in 3D', building || follow.running !== null, () => void work.rebuild(approach))
+        : main(`Continue to ${on.name}`, bodies.stale !== null, work.goOn, bodies.stale !== null ? 'Rebuild the bodies first' : undefined);
+    case 'offside':
+      return (
+        <div className="next">
+          <Menu label="Export" plain side="below" button="Export">
+            <MenuItem onClick={onExport.footage}>Footage as a picture</MenuItem>
+            <MenuItem disabled={work.shown === 'footage'} onClick={onExport.scene}>3D as a picture</MenuItem>
+            <MenuItem onClick={onExport.data}>Everything as data (JSON)</MenuItem>
+          </Menu>
+          <Button kind="main" disabled={work.attacker === null || bodies.stale !== null || work.scene.busy} onClick={onResult}>Matchday view</Button>
+        </div>
+      );
+    default:
+      return main(`Continue to ${on.name}`, false, work.goOn);
+  }
+}

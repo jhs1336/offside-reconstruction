@@ -20,8 +20,8 @@ from backend.vision.video import (
     thumbnail,
 )
 
-from .media import MediaAccessError, MediaPathError, resolve_local_path
-from .schemas import FramePtsList, FrameRef, RegisterVideoRequest, VideoDetails, VideoSummary
+from .media import MediaAccessError, MediaPathError, list_video_files, resolve_local_path
+from .schemas import FramePtsList, FrameRef, RegisterVideoRequest, VideoDetails, VideoFile, VideoSummary
 from .video_registry import VideoEntry, VideoNotFoundError, VideoNotReadyError, VideoRegistry
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
@@ -106,6 +106,23 @@ def _parse_time(raw: str) -> Decimal:
     if not seconds.is_finite() or seconds.copy_abs() > _MAX_TIME_S:
         raise HTTPException(_UNPROCESSABLE, "time must be a finite number of seconds.")
     return seconds.quantize(_TIME_QUANTUM)
+
+
+@router.get("")
+def list_videos(request: Request) -> list[VideoFile]:
+    """The video files in the allowed media folders, to choose one to open."""
+    roots = request.app.state.media_roots
+    out = []
+    for path in list_video_files(roots):
+        root = next(r for r in roots if path.is_relative_to(r))
+        folder = path.parent.relative_to(root).as_posix()
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue  # gone since it was listed
+        out.append(VideoFile(path=str(path), file_name=path.name, folder="" if folder == "." else folder,
+                             size_bytes=size))
+    return out
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED)

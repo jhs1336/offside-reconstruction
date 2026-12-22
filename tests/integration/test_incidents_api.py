@@ -147,6 +147,17 @@ def test_stored_frame_is_the_exact_decoded_frame(
     assert len(incident["frame_image"]["pixel_sha256"]) == 64
 
 
+def test_thumbnail_is_a_small_jpeg_of_the_stored_frame(client: TestClient, incident: dict) -> None:
+    response = client.get(f"/api/incidents/{incident['id']}/thumbnail", params={"size": 64})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    small = Image.open(io.BytesIO(response.content))
+    assert max(small.size) == 64
+    width, height = incident["frame_image"]["width"], incident["frame_image"]["height"]
+    assert small.size[0] / small.size[1] == pytest.approx(width / height, abs=0.05)
+    assert client.get("/api/incidents/inc_missing/thumbnail").status_code == 404
+
+
 def test_annotations_are_stored_in_source_pixels(incident: dict) -> None:
     annotations = incident["annotations"]
     assert annotations["note"] == "Pass played by the number 9"

@@ -1,0 +1,79 @@
+.sv {
+  --desk: #d3dfe6;
+  --sheet: #ffffff;
+  --ink: #16324a;
+  --dim: #4c6578;
+  --rule: #9fb3c1;
+  --red: #b22513;
+  display: grid;
+  grid-template: auto auto minmax(220px, 1fr) 40px / minmax(0, 1fr) minmax(0, 1fr) 320px;
+  height: 100%;
+  padding: 14px 14px 0;
+  background: var(--desk);
+  color: var(--ink);
+  /* DIN 1451, the lettering of engineering drawings, ships with Windows. */
+  font: 15px/1.4 Bahnschrift, Barlow, 'DIN Alternate', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.sv :focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
+.sv > :not(nav) { min-width: 0; background: var(--sheet); }
+.sv h2 { font-size: 16px; font-weight: 600; }
+.sv button { padding: 5px 12px; border: 1px solid var(--ink); background: none; }
+.sv button:hover:enabled { background: #e2ebf0; }
+
+.sv-head { display: flex; grid-column: 1 / -1; align-items: baseline; gap: 20px; padding: 18px 24px 0; border: 2px solid var(--ink); border-bottom: 0; }
+.sv-head h1 { font-size: 34px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.15; }
+.sv-head p { margin-right: auto; color: var(--dim); font-size: 17px; }
+
+.sv-top { grid-column: 1 / -1; padding: 0 24px 8px; border: solid var(--ink); border-width: 0 2px 1px; }
+.sv-elevation { position: relative; width: 100%; }
+.sv-elevation svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sv-dim line { stroke: var(--ink); }
+.sv-dim text { fill: var(--ink); }
+.sv-dim--main line { stroke: #d1341f; }
+.sv-dim--main text { fill: var(--red); font-weight: 600; paint-order: stroke; stroke: var(--sheet); stroke-width: 0.1; }
+.sv-tag { cursor: pointer; }
+.sv-tag text { fill: var(--dim); }
+.sv-tag:hover text, .sv-tag[data-selected] text { fill: var(--ink); font-weight: 600; text-decoration: underline; }
+.sv-tag[data-selected] text { text-decoration: none; }
+
+.sv-plate { display: grid; grid-template-rows: auto minmax(0, 1fr); border: solid var(--ink); border-width: 0 1px 2px 2px; }
+.sv-plate + .sv-plate { border-left-width: 0; }
+.sv-plate header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px 8px 24px; }
+.sv-plate + .sv-plate header { padding-left: 14px; }
+.sv-plate header div { display: flex; align-items: center; }
+.sv-plate header span { padding: 0 10px; }
+.sv-plate header button { padding: 3px 9px; border: 0; white-space: nowrap; }
+.sv-plate header [aria-pressed='true'] { background: var(--ink) !important; color: #fff; }
+.sv-plate header button:disabled { opacity: 0.4; }
+.sv-picture { min-height: 0; overflow: hidden; }
+
+.sv-schedule { overflow: auto; padding: 10px 24px 14px 18px; border: solid var(--ink); border-width: 0 2px 2px 0; }
+.sv-schedule table { width: 100%; margin-bottom: 14px; }
+.sv-schedule th { font-weight: 400; text-align: left; }
+.sv-schedule td { text-align: right; }
+.sv-schedule thead th { padding-bottom: 5px; color: var(--dim); font-size: 14px; }
+.sv-schedule thead th:not(:first-child) { text-align: right; }
+.sv-schedule tbody :is(th, td) { padding: 5px 0; border-top: 1px solid var(--rule); }
+.sv-schedule th button { padding: 0; border: 0; }
+.sv-schedule th button:hover { background: none; text-decoration: underline; }
+.sv-schedule [data-selected] :is(th, td) { color: var(--red); font-weight: 600; }
+.sv-schedule h2 { margin-bottom: 10px; }
+.sv-schedule p { color: var(--dim); }
+
+.sv-sheets { display: flex; grid-column: 1 / -1; align-items: start; }
+.sv-sheets button { margin-top: -2px; padding: 6px 20px 7px; border: 2px solid transparent; border-top-color: var(--ink); }
+.sv-sheets [aria-current] { border-color: var(--ink); border-top-color: var(--sheet); background: var(--sheet) !important; font-weight: 600; }
+.sv-sheets span { margin-left: auto; padding: 6px 4px; color: var(--dim); }
+.sv .scene-distance { padding: 0 6px; background: var(--sheet); color: var(--red); font-size: 17px; font-weight: 600; }
+
+@media (max-width: 1100px) {
+  .sv { grid-template: none / minmax(0, 1fr); height: auto; padding: 26px 8px 8px; }
+  .sv-head { flex-wrap: wrap; gap: 8px 14px; padding: 14px; }
+  .sv-top { overflow-x: auto; padding: 0 14px 8px; }
+  .sv-elevation { min-width: 860px; }
+  .sv-plate, .sv-plate + .sv-plate, .sv-schedule { border-width: 0 2px 1px; }
+  .sv-plate header { flex-wrap: wrap; }
+  .sv-picture { aspect-ratio: 16 / 9; }
+  .sv-sheets { flex-wrap: wrap; border-top: 2px solid var(--ink); }
+}

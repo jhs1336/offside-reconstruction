@@ -15,7 +15,7 @@ SAM 3D Body is optional too: without it, or without access to its gated checkpoi
 
 ## Libraries (installed, not included)
 
-The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugging Face transformers (Apache-2.0), timm (Apache-2.0, needed only for the T-DEED spotter), OpenCV (Apache-2.0), ONNX Runtime with DirectML (MIT), PyAV (BSD-3-Clause), FastAPI (MIT), NumPy and SciPy (BSD-3-Clause), and on the web side React and three.js (MIT). See each package's metadata for its exact terms.
+The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugging Face transformers (Apache-2.0), timm (Apache-2.0, needed only for the T-DEED spotter), OpenCV (Apache-2.0), ONNX Runtime with DirectML (MIT), PyAV (BSD-3-Clause), FastAPI (MIT), NumPy and SciPy (BSD-3-Clause), and on the web side React and three.js (MIT) and the Archivo typeface (SIL Open Font License 1.1). See each package's metadata for its exact terms.
 
 ## Models
 

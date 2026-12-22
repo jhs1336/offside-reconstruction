@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import os
 from fractions import Fraction
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request, status
+import numpy as np
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
+from PIL import Image
 
 from backend.vision.video import (
     FrameDecodeError,
@@ -20,6 +23,7 @@ from backend.vision.video import (
     encode_image,
     fingerprint_file,
     pixel_sha256,
+    thumbnail,
 )
 
 from .incident_models import (
@@ -194,6 +198,22 @@ def incident_frame(incident_id: str, request: Request) -> FileResponse:
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
     return FileResponse(path, media_type="image/png")
+
+
+@router.get("/{incident_id}/thumbnail", response_class=Response)
+def incident_thumbnail(
+    incident_id: str, request: Request, size: Annotated[int, Query(ge=16, le=1024)] = 480
+) -> Response:
+    """The stored frame as a JPEG whose longer side is at most ``size`` pixels."""
+    try:
+        path = _store(request).frame_path(incident_id)
+    except IncidentNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
+    with Image.open(path) as image:
+        small = thumbnail(np.asarray(image.convert("RGB")), size)
+    # A stored frame never changes.
+    return Response(encode_image(small.image, "jpeg", 82), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.put("/{incident_id}/annotations")

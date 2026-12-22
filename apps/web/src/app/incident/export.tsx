@@ -1,0 +1,95 @@
+/** Saving what is on screen: the footage and the 3D as pictures, and the whole scene as data. */
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { incidentFrameUrl } from '../../video/incidents-api';
+import { finalSceneUrl } from '../../world/scene-api';
+import { distance } from '../format';
+import { badgeOf } from '../people';
+import { boxOf, distanceAt, Layers, numbered } from './Footage';
+import { drawTag } from './tags';
+import type { Work } from './work';
+
+function download(url: string, name: string): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+}
+export function savePicture(canvas: HTMLCanvasElement, name: string): Promise<void> {
+  return new Promise((done, fail) =>
+    canvas.toBlob((blob) => {
+      if (blob === null) {
+        fail(new Error('The picture could not be made.'));
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      download(url, `${name}.png`);
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      done();
+    }, 'image/png'),
+  );
+}
+
+const load = (src: string) =>
+  new Promise<HTMLImageElement>((done, fail) => {
+    const image = new Image();
+    image.onload = () => done(image);
+    image.onerror = () => fail(new Error('The frame could not be read.'));
+    image.src = src;
+  });
+const dataUrl = async (src: string): Promise<string> => {
+  const blob = await (await fetch(src)).blob();
+  return new Promise((done, fail) => {
+    const reader = new FileReader();
+    reader.onload = () => done(reader.result as string);
+    reader.onerror = () => fail(new Error('The frame could not be read.'));
+    reader.readAsDataURL(blob);
+  });
+};
+
+/** The frame with the open step's drawing on it, apart from the screen: however small it is shown there. */
+function drawing(work: Work): SVGSVGElement {
+  const { width, height } = work;
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  flushSync(() =>
+    root.render(
+      <svg xmlns="http://www.w3.org/2000/svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+        <image href={incidentFrameUrl(work.id)} width={width} height={height} />
+        <Layers work={work} u={width / 1100} id="export" />
+      </svg>,
+    ),
+  );
+  const svg = host.firstElementChild!.cloneNode(true) as SVGSVGElement;
+  root.unmount();
+  return svg;
+}
+
+/** The whole frame with what is drawn on it, at the video's own size. */
+export async function footagePicture(work: Work): Promise<HTMLCanvasElement> {
+  const { width, height } = work;
+  // An image cannot load other images: those inside the drawing are written into it.
+  const copy = drawing(work);
+  for (const image of copy.querySelectorAll('image')) image.setAttribute('href', await dataUrl(image.getAttribute('href')!));
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml' }));
+  const canvas = document.createElement('canvas');
+  [canvas.width, canvas.height] = [width, height];
+  const ctx = canvas.getContext('2d')!;
+  try {
+    ctx.drawImage(await load(url), 0, 0, width, height);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  const k = width / 1000;
+  if (['players', 'teams', 'bodies', 'offside'].includes(work.step.id)) {
+    for (const p of numbered(work)) {
+      const b = boxOf(work, p.key);
+      if (b) drawTag(ctx, b.x + b.w / 2, b.y - 5 * k, badgeOf(p), work.paint(p), k, p.key === work.current);
+    }
+  }
+  const at = work.step.id === 'offside' && work.display.plane && work.display.distance ? distanceAt(work, (x, y) => [x, y], [width, height]) : null;
+  if (at && work.attacker) drawTag(ctx, at[0], at[1] + 20 * k, distance(work.attacker.margin_m), { fill: work.display.lineColour, ink: '#17130a' }, 1.25 * k);
+  return canvas;
+}
+
+export const saveData = (work: Work, name: string) => download(finalSceneUrl(work.id), `${name}.json`);
