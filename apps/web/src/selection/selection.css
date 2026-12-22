@@ -394,6 +394,65 @@
   color: #ffd54f;
 }
 
+.offside__shown {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border-left: 4px solid #ffd54f;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 5%);
+}
+
+.offside__shown[data-classification='offside_position'] {
+  border-left-color: #ff8a80;
+}
+
+.offside__shown[data-classification='onside_position'] {
+  border-left-color: #80cbc4;
+}
+
+.offside__verdict {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
+
+.offside__badge {
+  font-weight: 600;
+}
+
+.offside__figures {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.offside__figures dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: right;
+}
+
+.offside__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.offside__table th {
+  font-weight: 400;
+  text-align: left;
+}
+
+.offside__table td {
+  padding-left: 8px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
 .offside__tag {
   margin-left: 6px;
   padding: 1px 6px;

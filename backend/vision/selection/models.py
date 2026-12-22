@@ -81,6 +81,8 @@ class ScenePerson(_Model):
     #: One-sigma error in the worst direction (m); ``None``: not known (a
     #: box without ground positions, or a click).
     uncertainty_m: float | None = None
+    #: The whole one-sigma covariance (m^2, ``x`` then ``z``), when known.
+    covariance_m2: tuple[Point2, Point2] | None = None
     #: The feet ``ground_positions`` saw (``method == "feet"``): each one's
     #: pitch point (the ground under it).
     feet: list[FootPosition] = []

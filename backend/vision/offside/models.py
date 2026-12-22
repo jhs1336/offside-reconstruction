@@ -1,6 +1,7 @@
-"""What the offside calculation works from, at the moment the ball is
-played: the attack, the opponents in order, the second-last of them, and
-the ball.
+"""The offside calculation's inputs and result, at the moment the ball is
+played: the attack, the opponents in order, the second-last of them and the
+ball (``OffsideInputs``); and the boundary they set, each attacker's margin
+to it and how sure that is (``OffsideResult``).
 
 **Attack coordinates.** Everything along the pitch is measured on one axis,
 ``attack_x_m``, which always grows towards the goal being attacked,
@@ -11,8 +12,9 @@ its centre (``attack.AttackFrame``). So "nearer the opponents' goal line"
 is always "a larger ``attack_x_m``". World points stay in the scene's world
 frame (metres, ``y`` up).
 
-Nothing here is an offside decision: the boundary and the attackers'
-margins are worked out from these.
+A **margin** is a position minus the boundary: positive beyond it (nearer
+the goal line), zero level, negative behind. It is an estimate of an offside
+*position* from one camera, not of an offence.
 """
 
 from __future__ import annotations
@@ -99,8 +101,12 @@ class OpponentPosition(_Model):
     #: Where they stand (feet), on the same axis: how far the body part
     #: reaches beyond it is the difference.
     feet_attack_x_m: float
-    #: One sigma of ``attack_x_m`` (m), as far as it is known.
+    #: One sigma of ``attack_x_m`` (m), as far as it is known: of where they
+    #: stand, and of the deciding body part from there. The calibration's
+    #: error is not in it (it moves everyone).
     sigma_m: float
+    sigma_position_m: float
+    sigma_pose_m: float
     #: Place from the goal line among the opponents in view (1: nearest).
     rank: int
     notes: list[str] = []
@@ -187,3 +193,116 @@ class OffsideInputs(_Model):
 
     def opponent(self, key: str) -> OpponentPosition | None:
         return next((o for o in self.opponents if o.key == key), None)
+
+
+# --- the boundary and the margins ---------------------------------------------------
+
+
+class OffsideLine(_Model):
+    """The offside boundary: the vertical plane across the pitch, square to
+    its length, through the ball or the second-last opponent, whichever is
+    nearer the attacked goal line."""
+
+    attack_x_m: float
+    #: The plane is every world point with this ``x``.
+    world_x_m: float
+    goal_distance_m: float
+    set_by: Literal["ball", "second_last_opponent"]
+    #: The opponent's key (``None``: the ball).
+    key: str | None
+    #: The point it goes through.
+    point_m: Vector3
+    #: The two it was chosen from (``None``: not known).
+    ball_attack_x_m: float | None
+    second_last_attack_x_m: float | None
+    #: Both were known. When one is missing the real boundary is this one
+    #: or nearer the goal line, never further from it: someone behind it is
+    #: behind the real one, but being beyond it proves nothing.
+    complete: bool
+    reason: str
+
+
+#: What can be wrong in a margin (``uncertainty``).
+ErrorSource = Literal["pitch_calibration", "camera_model", "player_localization", "pose_estimation",
+                      "ball_localization", "contact_time"]
+#: Where the size of an error comes from: ``measured`` on annotated or
+#: tracked footage; ``partly``: some of it; ``assumed``: a choice.
+ErrorBasis = Literal["measured", "partly", "assumed"]
+
+
+class ErrorComponent(_Model):
+    source: ErrorSource
+    #: What one sigma of it does to the margin (m).
+    sigma_m: float
+    basis: ErrorBasis
+    detail: str
+
+
+class MarginUncertainty(_Model):
+    #: One sigma of the margin (m), and the half-width of the range it is
+    #: compared with: 1.96 sigmas, 95% if the errors are as modelled.
+    sigma_m: float
+    range_m: float
+    #: Largest first.
+    components: list[ErrorComponent]
+    #: How fast the margin changes at this moment (m/s): what choosing
+    #: another frame does. ``None``: the players' motion is not known, or
+    #: the ball sets the boundary.
+    rate_m_s: float | None = None
+
+
+class PartMargin(_Model):
+    """The point of one body part nearest the goal line."""
+
+    point: EligiblePoint
+    margin_m: float
+
+
+#: ``offside_position``: beyond the boundary by more than the uncertainty;
+#: ``onside_position``: behind it by more than that, or in their own half;
+#: ``indeterminate``: neither can be said.
+Classification = Literal["offside_position", "onside_position", "indeterminate"]
+
+
+class AttackerMargin(_Model):
+    key: str
+    team: TeamId | None
+    goalkeeper: bool
+    #: Why they count as an attacker.
+    reason: str
+    #: Selected as an attacker who may be offside (by the system or the user).
+    selected: bool
+    geometry: GeometrySource
+    points: int
+    #: The margin of their most forward eligible point (``leading``).
+    margin_m: float
+    leading: PartMargin
+    #: Each eligible body part's most forward point, the leading one first.
+    parts: list[PartMargin]
+    #: How far their arms, which do not count, reach beyond the leading
+    #: point (m; ``None``: they do not).
+    arm_beyond_m: float | None
+    #: Where they stand, minus the boundary: what comparing feet would give.
+    feet_margin_m: float
+    sigma_position_m: float
+    sigma_pose_m: float
+    uncertainty: MarginUncertainty
+    #: The chance that the margin is positive if the errors are as modelled
+    #: and independent (``None``: the boundary is incomplete).
+    chance_beyond: float | None
+    classification: Classification
+    #: Why, in words.
+    explanation: str
+    notes: list[str] = []
+
+
+class OffsideResult(_Model):
+    schema_version: Literal[1] = SCHEMA_VERSION
+    #: ``None``: neither the ball nor a second-last opponent.
+    line: OffsideLine | None
+    #: The attacking team without the passer, most forward first.
+    attackers: list[AttackerMargin] = []
+    #: People in the attacking team left out for standing off the pitch.
+    off_pitch: list[str] = []
+    #: What the result rests on, where that is an assumption.
+    cautions: list[str] = []

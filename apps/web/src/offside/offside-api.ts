@@ -4,8 +4,8 @@ import type { TeamId } from '../teams/teams-api';
 import type { BodyApproach } from '../bodies/bodies-api';
 
 /**
- * What the offside boundary is worked out from, as the backend calculates it
- * (`backend.vision.offside`). Positions along the pitch are `attack_x_m`:
+ * The offside boundary, what it is worked out from and the attackers'
+ * margins to it, as the backend calculates them (`backend.vision.offside`). Positions along the pitch are `attack_x_m`:
  * metres growing towards the goal attacked, whichever end that is.
  */
 
@@ -41,6 +41,8 @@ export interface OpponentPosition {
   readonly beyond_goal_line: boolean;
   readonly feet_attack_x_m: number;
   readonly sigma_m: number;
+  readonly sigma_position_m: number;
+  readonly sigma_pose_m: number;
   readonly rank: number;
   readonly notes: readonly string[];
 }
@@ -98,10 +100,95 @@ export interface OffsideInputs {
   readonly warnings: readonly string[];
 }
 
+/** The boundary: a vertical plane at the ball or the second-last opponent, whichever is nearer the goal line. */
+export interface OffsideLine {
+  readonly attack_x_m: number;
+  /** Where the plane is along the pitch in the world frame. */
+  readonly world_x_m: number;
+  readonly goal_distance_m: number;
+  readonly set_by: 'ball' | 'second_last_opponent';
+  readonly key: string | null;
+  readonly point_m: Vector3;
+  readonly ball_attack_x_m: number | null;
+  readonly second_last_attack_x_m: number | null;
+  /** False: one of the two is not known, and the boundary may be nearer the goal line. */
+  readonly complete: boolean;
+  readonly reason: string;
+}
+
+export type ErrorSource =
+  | 'pitch_calibration'
+  | 'camera_model'
+  | 'player_localization'
+  | 'pose_estimation'
+  | 'ball_localization'
+  | 'contact_time';
+
+export interface ErrorComponent {
+  readonly source: ErrorSource;
+  readonly sigma_m: number;
+  readonly basis: 'measured' | 'partly' | 'assumed';
+  readonly detail: string;
+}
+
+export interface MarginUncertainty {
+  readonly sigma_m: number;
+  /** Half-width of the 95% range. */
+  readonly range_m: number;
+  /** Largest first. */
+  readonly components: readonly ErrorComponent[];
+  /** How fast the margin changes (m/s). */
+  readonly rate_m_s: number | null;
+}
+
+export interface PartMargin {
+  readonly point: EligiblePoint;
+  readonly margin_m: number;
+}
+
+export type Classification = 'offside_position' | 'onside_position' | 'indeterminate';
+
+export interface AttackerMargin {
+  readonly key: string;
+  readonly team: TeamId | null;
+  readonly goalkeeper: boolean;
+  readonly reason: string;
+  /** Chosen as an attacker in the selection. */
+  readonly selected: boolean;
+  readonly geometry: 'mesh' | 'joints' | 'ground';
+  readonly points: number;
+  /** Positive: beyond the boundary. */
+  readonly margin_m: number;
+  readonly leading: PartMargin;
+  /** Each part's most forward point, the most forward part first. */
+  readonly parts: readonly PartMargin[];
+  /** How much further an arm reaches (it does not count). */
+  readonly arm_beyond_m: number | null;
+  readonly feet_margin_m: number;
+  readonly sigma_position_m: number;
+  readonly sigma_pose_m: number;
+  readonly uncertainty: MarginUncertainty;
+  readonly chance_beyond: number | null;
+  readonly classification: Classification;
+  readonly explanation: string;
+  readonly notes: readonly string[];
+}
+
+export interface OffsideResult {
+  readonly schema_version: 1;
+  readonly line: OffsideLine | null;
+  /** Most forward first. */
+  readonly attackers: readonly AttackerMargin[];
+  readonly off_pitch: readonly string[];
+  readonly cautions: readonly string[];
+}
+
 export interface OffsideStatus {
   readonly state: 'ready' | 'unavailable';
   readonly reason: string | null;
   readonly inputs: OffsideInputs | null;
+  /** Null while the attack is not chosen. */
+  readonly result: OffsideResult | null;
 }
 
 /** Measured on the best current bodies (hybrid, then appearance, then geometric). */

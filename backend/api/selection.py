@@ -308,9 +308,10 @@ def _add_tracks(store: IncidentStore, ctx: Context) -> None:
         ctx.player_tracks, ctx.track_positions = tracks, positions
 
 
-def _tracked_ground(ctx: Context) -> dict[str, GroundPosition]:
-    """Each detection's tracked ground position at the incident frame (its
-    track's observation there has its box)."""
+def tracks_of_people(ctx: Context) -> dict[int, str]:
+    """The track of each detection it can be told for (its observation at the
+    incident frame has the detection's box): track ID to detection ID.
+    Empty without tracked ground positions."""
     if ctx.player_tracks is None or ctx.track_positions is None:
         return {}
     fi = ctx.player_tracks.incident_frame_index
@@ -322,6 +323,15 @@ def _tracked_ground(ctx: Context) -> dict[str, GroundPosition]:
             overlap = iou(np.array([box.as_list()]), np.array([o.detection.box.as_list()]))[0, 0]
             if overlap >= MATCH_IOU:
                 track_of[o.track_id] = o.detection.id
+    return track_of
+
+
+def _tracked_ground(ctx: Context) -> dict[str, GroundPosition]:
+    """Each detection's tracked ground position at the incident frame."""
+    track_of = tracks_of_people(ctx)
+    if not track_of:
+        return {}
+    fi = ctx.player_tracks.incident_frame_index
     return {track_of[p.track_id]: p.position for p in ctx.track_positions.result.positions
             if p.frame_index == fi and p.track_id in track_of}
 
@@ -352,14 +362,16 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
         feet = list(g.feet) if g is not None and g.method == "feet" else []
         if g is not None:
             image, pitch, method, sigma = g.image, g.pitch_m, g.method, g.uncertainty_m
+            covariance = g.covariance_m2
         else:
+            covariance = None
             image, method, sigma = d.box.bottom_centre, "box", None
             pitch = _pitch(ctx.projector, image)
         auto_pitch, source = None, "automatic"
         if d.id in placed:
             auto_pitch, image, source, method, sigma = pitch, placed[d.id].image, "corrected", "clicked", None
             pitch = _pitch(ctx.projector, image)
-            feet = []
+            feet, covariance = [], None
         if pitch is None:
             warnings.append(f"{d.id} could not be put on the pitch (above the horizon); it is left out.")
             continue
@@ -369,7 +381,7 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
             team=m.team if m else None, team_source=m.source if m else "automatic",
             automatic_team=m.automatic_team if m else None, team_uncertain=bool(m and m.uncertain),
             image=tuple(image), pitch_m=pitch, method=method, placement_source=source,
-            automatic_pitch_m=auto_pitch, uncertainty_m=sigma, feet=feet, airborne=airborne,
+            automatic_pitch_m=auto_pitch, uncertainty_m=sigma, covariance_m2=covariance, feet=feet, airborne=airborne,
             airborne_height_m=lifted))
     for a in ctx.record.people:
         pitch = _pitch(ctx.projector, a.image)

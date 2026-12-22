@@ -15,6 +15,7 @@ import { BALL_KEY, membersByKey, peopleByKey, pickAt, ROLE_KEYS } from './select
 import { SelectionOverlay } from './SelectionOverlay';
 import { AttackSection, BallInspector, PersonInspector, RoleLists, type Tool } from './SelectionPanel';
 import { useSelection } from './use-selection';
+import { MarginPanel } from '../offside/MarginPanel';
 import { OffsidePanel } from '../offside/OffsidePanel';
 import { useOffside } from '../offside/use-offside';
 import { useWorldScene } from '../world/use-world';
@@ -243,13 +244,14 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               world={world.scene}
               reprojection={world.reprojection}
               frameSrc={src}
+              plane={offside.result?.line?.world_x_m ?? null}
             />
           ) : (
             <p className="frame-panel__note">{state.busy ? 'Placing the people…' : ''}</p>
           )}
           <p className="frame-panel__note">
             The same people and ball in 3D, in the world frame (metres, x along the pitch from the left goal line,
-            y up), with the goals and the recording camera. Drag to orbit, scroll to zoom. “Video camera” looks
+            y up), with the goals, the recording camera and the offside boundary (yellow). Drag to orbit, scroll to zoom. “Video camera” looks
             through the recording camera (its rotation, focal length and lens): fade the video in over it to compare,
             and turn on Reprojection to see each 3D joint against the player’s 2D landmark.
           </p>
@@ -294,6 +296,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
                 onTool={setTool}
               />
             ) : null}
+            <MarginPanel offside={offside} people={people} selectedKey={selectedKey} onSelect={choose} />
             <OffsidePanel
               incidentId={incident.id}
               offside={offside}
@@ -310,7 +313,7 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
                   ? 'the ball'
                   : `${selection.line.by === 'only_opponent' ? 'the only opponent in view' : 'the second-last opponent'} (${selection.line.key})`}{' '}
                 at x {selection.line.x_m.toFixed(1)} m, by where feet are, with a {selection.settings.margin_m} m
-                margin. This is not the offside line.
+                margin. The offside boundary above is measured on the bodies instead.
               </p>
             ) : null}
             {selection.warnings.length > 0 || status.lost > 0 ? (

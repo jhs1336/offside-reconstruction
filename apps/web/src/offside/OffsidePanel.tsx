@@ -166,7 +166,6 @@ export function OffsidePanel({
               {w}
             </p>
           ))}
-          <p className="selection__note">Not an offside decision: the line and the attackers’ margins are not worked out yet.</p>
         </>
       )}
     </section>

@@ -38,6 +38,18 @@ def test_offside_inputs(client: TestClient) -> None:  # noqa: F811
     assert [o["goal_distance_m"] for o in r["opponents"][:2]] == [0, 0]
     assert {o["geometry"] for o in r["opponents"]} == {"ground"} and r["ball"] is None
     frame = client.get(base).json()["timing"]
+    # The boundary is the second-last opponent's, the blue team's margins are measured from it.
+    line, attackers = status["result"]["line"], status["result"]["attackers"]
+    assert line["set_by"] == "second_last_opponent" and not line["complete"]  # no ball
+    assert line["world_x_m"] == pytest.approx(105 - line["attack_x_m"]) or line["world_x_m"] == pytest.approx(-line["attack_x_m"])
+    blues = {k for k, p in people.items() if p["team"] == 1 - red}
+    assert attackers and {a["key"] for a in attackers} <= blues
+    margins = [a["margin_m"] for a in attackers]
+    assert margins == sorted(margins, reverse=True)
+    for a in attackers:
+        u = a["uncertainty"]
+        assert u["range_m"] > 0 and u["sigma_m"] ** 2 == pytest.approx(sum(c["sigma_m"] ** 2 for c in u["components"]), rel=0.01)
+        assert a["chance_beyond"] is None and a["classification"] != "offside_position"
     assert r["moment"] == {"frame_index": frame["frame_index"], "time_s": frame["time_s"]}
 
     # How many opponents are out of the frame, said by the user.
@@ -64,6 +76,8 @@ def test_offside_inputs(client: TestClient) -> None:  # noqa: F811
     high = client.get(f"{base}/offside").json()["inputs"]["ball"]
     assert low["height_m"] == pytest.approx(0.11) and high["height_m"] == pytest.approx(2.0)
     assert high["state"] == "airborne" and high["centre_attack_x_m"] != pytest.approx(low["centre_attack_x_m"], abs=0.05)
+    lined = client.get(f"{base}/offside").json()["result"]["line"]
+    assert lined["complete"] and lined["attack_x_m"] == max(lined["ball_attack_x_m"], lined["second_last_attack_x_m"])
     assert high["on_ground_attack_x_m"] == pytest.approx(low["centre_attack_x_m"], abs=0.02)
 
     # With bodies, their eligible parts are measured (the stand-in's box has no known arms: its landmarks).

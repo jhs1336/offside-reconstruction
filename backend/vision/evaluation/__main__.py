@@ -142,6 +142,11 @@ the frame (``final_scene_report``).
 ``arm-boundary`` works out again which vertices of the body model are arm,
 for offside, and compares them with the stored ones (``arm_boundary``).
 
+    uv run python -m backend.vision.evaluation offside-errors calibration|bodies|incidents [--report FILE]
+
+``offside-errors`` measures the errors the offside margin's uncertainty is
+made of, and lists the margins of the saved incidents (``offside_errors``).
+
     uv run python -m backend.vision.evaluation pass-detection [--split valid|test] [--ball tracker|truth]
         [--stage a|ab] [--rule trajectory|interaction|combined] [--tolerance N] [--settings K=V,...]
         [--sweep "K=A,B;K2=C,D"] [--fit] [--build-poses] [--dump FILE] [--report FILE]
@@ -318,9 +323,12 @@ def main(argv: list[str] | None = None) -> int:
     from .arm_boundary import add_parser as _arm_boundary_parser
 
     _arm_boundary_parser(sub)
+    from .offside_errors import add_parser as _offside_errors_parser
+
+    _offside_errors_parser(sub)
     args = parser.parse_args(argv)
     if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies", "body-confidence",
-                        "ball-height", "final-scenes", "arm-boundary"):
+                        "ball-height", "final-scenes", "arm-boundary", "offside-errors"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

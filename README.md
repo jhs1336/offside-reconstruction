@@ -701,22 +701,30 @@ Details and results on the saved incidents: [`docs/experiments/final-scene.md`](
 
 ## Offside analysis
 
-[`backend/vision/offside`](./backend/vision/offside) works out what the offside boundary depends on, at the frame the ball is played. It is a calculation of its own, separate from the 3D viewer:
+[`backend/vision/offside`](./backend/vision/offside) works out the offside boundary and each attacker's margin to it, at the frame the ball is played. It is a calculation of its own, separate from the 3D viewer:
 
 - **The attack**: the selection's attacking team and direction (suggested, or chosen by the user), and one axis that always grows towards the goal attacked.
 - **The second-last opponent**: every opponent, goalkeeper included, is measured at the part of their 3D body nearest that goal line, without the arms below the armpit, and sorted. People standing off the pitch are left out unless the user sets them as defenders. When the goal and its goalkeeper are out of the frame, one opponent is assumed to be behind everyone in view; the user can correct how many.
 - **The ball**: at its reconstructed height, on the same axis, and how far ahead of or behind the second-last opponent it is.
+- **The boundary**: at the ball or the second-last opponent, whichever is nearer the goal line.
+- **The margin**: for each attacker, every eligible body part against the boundary, in centimetres (positive: beyond it). The head, trunk, pelvis, legs and feet count, the arms do not.
+- **The uncertainty**: a ± for every margin, broken down by source (calibration, camera, where people stand, body reconstruction, ball, moment of the pass). A margin smaller than its uncertainty is called *indeterminate*: `+8 cm ± 15 cm` is not an offside position.
 
-It needs detections, a calibration and teams. Without current 3D bodies people are measured where they stand, which is less accurate and marked so. The offside line, the attackers' margins and a decision are not worked out yet. The Offside selection view shows the result.
+It needs detections, a calibration and teams. Without current 3D bodies people are measured where they stand, which is less accurate and marked so. Without the ball the boundary is a lower limit, and nobody is called offside. The Offside selection view shows the result, with the boundary as a plane in 3D. It is a geometric estimate of a position, not a decision that an offence happened.
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/incidents/{id}/offside[?approach=auto\|none\|appearance\|geometric\|hybrid]` | The attack, the ranked opponents, the second-last and the ball |
+| `GET /api/incidents/{id}/offside[?approach=auto\|none\|appearance\|geometric\|hybrid]` | The attack, the ranked opponents, the second-last and the ball (`inputs`); the boundary, the margins and their uncertainty (`result`) |
 | `PUT` / `DELETE /api/incidents/{id}/selection/opponents-out-of-view` | How many opponents are out of the frame: `{"count": 1}` |
 
 ```powershell
 # Check the arm boundary against the body model (needs SAM 3D Body's weights)
 uv run --no-sync python -m backend.vision.evaluation arm-boundary
+# How far two people's distance is off through the calibration (needs SoccerNet's calibration data)
+uv run --no-sync python -m backend.vision.evaluation offside-errors calibration --split test
+# The same people by different body reconstructions, and the margins on the saved incidents
+uv run --no-sync python -m backend.vision.evaluation offside-errors bodies
+uv run --no-sync python -m backend.vision.evaluation offside-errors incidents
 ```
 
 The rules, choices and results are in [`docs/experiments/offside-analysis.md`](./docs/experiments/offside-analysis.md).

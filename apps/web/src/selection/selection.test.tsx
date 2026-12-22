@@ -4,16 +4,17 @@ import type { IncidentRecord } from '../video/incidents-api';
 import { sceneBall, sceneFigures, scenePitch, sourceCameraView, yawOfFacing, yawTowards } from '../scene/incident-scene';
 import type { OffsideSelection, ScenePerson, SelectionMember, SelectionStatus } from './selection-api';
 import type { BallReconstruction, WorldObject, WorldScene } from '../world/world-api';
-import type { OffsideInputs, OpponentPosition } from '../offside/offside-api';
+import type { AttackerMargin, OffsideInputs, OffsideResult, OpponentPosition } from '../offside/offside-api';
 import { BALL_KEY, byRole, pickAt, ROLE_COLOUR } from './selection';
+import { chanceText, plusMinusCm, signedCm } from '../offside/margins';
 import { SelectionOverlay } from './SelectionOverlay';
 import { SelectionEditor } from './SelectionView';
 
 // WebGL is not available in jsdom: the 3D scene is a list of its objects,
 // each a button that picks it, as a click in the scene would.
 vi.mock('../scene/IncidentScene', () => ({
-  IncidentScene: ({ selection, onPick }: { selection: OffsideSelection; onPick: (key: string) => void }) => (
-    <div aria-label="3D scene">
+  IncidentScene: ({ selection, onPick, plane }: { selection: OffsideSelection; onPick: (key: string) => void; plane: number | null }) => (
+    <div aria-label="3D scene" data-plane={plane}>
       {selection.people.map((p) => (
         <button key={p.key} type="button" onClick={() => onPick(p.key)}>
           3D {p.key}
@@ -317,7 +318,7 @@ const opponent = (key: string, rank: number, goalDistance: number, over: Partial
   key, team: 1, goalkeeper: false, reason: 'in Team B, the defending team', geometry: 'mesh', points: 12139,
   goal_side: { world_m: [105 - goalDistance, 0.4, 30], attack_x_m: 105 - goalDistance, part: 'left foot', confidence: 'high' },
   attack_x_m: 105 - goalDistance, goal_distance_m: goalDistance, beyond_goal_line: false,
-  feet_attack_x_m: 104.7 - goalDistance, sigma_m: 0.2, rank, notes: [], ...over,
+  feet_attack_x_m: 104.7 - goalDistance, sigma_m: 0.2, sigma_position_m: 0.16, sigma_pose_m: 0.12, rank, notes: [], ...over,
 });
 
 /** The backend's answer for `count` opponents out of view (`corrected`: the user said so). */
@@ -348,6 +349,38 @@ function offsideInputs(count: number, corrected: boolean): OffsideInputs {
     goal_side_in_view: 0.3, warnings: [],
   };
 }
+
+const attackerMargin = (key: string, margin: number, over: Partial<AttackerMargin> = {}): AttackerMargin => {
+  const at = (part: string, m: number, up: number) =>
+    ({ margin_m: m, point: { world_m: [88.4 + m, up, 30], attack_x_m: 88.4 + m, part, confidence: 'high' } }) as const;
+  return {
+    key, team: 0, goalkeeper: false, reason: 'in Team A, the attacking team', selected: false, geometry: 'mesh', points: 12139,
+    margin_m: margin, leading: at('head', margin, 1.7), parts: [at('head', margin, 1.7), at('left foot', margin - 0.2, 0.1)],
+    arm_beyond_m: 0.31, feet_margin_m: margin - 0.3, sigma_position_m: 0.05, sigma_pose_m: 0.05,
+    uncertainty: {
+      sigma_m: 0.0765, range_m: 0.15, rate_m_s: 5,
+      components: [
+        { source: 'pose_estimation', sigma_m: 0.06, basis: 'partly', detail: 'why pose' },
+        { source: 'pitch_calibration', sigma_m: 0.047, basis: 'measured', detail: 'why calibration' },
+      ],
+    },
+    chance_beyond: 0.85, classification: 'indeterminate', explanation: 'It could be on either side.', notes: [], ...over,
+  };
+};
+
+const RESULT: OffsideResult = {
+  schema_version: 1,
+  line: {
+    attack_x_m: 88.4, world_x_m: 88.4, goal_distance_m: 16.6, set_by: 'second_last_opponent', key: 'det_002',
+    point_m: [88.4, 0.4, 30], ball_attack_x_m: 61.11, second_last_attack_x_m: 88.4, complete: true, reason: 'At det_002.',
+  },
+  attackers: [
+    attackerMargin('det_001', 0.08),
+    attackerMargin('det_000', -28.4, { classification: 'onside_position', chance_beyond: 0, arm_beyond_m: null }),
+  ],
+  off_pitch: [],
+  cautions: ['The boundary assumes one more opponent out of view.'],
+};
 
 let calls: string[] = [];
 let bodies: unknown[] = [];
@@ -381,7 +414,7 @@ function mockApi(initial: SelectionStatus) {
           return reply(current);
         case `GET /api/incidents/${ID}/offside`: {
           const said = current.selection?.opponents_out_of_view ?? null;
-          return reply({ state: 'ready', reason: null, inputs: offsideInputs(said ?? 1, said !== null) });
+          return reply({ state: 'ready', reason: null, inputs: offsideInputs(said ?? 1, said !== null), result: RESULT });
         }
         case `PUT /api/incidents/${ID}/selection/opponents-out-of-view`:
           current = ready({
@@ -459,6 +492,29 @@ describe('selection editor', () => {
     expect(
       await within(screen.getByRole('list', { name: 'Attacking players' })).findByText('det_003'),
     ).toBeInTheDocument();
+  });
+
+  it('shows each attacker’s margin with its uncertainty and what can be said of it', async () => {
+    mockApi(ready(selection()));
+    render(<SelectionEditor incident={INCIDENT} />);
+    const panel = await screen.findByRole('region', { name: 'Offside margins' });
+    const shown = within(panel).getByRole('group', { name: 'Margin of det_001' });
+    expect(shown).toHaveTextContent(/Indeterminate.*Estimated offside position\+8 cm.*Estimated uncertainty±15 cm.*85%/);
+    expect(shown).toHaveTextContent(/Most forward: head, 1\.70 m up\. An arm reaches 31 cm further, and does not count/);
+    expect(within(shown).getByRole('row', { name: /left foot/ })).toHaveTextContent('−12 cm');
+    expect(within(shown).getByRole('row', { name: /Pitch calibration/ })).toHaveTextContent('±4.7 cm');
+    expect(within(panel).getByText(/not a decision that an offence happened/)).toBeInTheDocument();
+    expect(within(panel).getByText(/assumes one more opponent/)).toBeInTheDocument();
+    expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-plane', '88.4');
+    // Another attacker's margin, by picking them.
+    fireEvent.click(within(panel).getByRole('button', { name: /det_000.*−28\.4 m ±15 cm · Onside position/ }));
+    expect(within(panel).getByRole('group', { name: 'Margin of det_000' })).toHaveTextContent('under 1%');
+  });
+
+  it('writes margins in centimetres with their sign', () => {
+    expect([0.124, -0.04, 0.004, -0.004, 12].map(signedCm)).toEqual(['+12 cm', '−4 cm', '0 cm', '0 cm', '+12.0 m']);
+    expect([plusMinusCm(0.15), plusMinusCm(0.151)]).toEqual(['±15 cm', '±16 cm']);
+    expect([0.999, 0.5, 0.001].map(chanceText)).toEqual(['over 99%', '50%', 'under 1%']);
   });
 
   it('shows the second-last opponent and the ball, and takes how many opponents are out of view', async () => {

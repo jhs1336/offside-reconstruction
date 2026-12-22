@@ -121,25 +121,46 @@ def eligible_body(person: WorldObject, vertices: np.ndarray | None = None) -> El
     return EligibleBody("ground", np.array([person.position_m], np.float64))
 
 
-def part_of(person: WorldObject, point: np.ndarray) -> tuple[BodyPart, str | None]:
-    """The body part a point of a person's body is on, that of the nearest
-    segment between their landmarks (the arms left out), and the lower
-    confidence level of the segment's two landmarks."""
+def arm_points(person: WorldObject, vertices: np.ndarray | None = None) -> np.ndarray:
+    """The points of a person's arms that do not count, in world metres
+    (none without a body, or when its arms are not known)."""
+    if person.body is None:
+        return np.zeros((0, 3))
+    if vertices is not None:
+        v = np.asarray(vertices, np.float64).reshape(-1, 3) + np.array(person.body.scene_offset_m)
+        if person.body.approach in ("appearance", "hybrid") and len(v) == MHR_VERTICES:
+            return v[~mhr_eligible()]
+        if person.body.approach == "geometric":
+            keep, shoulder, _ = _mannequin()
+            if len(v) == len(keep):
+                return np.delete(v, np.concatenate([np.flatnonzero(keep), shoulder]), axis=0)
+    return np.array([j.position_m for j in person.pose if j.name in ARM_LANDMARKS], np.float64).reshape(-1, 3)
+
+
+def parts_of(person: WorldObject, points: np.ndarray) -> list[tuple[BodyPart, str | None]]:
+    """The body part each point ``(N, 3)`` of a person's body is on, that of
+    the nearest segment between their landmarks (the arms left out), and the
+    lower confidence level of the segment's two landmarks."""
+    points = np.asarray(points, np.float64).reshape(-1, 3)
     joints = np.full((len(LANDMARKS), 3), np.nan)
     levels = {j.name: j.level for j in person.pose}
     for j in person.pose:
         if j.name in INDEX:
             joints[INDEX[j.name]] = j.position_m
-    best, level, best_d = "ground position", None, np.inf
+    names: list[tuple[BodyPart, str | None]] = [("ground position", None)]
+    distances = [np.full(len(points), np.inf)]
     for a, b, part in _PARTS:
         p, q = joints[INDEX[a]], joints[INDEX[b]]
         if not (np.isfinite(p).all() and np.isfinite(q).all()):
             continue
         d = q - p
-        t = float(np.clip((point - p) @ d / max(d @ d, 1e-12), 0.0, 1.0))
-        dist = float(np.linalg.norm(point - (p + t * d)))
-        if dist < best_d:
-            ends = [levels[n] for n in (a, b) if levels[n] is not None]
-            best, best_d = part, dist
-            level = min(ends, key=("low", "medium", "high").index) if ends else None
-    return best, level
+        t = np.clip((points - p) @ d / max(d @ d, 1e-12), 0.0, 1.0)
+        ends = [levels[n] for n in (a, b) if levels[n] is not None]
+        names.append((part, min(ends, key=("low", "medium", "high").index) if ends else None))
+        distances.append(np.linalg.norm(points - (p + t[:, None] * d), axis=1))
+    return [names[k] for k in np.argmin(distances, axis=0)]
+
+
+def part_of(person: WorldObject, point: np.ndarray) -> tuple[BodyPart, str | None]:
+    """:func:`parts_of` for one point."""
+    return parts_of(person, point)[0]

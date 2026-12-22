@@ -59,8 +59,9 @@ def ball_reading(state, height, sigma=None) -> BallReconstruction:
                               automatic_height_m=height)
 
 
-def run(people, *, team=0, direction="right", ball=None, bodies=None, meshes=None, footprint=WHOLE_PITCH, hidden=None,
-        roles=None, pitch=None, reading=None):
+def build(people, *, team=0, direction="right", ball=None, bodies=None, footprint=WHOLE_PITCH, hidden=None, roles=None,
+          pitch=None, reading=None):
+    """The selection and the world scene of these people."""
     scene_ball = None if ball is None else SceneBall(origin="detection", image=(0, 0), height_m=ball[1],
                                                      pitch_m=(ball[0], ball[2]), world_m=ball)
     dims = PitchDimensions(length=L, width=W)
@@ -75,7 +76,11 @@ def run(people, *, team=0, direction="right", ball=None, bodies=None, meshes=Non
                                    position_m=ball, pitch_m=(ball[0], ball[2]), height_m=ball[1], ball=reading))
     cam = camera(footprint) if footprint is not None else None
     scene = WorldScene(dimensions=dims, projection="camera" if cam else "homography", camera=cam, objects=objects)
-    return offside_inputs(sel, scene, MOMENT, meshes)
+    return sel, scene
+
+
+def run(people, *, meshes=None, **options):
+    return offside_inputs(*build(people, **options), MOMENT, meshes)
 
 
 def order(r) -> list[str]:

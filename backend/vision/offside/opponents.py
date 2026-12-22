@@ -33,17 +33,12 @@ import numpy as np
 from ..selection.models import OffsideSelection, ScenePerson
 from ..selection.suggest import ELIGIBLE_CLASSES
 from ..teams.models import TEAM_LABELS
-from ..world.models import WorldObject, WorldScene
+from ..world.models import WorldCamera, WorldObject, WorldScene
 from .attack import AttackFrame
 from .body_parts import EligibleBody, eligible_body, part_of
 from .models import EligiblePoint, HiddenOpponents, OpponentPosition, SecondLastOpponent
+from .uncertainty import pose_sigma, position_sigma
 
-#: One sigma (m) for a person whose position came with none (a box bottom
-#: or a click): that of a ground position whose feet are hidden.
-DEFAULT_SIGMA_M = 0.5
-#: One sigma (m) added for a person with no body: a head, torso or leading
-#: foot can be this far ahead of where they stand. A choice, not a measurement.
-REACH_SIGMA_M = 0.5
 #: Two opponents closer than this many sigmas of their difference cannot
 #: be told apart.
 CLOSE_SIGMAS = 2.0
@@ -76,6 +71,18 @@ def why_opponent(person: ScenePerson, selection: OffsideSelection, frame: Attack
     return None
 
 
+def off_the_pitch(person: ScenePerson, selection: OffsideSelection, frame: AttackFrame, goal_line_known: bool) -> float | None:
+    """How far (m) outside the lines someone stands when that is too far to
+    be a player in the game, or ``None``. Never a goalkeeper, nor someone
+    whose role the user set."""
+    member = selection.member(person.key)
+    by_user = member is not None and member.role is not None and member.source == "corrected"
+    if by_user or person.class_name == "goalkeeper":
+        return None
+    distance = outside_by(person, selection, frame, goal_line_known)
+    return distance if distance > OUTSIDE_M + (person.uncertainty_m or 0.0) else None
+
+
 def outside_by(person: ScenePerson, selection: OffsideSelection, frame: AttackFrame, goal_line_known: bool) -> float:
     """How far (m) a person stands outside the attacked goal line or a
     touchline (0: inside, or that line's place is only assumed)."""
@@ -90,17 +97,9 @@ def outside_by(person: ScenePerson, selection: OffsideSelection, frame: AttackFr
 
 def off_pitch(selection: OffsideSelection, frame: AttackFrame, goal_line_known: bool = True) -> dict[str, float]:
     """The people who would be opponents but stand off the pitch, and by how
-    much. Never a goalkeeper, nor someone the user set as a defender."""
-    out = {}
-    for p in selection.people:
-        member = selection.member(p.key)
-        by_user = member is not None and member.role is not None and member.source == "corrected"
-        if by_user or p.class_name == "goalkeeper" or why_opponent(p, selection, frame) is None:
-            continue
-        distance = outside_by(p, selection, frame, goal_line_known)
-        if distance > OUTSIDE_M + (p.uncertainty_m or 0.0):
-            out[p.key] = distance
-    return out
+    much (``off_the_pitch``)."""
+    return {p.key: distance for p in selection.people if why_opponent(p, selection, frame) is not None
+            and (distance := off_the_pitch(p, selection, frame, goal_line_known)) is not None}
 
 
 def goal_side_point(body: EligibleBody, person: WorldObject, frame: AttackFrame) -> EligiblePoint:
@@ -113,27 +112,12 @@ def goal_side_point(body: EligibleBody, person: WorldObject, frame: AttackFrame)
                          part=part, confidence=level)
 
 
-def _offset_along(person: WorldObject) -> float:
-    """How far along the pitch a body stands from the feet the frame shows."""
-    used = [(f.contact_pitch_m[0], f.position_m[0]) for f in person.feet if f.used and f.contact_pitch_m is not None]
-    if used:
-        return abs(float(np.mean([seen - placed for seen, placed in used])))
-    target = person.alignment.target_pitch_m
-    return abs(target[0] - person.position_m[0]) if target is not None else 0.0
-
-
-def _position(person: ScenePerson, placed: WorldObject, reason: str, frame: AttackFrame,
-              vertices: np.ndarray | None, goal_line_known: bool) -> OpponentPosition:
-    body = eligible_body(placed, vertices)
-    point = goal_side_point(body, placed, frame)
-    sigma = placed.uncertainty_m if placed.uncertainty_m is not None else DEFAULT_SIGMA_M
+def body_notes(body: EligibleBody, point: EligiblePoint, placed: WorldObject) -> list[str]:
+    """What makes a person's measured position doubtful."""
     notes = []
     if body.source == "ground":
-        sigma = math.hypot(sigma, REACH_SIGMA_M)
         notes.append("No reconstructed body: measured where they stand, not at the body part nearest the goal.")
     else:
-        # The body's place and the feet seen are two readings of one thing.
-        sigma = max(sigma, _offset_along(placed))
         if body.source == "joints":
             notes.append("Measured at the body's landmarks, which lie inside it: its surface reaches a little further.")
         offset = placed.alignment.offset_m
@@ -141,6 +125,15 @@ def _position(person: ScenePerson, placed: WorldObject, reason: str, frame: Atta
             notes.append(f"Their body stands {offset:.1f} m from the feet the frame shows.")
         if point.confidence == "low":
             notes.append(f"The deciding part ({point.part}) is hidden or poorly seen in the frame: its place is a guess.")
+    return notes
+
+
+def _position(person: ScenePerson, placed: WorldObject, reason: str, frame: AttackFrame, vertices: np.ndarray | None,
+              goal_line_known: bool, camera: WorldCamera | None) -> OpponentPosition:
+    body = eligible_body(placed, vertices)
+    point = goal_side_point(body, placed, frame)
+    where, pose = position_sigma(person, placed), pose_sigma(placed, body.source, point, camera)
+    notes = body_notes(body, point, placed)
     beyond = goal_line_known and point.attack_x_m > frame.length_m
     if beyond:
         notes.append("Beyond the goal line: counted as on it.")
@@ -149,8 +142,8 @@ def _position(person: ScenePerson, placed: WorldObject, reason: str, frame: Atta
         key=person.key, team=person.team, goalkeeper=person.class_name == "goalkeeper", reason=reason,
         geometry=body.source, points=len(body.points), goal_side=point, attack_x_m=x,
         goal_distance_m=round(frame.length_m - x, 4), beyond_goal_line=beyond,
-        feet_attack_x_m=round(float(frame.attack_x(placed.pitch_m[0])), 4), sigma_m=round(sigma, 4), rank=0,
-        notes=notes)
+        feet_attack_x_m=round(float(frame.attack_x(placed.pitch_m[0])), 4), sigma_m=round(math.hypot(where, pose), 4),
+        sigma_position_m=round(where, 4), sigma_pose_m=round(pose, 4), rank=0, notes=notes)
 
 
 def rank_opponents(selection: OffsideSelection, scene: WorldScene, frame: AttackFrame,
@@ -167,7 +160,7 @@ def rank_opponents(selection: OffsideSelection, scene: WorldScene, frame: Attack
         if reason is None or placed is None:
             continue
         vertices = meshes.get(placed.body.mesh) if placed.body is not None else None
-        found.append(_position(person, placed, reason, frame, vertices, goal_line_known))
+        found.append(_position(person, placed, reason, frame, vertices, goal_line_known, scene.camera))
     # Level on the goal line: the one whose body reaches further first.
     found.sort(key=lambda o: (-o.attack_x_m, -o.goal_side.attack_x_m, o.key))
     return [o.model_copy(update={"rank": i}) for i, o in enumerate(found, start=1)]
