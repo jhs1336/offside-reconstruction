@@ -295,3 +295,12 @@ def test_reconstruct_places_scores_and_skips():
     (name, mesh), = out.meshes
     assert name == "det_000"
     np.testing.assert_allclose(mesh, verts, atol=1e-4)
+
+
+def test_every_backends_out_of_memory_error_is_recognised():
+    from backend.vision.reconstruction.sam3d import _is_oom
+
+    assert _is_oom(RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB."))
+    # What Intel's Arc says; it was once taken for another error, and the other models kept the GPU.
+    assert _is_oom(RuntimeError("level_zero backend failed with error: 39 (UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY)"))
+    assert not _is_oom(RuntimeError("mat1 and mat2 shapes cannot be multiplied"))

@@ -11,6 +11,7 @@ import { systemBoundary } from '../../scene/offside-scene';
 import { BALL_KEY } from '../../selection/selection';
 import type { ScenePerson } from '../../selection/selection-api';
 import type { TeamId } from '../../teams/teams-api';
+import { sentence } from '../format';
 import { useKept } from '../keep';
 import { badgeOf, paintOf, plainName, sidesOf, teamsOf } from '../people';
 import { footprint, groundMap, type P2 } from '../pitch';
@@ -19,7 +20,9 @@ import { FIRST_LAYOUT, type Layout } from './Panes';
 import type { MapPerson } from './PitchMap';
 import type { PictureHandle } from './Picture';
 import { useSilhouettes, planeOf, type PlacedBody } from './silhouettes';
+import { better, stageIn, type Better } from './plan';
 import { openUpTo, stateOf, stepIndex, STEPS } from './steps';
+import { useFollow } from './use-follow';
 import { useIncident } from './use-incident';
 import { usePitch } from './use-pitch';
 import { VIEWS, type View } from './views';
@@ -55,7 +58,7 @@ export function useWork(id: string, routeStep: StepId | null) {
   const inputs = data.scene.scene?.offside?.inputs ?? null;
 
   // --- how far it has got ---------------------------------------------------
-  const [kept, keepProgress] = useKept(`progress.${id}`, { confirmed: 1, skippedBodies: false });
+  const [kept, keepProgress] = useKept(`progress.${id}`, { confirmed: 1, skippedBodies: false, momentKept: false });
   const loaded = calibration !== undefined && data.detections !== undefined && data.people.status !== null && data.bodies.loaded;
   const progress = {
     calibrated: !!calibration,
@@ -79,8 +82,28 @@ export function useWork(id: string, routeStep: StepId | null) {
     goTo(at + 1);
   };
 
+  // --- what runs behind the user ----------------------------------------------
+  /** No bodies of these people and this pitch yet: whatever helps them is made without asking. A finished incident is left as it is until the user says so. */
+  const unfinished = loaded && data.bodies.current.length === 0;
+  const status = data.people.status;
+  const [fitting, setFitting] = useState(true);
+  const follow = useFollow({
+    incidentId: id,
+    videoId: data.video.status === 'ready' ? (data.video.video?.id ?? null) : null,
+    pts: data.video.timeline?.pts ?? null,
+    frame: incident?.timing.frame_index ?? null,
+    version: JSON.stringify([status?.inputs, status?.corrected_at, data.detections?.created_at, data.bodies.madeAt]),
+    calibration: calibration?.updated_at ?? null,
+    // The pitch comes first where the two would run at once: the user is looking at it.
+    checkMoment: unfinished && at >= stepIndex('pitch') && !fitting,
+    followPlay: unfinished && at >= stepIndex('players') && !!calibration && selection !== null && data.job === null && !data.people.busy && status?.inputs?.placement !== 'boxes',
+    onChange: () => void data.people.reload(),
+  });
+  const { plan } = follow;
+
   // --- the pitch ------------------------------------------------------------
-  const pitch = usePitch(incident, calibration, step.id === 'pitch', data.automaticReady, data.onCalibrated);
+  const pitch = usePitch(incident, calibration, step.id === 'pitch', data.automaticReady, data.onCalibrated, { ...follow.alone, can: follow.can });
+  if (fitting !== pitch.fitting) setFitting(pitch.fitting);
   const { width, height } = incident?.frame_image ?? { width: 1280, height: 720 };
   /** Between the frame and the ground: as tried in the Pitch step, as saved after it. */
   const map = useMemo(
@@ -143,6 +166,20 @@ export function useWork(id: string, routeStep: StepId | null) {
   const [view, setViewOnly] = useState<{ readonly id: View; readonly turn: number }>({ id: 'behind', turn: 0 });
   const setView = useCallback((v: View) => setViewOnly((before) => ({ id: v, turn: before.turn + 1 })), []);
   const building = data.job?.id === 'bodies';
+  // Bodies wait until the play has been followed: who is in the air decides where their body goes, and both need the graphics card.
+  const [queued, setQueued] = useState<{ readonly approach: BodyApproach; readonly who: BodyPeople; readonly frames: number; readonly ifNeeded: boolean } | null>(null);
+  const [bodyFrames, keepBodyFrames] = useKept('bodyFrames', 0);
+  const due = queued !== null && follow.settled && data.job === null && !data.people.busy ? queued : null;
+  const { build } = data;
+  const bodiesState = stageIn(plan, 'bodies')?.state;
+  useEffect(() => {
+    if (due === null) return;
+    setQueued(null);
+    if (due.ifNeeded && bodiesState === 'done') return;
+    keepProgress((k) => ({ ...k, skippedBodies: false }));
+    const count = due.who === 'all' ? (selection?.people.filter((p) => p.origin === 'detection').length ?? 0) : (selection?.members.filter((m) => m.role !== null).length ?? 0);
+    void build(due.approach, due.who, count, due.approach === 'hybrid' ? due.frames : 0);
+  }, [due, bodiesState, build, selection, keepProgress]);
   const has3d = data.scene.scene !== null && (progress.bodies || kept.skippedBodies) && at >= stepIndex('teams') && !(building && data.bodies.made.length === 0);
   const shown: Layout['show'] = has3d ? layout.show : 'footage';
 
@@ -176,14 +213,40 @@ export function useWork(id: string, routeStep: StepId | null) {
     [selection, nameOf, paint],
   );
 
+  /** The touch found near the chosen frame, unless the user has said theirs is right. */
+  const suggestedMoment = kept.momentKept ? null : (plan?.suggested_moment ?? null);
+  const best = better(plan);
+  const improvement: Better | null =
+    best?.id === 'pitch' ? best
+      // What is missing is being made already, or cannot be.
+      : unfinished || queued !== null || building || !follow.settled || (best?.id !== 'bodies' && !follow.can) ? null : best;
+  /** Steps with something worth a look, and what. */
+  const looks: Partial<Record<StepId, string>> = {
+    moment: suggestedMoment ? (stageIn(plan, 'moment')?.reason ?? undefined) : undefined,
+    pitch: calibration && stageIn(plan, 'pitch')?.state === 'improvable' ? (stageIn(plan, 'pitch')?.reason ?? undefined) : undefined,
+  };
+
   return {
     ...data,
+    follow, plan, suggestedMoment, improvement, looks,
+    /** The backend's sentences, with everyone's and both teams' names in place of its own. */
+    say: (text: string) =>
+      sentence(text.replace(/\b(det|man)_\d+\b/g, (key) => nameOf(key)).replace(/\bTeam ([AB])\b/g, (_, t: string) => teams.nameOf(t === 'A' ? 0 : 1)).replace(/\(system: /g, '(found: ')),
+    keepMoment: () => keepProgress((k) => ({ ...k, momentKept: true })),
+    /** Make whatever is missing or out of date, in order, then the bodies if that changed what they rest on. */
+    improve: () => {
+      if (improvement?.id === 'pitch') goTo(stepIndex('pitch'));
+      else {
+        follow.start();
+        setQueued({ approach: data.bodies.method, who: data.bodyRecord?.people ?? 'all', frames: bodyFrames, ifNeeded: true });
+      }
+    },
     step, at, open, loaded, progress, staleFrom,
     stateOf: (i: number) => stateOf(i, open, staleFrom),
     goTo, goOn,
     pitch, map, seen, side, dimensions, width, height,
     skipBodies: (skip: boolean) => {
-      keepProgress((k) => ({ confirmed: skip ? 5 : k.confirmed, skippedBodies: skip }));
+      keepProgress((k) => ({ ...k, confirmed: skip ? 5 : k.confirmed, skippedBodies: skip }));
       if (skip) goTo(5);
     },
     names, rename, nameOf, teams, paint, byKey, sides, opponents, margins,
@@ -192,11 +255,13 @@ export function useWork(id: string, routeStep: StepId | null) {
     tool, setTool,
     display, show, layout, setLayout, view, setView, views: VIEWS, has3d, shown, building, hasBodies,
     scene3d: scene, meshes, offside: scene?.offside ?? null, inputs, result, line, line3d, silhouettes, plane, mapPeople,
-    rebuild: (approach: BodyApproach, who: BodyPeople = 'all') => {
-      keepProgress((k) => ({ ...k, skippedBodies: false }));
-      const count = who === 'all' ? (selection?.people.filter((p) => p.origin === 'detection').length ?? 0) : (selection?.members.filter((m) => m.role !== null).length ?? 0);
-      return data.build(approach, who, count);
-    },
+    /** Rebuild the bodies, as soon as nothing they rest on is still being made. */
+    rebuild: (approach: BodyApproach, who: BodyPeople = 'all') => setQueued({ approach, who, frames: bodyFrames, ifNeeded: false }),
+    queued: queued !== null,
+    cancelRebuild: () => setQueued(null),
+    /** Frames either side the bodies are fitted over too. */
+    bodyFrames,
+    setBodyFrames: (n: number) => keepBodyFrames(() => n),
     picture: useRef<PictureHandle | null>(null),
   };
 }

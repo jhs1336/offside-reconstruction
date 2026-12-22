@@ -78,7 +78,8 @@ def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball:
         automatic_team=free.team, team_reason=free.team_reason if corrections.team is not None else final.team_reason,
         direction=final.direction, direction_source="corrected" if corrections.direction is not None else "automatic",
         automatic_direction=free.direction,
-        direction_reason=free.direction_reason if corrections.direction is not None else final.direction_reason)
+        direction_reason=free.direction_reason if corrections.direction is not None else final.direction_reason,
+        contested=list(final.contested))
 
     notes = list(warnings) + [w for w in final.warnings]
     by_key = {p.key: p for p in people}

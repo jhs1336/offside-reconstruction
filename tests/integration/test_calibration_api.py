@@ -532,7 +532,7 @@ def _store_track(client: TestClient, incident: dict, anchor: str | None = None,
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
 def test_a_low_rated_frame_starts_again_from_a_trusted_camera_track(client: TestClient) -> None:
-    from backend.api.calibration import TRACK_START_NOTE
+    from backend.api.calibration import TRACK_START_NOTE, TRACK_TRIED_NOTE
     from backend.vision.calibration.camera_tracking import ground_start
 
     fake = _automatic(client, confidence="low")
@@ -557,6 +557,7 @@ def test_a_low_rated_frame_starts_again_from_a_trusted_camera_track(client: Test
     fake.track_starts.clear()
     kept = client.post(url, json={}).json()
     assert len(fake.track_starts) == 2 and kept["hypothesis"] == "lines" and TRACK_START_NOTE not in kept["warnings"]
+    assert kept["warnings"][-1] == TRACK_TRIED_NOTE
 
     # Only for low or failed fits, and never against the user's swapped ends.
     fake.track_wins = True

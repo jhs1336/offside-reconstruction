@@ -11,8 +11,9 @@ import { DISCLAIMER, distance, plusMinus, sentence, sideOf, signed, VERDICT } fr
 import { badgeOf } from '../people';
 import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Setting } from '../ui/controls';
 import { Badge, FromAbove, Sides, zoomTo } from './parts';
-import { Follow, partWords, shortPart } from './PeoplePanels';
-import type { Work, WorkProps } from './work';
+import { Basis } from './Basis';
+import { partWords, shortPart } from './PeoplePanels';
+import type { WorkProps } from './work';
 
 /** 95% of the time within: the calculation gives one standard deviation. */
 const RANGE = 1.96;
@@ -185,16 +186,10 @@ function Own({ work, a }: WorkProps & { readonly a: AttackerMargin | null }) {
         ['Without them', words(theirs)],
         ['With them', words(a)],
       ]} />
-      <ul className="changes">{work.offside.corrections.map((c) => <li key={`${c.kind}-${c.key ?? ''}`}>{named(work, c.text)}</li>)}</ul>
+      <ul className="changes">{work.offside.corrections.map((c) => <li key={`${c.kind}-${c.key ?? ''}`}>{work.say(c.text)}</li>)}</ul>
     </Section>
   );
 }
-/** The calculation's sentences, with everyone's and both teams' names in place of its own. */
-export const named = (work: Work, text: string) =>
-  text
-    .replace(/\b(det|man)_\d+\b/g, (key) => work.nameOf(key))
-    .replace(/\bTeam ([AB])\b/g, (_, t: string) => work.teamName(t === 'A' ? 0 : 1))
-    .replace(/\(system: /g, '(found: ');
 
 export function OffsideDetails({ work }: WorkProps) {
   const { result, inputs, line, current, margins, opponents, attacker: a, scene } = work;
@@ -239,9 +234,9 @@ export function OffsideDetails({ work }: WorkProps) {
         </Fold>
       ) : null}
       <ByHand work={work} a={a} />
-      {!work.follow.made ? <Section title="The seconds around it"><Follow work={work} brief /></Section> : null}
+      <Basis work={work} />
       <Section>
-        {result.cautions.filter((c) => c !== line?.reason).map((c) => <p key={c} className="note"><em>{named(work, c)}</em></p>)}
+        {result.cautions.filter((c) => c !== line?.reason).map((c) => <p key={c} className="note"><em>{work.say(c)}</em></p>)}
         <p className="note">
           {line !== null ? `The line is ${line.goal_distance_m.toFixed(2)} m from the goal line, ${line.set_by === 'user' ? 'where you put it' : line.set_by === 'ball' ? 'at the ball' : `at ${work.nameOf(line.key)}${opponents.get(line.key ?? '')?.geometry === 'ground' ? '' : `, ${opponents.get(line.key ?? '')?.goal_side.part ?? ''}`}`}. ` : ''}
           {gap !== null && line?.set_by !== 'ball' ? `The ball was ${distance(gap)} ${gap >= 0 ? 'further from the goal' : 'nearer the goal'}. ` : ''}

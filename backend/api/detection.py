@@ -19,7 +19,7 @@ same path goes back to the automatic role (``detection_corrections``).
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 
 from backend.vision.detection.overlay import png
@@ -29,6 +29,7 @@ from .calibration_models import CalibrationRecord
 from .detection_corrections import CorrectionError, carry_over, set_role
 from .detection_models import DetectionFrame, DetectionRecord, DetectionStatus, RoleChange
 from .detection_service import DetectionService, DetectionUnavailable, pitch_frame
+from .gpu import bodies_aside
 from .incident_models import IncidentRecord
 from .incident_store import DETECTIONS_DEBUG_NAME, IncidentNotFoundError, IncidentStore, now_utc
 
@@ -49,14 +50,14 @@ def detection_status(request: Request) -> DetectionStatus:
     return _service(request).status()
 
 
-@router.post("/api/detection/warm-up")
+@router.post("/api/detection/warm-up", dependencies=[Depends(bodies_aside)])
 def warm_up_detection(request: Request) -> DetectionStatus:
     """Start loading the detector in the background, so the first frame does
     not wait for it."""
     return _service(request).warm_up()
 
 
-@router.post("/api/incidents/{incident_id}/detection")
+@router.post("/api/incidents/{incident_id}/detection", dependencies=[Depends(bodies_aside)])
 def detect_incident(incident_id: str, request: Request) -> DetectionRecord:
     store = _store(request)
     try:

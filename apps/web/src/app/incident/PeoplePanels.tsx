@@ -11,6 +11,7 @@ import { plural } from '../format';
 import { byNumber } from '../people';
 import { Alert, Button, Facts, IconButton, NameField, NumberField, Section, Setting, Working } from '../ui/controls';
 import { FromAbove, PeopleRows, Sides, Who } from './parts';
+import { PART_LABEL, stageIn } from './plan';
 import type { Work, WorkProps } from './work';
 
 /** Below this score the person is worth a look (the detector's own thresholds are lower). */
@@ -26,29 +27,30 @@ function ballWords(work: Work): string {
   return state === 'unknown' ? 'Taken as on the ground' : 'On the ground';
 }
 
-/** Following the play through the seconds round the moment. */
-export function Follow({ work, brief }: WorkProps & { readonly brief?: boolean }) {
-  const { follow } = work;
-  const { running } = follow;
-  if (running !== null) return <Working label={running.label} usual={`Part ${running.part} of ${running.of}`} value={running.progress?.value} max={running.progress?.max} />;
-  const start = (text: string) => <Button disabled={!follow.can} tip={follow.can ? undefined : 'The video has to be open for this'} onClick={follow.start}>{text}</Button>;
-  if (!follow.made) {
+/** What the seconds round the moment say, once they have been followed. */
+function Around({ work }: WorkProps) {
+  const { follow, plan, video } = work;
+  if (follow.running !== null && follow.running.part !== 'moment') return <p className="note">Being followed now. Who is off the ground, and how high the ball is, will show here.</p>;
+  if (follow.error !== null) {
     return (
       <>
-        <p className="note">Following everyone for four seconds either side shows who is off the ground and how high the ball is. It takes a few minutes, and you can go on meanwhile.</p>
-        <div className="actions">{start('Follow the play')}</div>
-        {follow.error ? <p className="note"><em>{follow.error}</em></p> : null}
+        <p className="note"><em>{PART_LABEL[follow.error.part]} did not work:</em> {follow.error.message}</p>
+        <div className="actions"><Button disabled={!follow.can} onClick={follow.start}>Try again</Button></div>
       </>
     );
   }
-  if (follow.outdated) return <><p className="note"><em>The pitch changed since the play was followed.</em></p><div className="actions">{start('Follow it again')}</div></>;
-  if (brief) return null;
-  return (
-    <>
-      <p className="note">Followed for {follow.seconds === null ? 'a few' : Math.round(follow.seconds)} seconds. {follow.jumps === null ? '' : follow.jumps === 0 ? 'Nobody jumped.' : `${plural(follow.jumps, 'jump')} seen.`}</p>
-      {follow.error ? <p className="note"><em>{follow.error}</em></p> : null}
-    </>
-  );
+  if (follow.left.length > 0) {
+    if (!follow.can) return <p className="note">{video.status === 'unavailable' || video.status === 'error' ? 'The video cannot be opened, so nobody can be followed: who is off the ground is not known.' : 'Opening the video.'}</p>;
+    return (
+      <>
+        <p className="note">Following everyone for four seconds either side shows who is off the ground and how high the ball is.</p>
+        <div className="actions"><Button onClick={work.improve}>Follow the play</Button></div>
+      </>
+    );
+  }
+  if (plan === null) return <p className="note">Loading</p>;
+  if (stageIn(plan, 'camera')?.state === 'failed') return <p className="note"><em>The camera could not be followed</em>, so who is off the ground is not known.</p>;
+  return <p className="note">Followed for {follow.seconds === null ? 'a few' : Math.round(follow.seconds)} seconds. {follow.jumps === null ? '' : follow.jumps === 0 ? 'Nobody jumped.' : `${plural(follow.jumps, 'jump')} seen.`}</p>;
 }
 
 export function PlayersList({ work }: WorkProps) {
@@ -62,6 +64,8 @@ export function PlayersList({ work }: WorkProps) {
     );
   }
   const people = [...selection.people].sort(byNumber);
+  /** The frames around can still show a ball this frame alone does not. */
+  const looking = work.follow.running !== null && (work.follow.running.part === 'ball' || work.follow.running.after.includes('ball'));
   return (
     <>
       <Section title="People" aside={<><span className="count">{people.length}</span><IconButton icon="plus" label="Add someone who was missed" on={tool?.id === 'add'} onClick={() => setTool(tool?.id === 'add' ? null : { id: 'add' })} /></>}>
@@ -69,13 +73,13 @@ export function PlayersList({ work }: WorkProps) {
         <ul className="rows">
           <li>
             <button type="button" className="row" aria-pressed={work.current === BALL_KEY} onClick={() => (selection.ball === null ? setTool({ id: 'ball' }) : work.pick(BALL_KEY))}>
-              <i className="ball" /><span>Ball</span><small>{selection.ball === null ? <em>Not found: place it</em> : ballWords(work)}</small>
+              <i className="ball" /><span>Ball</span><small>{selection.ball !== null ? ballWords(work) : looking ? 'Still looking' : <em>Not found: place it</em>}</small>
             </button>
           </li>
         </ul>
         {job !== null ? <Working label={job.label} /> : null}
       </Section>
-      <Section title="The seconds around it"><Follow work={work} /></Section>
+      <Section title="The seconds around it"><Around work={work} /></Section>
     </>
   );
 }
@@ -97,7 +101,7 @@ function BallDetails({ work }: WorkProps) {
         <span>Height of its middle</span>
         <NumberField label="Height of the ball’s middle, metres" value={ball.height_m} max={40} disabled={people.busy} onSet={(h) => h !== null && void people.change(() => setBall(id, { height_m: h }))} />
       </div>
-      {r?.state === 'unknown' ? <p className="note"><em>Nothing measured its height.</em> Follow the play, set it, or click the grass under it.</p> : null}
+      {r?.state === 'unknown' ? <p className="note"><em>Nothing measured its height.</em> Set it, or click the grass under it.</p> : null}
       <div className="actions">
         {r !== null ? <Button onClick={() => setTool({ id: 'under' })}>Click under it</Button> : null}
         {byHand ? <Button kind="quiet" disabled={people.busy} onClick={() => void people.change(() => resetBallHeight(id))}>Undo the height</Button> : null}
@@ -226,10 +230,14 @@ export function TeamsDetails({ work }: WorkProps) {
         ) : null}
         {hidden !== null && hidden.source === 'automatic' && hidden.count > 0 ? <p className="note"><em>Check:</em> the goalkeeper is taken to be out of view, nearer the goal.</p> : null}
         {attack.team === null || attack.direction === null ? <p className="note"><em>Choose both to go on.</em></p> : null}
+        {attack.contested?.length === 2 && attack.team_source === 'automatic' ? (
+          <p className="note"><em>Check who plays the ball:</em> {work.nameOf(attack.contested[0])} and {work.nameOf(attack.contested[1])} are about as near it. {work.nameOf(attack.contested[0])} is taken to, which decides who attacks.</p>
+        ) : null}
       </Section>
       {p !== null && work.current !== BALL_KEY ? (
         <Who work={work}>
           {p.team_uncertain && p.team_source === 'automatic' ? <p className="note"><em>Check:</em> their kit is nearly as close to the other team’s.</p> : null}
+          {p.team_from === 'tracks' && !p.team_uncertain && p.team_source === 'automatic' ? <p className="note">Their kit is a close call in this frame alone. The seconds around it say {work.teamName(p.team)}.</p> : null}
           {p.class_name === 'referee' ? <p className="note">A referee is on neither team. If this is a player, change it in Players.</p> : (
             <>
               <Setting label="Team" value={p.team === null ? 'none' : String(p.team)} options={[...teams, ['none', p.class_name === 'goalkeeper' ? 'By where they stand' : 'Neither']]} disabled={people.busy} onChange={(v) => void setTeam(p.key, p.origin === 'manual', v)} onReset={p.team_source === 'corrected' && p.origin === 'detection' ? () => void people.resetTeam(p.key) : undefined} />

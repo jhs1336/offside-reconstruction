@@ -91,7 +91,7 @@ const DONE: CameraTrackStatus = {
     incident_id: 'inc_x',
     created_at: '2026-11-24T12:00:00Z',
     video_id: 'vid',
-    request: { video_id: 'vid', before_s: 4, after_s: 4, keyframe_interval_s: 1 },
+    request: { video_id: 'vid', before_s: 4, after_s: 4, keyframe_interval_s: 1, use_saved: true },
     calibration_updated_at: null,
     track: TRACK,
   },

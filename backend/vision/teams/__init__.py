@@ -15,6 +15,7 @@ whose. A first, simple method:
   kits are fitted), one frame's detections (``classify_frame``) or tracks
   (``TrackColours``: kits fitted on every observation, each observation's
   team averaged along its track over a second either side);
+- ``along``: one frame's close calls settled by the people's tracks;
 - ``models``: the result, ``TeamClassification``.
 
 Measured on SoccerNet GSR in docs/experiments/team-classification.md.
@@ -24,6 +25,7 @@ step; they would replace ``colours`` and keep the rest.
 Command line: ``python -m backend.vision.teams IMAGE...``.
 """
 
+from .along import TrackTeam, settle_close_calls
 from .assign import (
     DEFAULT_PEOPLE,
     OFFICIAL_ROLES,
@@ -75,6 +77,7 @@ __all__ = [
     "TeamSegment",
     "TeamSettings",
     "TrackColours",
+    "TrackTeam",
     "classify",
     "classify_frame",
     "corrections_of",
@@ -84,5 +87,6 @@ __all__ = [
     "grass_colour",
     "kmeans",
     "refit",
+    "settle_close_calls",
     "with_corrections",
 ]

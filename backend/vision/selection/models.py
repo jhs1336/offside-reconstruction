@@ -71,6 +71,9 @@ class ScenePerson(_Model):
     automatic_team: TeamId | None = None
     #: The automatic team was a close call between the kits.
     team_uncertain: bool = False
+    #: ``tracks``: this frame alone was a close call, and the automatic team
+    #: is the one the person's track has around it (``teams.along``).
+    team_from: Literal["frame", "tracks"] = "frame"
     #: Where the person meets the pitch, in the image and on the pitch.
     image: Point2
     pitch_m: Point2
@@ -128,6 +131,9 @@ class AttackChoice(_Model):
     direction_source: Source = "automatic"
     automatic_direction: AttackDirection | None = None
     direction_reason: str | None = None
+    #: Players of both teams as near the ball as can be told, when the
+    #: system had to choose who plays it between them (the first).
+    contested: list[str] = []
 
 
 class SelectionMember(_Model):
@@ -150,6 +156,10 @@ class SelectionSettings(_Model):
 
     #: The passer is the player nearest the ball, if within this (m).
     passer_radius_m: Annotated[float, Field(gt=0)] = 2.0
+    #: An opponent this much further from the ball than the nearest player
+    #: (m) is as near as can be told (about one sigma of a ground position):
+    #: which of them plays it is then read from where the teams stand.
+    passer_tie_m: Annotated[float, Field(ge=0)] = 0.5
     #: Defenders this far behind the second-last opponent, and attackers
     #: this far behind the line, are still suggested (m).
     margin_m: Annotated[float, Field(ge=0)] = 2.0

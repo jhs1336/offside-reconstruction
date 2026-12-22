@@ -101,6 +101,8 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .process [aria-current] b { background: var(--blue); color: #fff; }
 .process [aria-current]::after { position: absolute; right: 8px; bottom: -1px; left: 8px; height: 2px; border-radius: 1px; background: var(--blue); content: ''; }
 .process [data-state='stale'] b { background: var(--warn); color: #2b2000; }
+.process [data-look] b { position: relative; }
+.process [data-look] b::after { position: absolute; top: -2px; right: -3px; width: 8px; height: 8px; border: 2px solid var(--panel); border-radius: 50%; background: var(--warn); box-sizing: content-box; content: ''; }
 .process [data-state='locked'] button { color: #7f838a; cursor: not-allowed; }
 
 /* Side bars */
@@ -111,6 +113,10 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .side[data-old] > * { opacity: 0.45; }
 /* The answer to what was just changed is on its way: said only when it takes a moment. */
 .side[data-busy] > .result, .side[data-busy] > .section { opacity: 0.55; transition-delay: 0.35s; }
+/* What runs behind the user stays in sight at the bottom of the left bar. */
+.side--left { display: flex; flex-direction: column; }
+.side--left > * { flex: none; }
+.behind { position: sticky; bottom: 0; margin-top: auto; padding: 10px 16px 12px; border-top: 1px solid var(--rule); background: var(--panel); }
 .ask { padding: 14px 16px 2px; }
 .ask h2 { font-size: 17px; font-weight: 650; line-height: 1.3; }
 .ask p { color: var(--dim); }
@@ -127,6 +133,7 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .fold { padding: 0 16px; }
 .fold summary { display: flex; align-items: center; justify-content: space-between; height: 42px; list-style: none; cursor: pointer; }
 .fold summary::-webkit-details-marker { display: none; }
+.fold summary small { margin: 0 8px 0 auto; color: var(--dim); font-size: 12px; font-weight: 450; }
 .fold summary svg { color: var(--dim); transition: transform 0.15s; }
 .fold[open] { padding-bottom: 14px; }
 .fold[open] summary svg { transform: rotate(180deg); }
@@ -186,7 +193,7 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .alert[data-tone='bad'] strong { color: var(--bad); }
 .alert .button { margin-top: 8px; }
 .alert p { overflow-wrap: anywhere; }
-.alert + .note, .alert + .alert { margin-top: 10px; }
+.alert + .note, .alert + .alert, .note + .alert { margin-top: 10px; }
 .working { display: grid; gap: 7px; padding: 4px 0; }
 .working p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
 .working small { color: var(--dim); font-size: 12px; }
@@ -268,6 +275,10 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .stale + .stale { top: 96px; }
 .stale button { flex: none; padding: 4px 12px; border: 0; border-radius: 4px; background: #241a00; color: #fff; white-space: nowrap; }
 .stale button:disabled { opacity: 0.5; }
+.stale button[data-kind='quiet'] { margin-left: -8px; padding: 4px 8px; background: none; color: inherit; }
+/* Better is possible, nothing is wrong. */
+.stale[data-kind='tip'] { background: #f2f3f5; color: #17181a; }
+.stale[data-kind='tip'] button:not([data-kind]) { background: var(--blue); }
 .panes { position: absolute; inset: 0; overflow: hidden; background: var(--panel); }
 .pane { position: absolute; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
 .pane[data-hidden] { visibility: hidden; }

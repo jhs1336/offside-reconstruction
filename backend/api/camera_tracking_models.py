@@ -33,6 +33,10 @@ class CameraTrackRequest(_Model):
     after_s: Annotated[float, Field(gt=0, le=15)] = 4.0
     #: Seconds between keyframes (more are added where the camera moves far).
     keyframe_interval_s: Annotated[float, Field(ge=0.2, le=5)] = 1.0
+    #: Anchor the track on the incident's saved calibration. ``False``: track
+    #: from the frames around it alone, so that the track is evidence of its
+    #: own for calibrating the incident frame again (``incident_track_start``).
+    use_saved: bool = True
 
 
 class CameraTrackRecord(_Model):
@@ -44,8 +48,9 @@ class CameraTrackRecord(_Model):
     created_at: datetime
     video_id: str
     request: CameraTrackRequest
-    #: The incident's saved calibration was the first keyframe, and when it
-    #: was saved; ``None`` when the incident frame was calibrated afresh.
+    #: When the incident's saved calibration at the time was saved: the
+    #: track's first keyframe unless ``request.use_saved`` is off. ``None``
+    #: when there was none and the incident frame was calibrated afresh.
     calibration_updated_at: datetime | None = None
     track: CameraTrack
 

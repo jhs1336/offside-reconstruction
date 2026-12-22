@@ -60,13 +60,17 @@ const drawnOf = (r: CalibrationRecord | null): readonly Drawn[] =>
 
 const foundIn = (v: CalibrationValidation | null | undefined) => (v?.lines ?? []).map((l) => ({ id: l.class_id, px: l.stats.median_px }));
 
-function automaticVerdict(confidence: AutomaticCalibration['confidence'], v: CalibrationValidation | null | undefined): Verdict {
+function automaticVerdict(confidence: AutomaticCalibration['confidence'], v: CalibrationValidation | null | undefined, from?: string | null, tried = false): Verdict {
   if (v?.acceptance.decision === 'accepted' || (v == null && confidence === 'high')) {
     return { tone: 'ok', title: 'Fits well', text: 'Every check passed.' };
   }
-  if (confidence === 'low') return { tone: 'bad', title: 'Probably off', text: 'Draw along the painted lines that the blue ones miss, or place them all by hand.' };
+  // Its rating is this frame's alone; started from the frames around it, three in four are within 10 px (docs/experiments/track-start.md).
+  if (confidence === 'low' && from === 'track') return { tone: 'warn', title: 'Check the lines', text: 'This frame alone left some doubt, so the frames around it were used too. Compare the blue lines with the painted ones.' };
+  if (confidence === 'low') return { tone: 'bad', title: 'Probably off', text: `${tried ? 'The frames around it did not settle it either. ' : ''}Draw along the painted lines that the blue ones miss, or place them all by hand.` };
   return { tone: 'warn', title: 'Check the lines', text: 'Compare the blue lines with the painted ones before you go on. Where one is off, draw along the painted line.' };
 }
+/** The backend started a second fit from the frames around, and this frame's lines still fitted the first one better. */
+const triedAround = (warnings: readonly string[]) => warnings.some((w) => w.startsWith('The camera track was tried'));
 function manualVerdict(rating: string | undefined): Verdict {
   switch (rating) {
     case 'good':
@@ -88,7 +92,17 @@ function manualSize(fit: Pick<ManualCalibration, 'size'>, d: PitchDimensions): s
   return `${metres(d)}, ${l === w ? l : `length ${l}, width ${w}`}`;
 }
 
-export function usePitch(incident: IncidentRecord | null, stored: CalibrationRecord | null | undefined, active: boolean, automaticReady: boolean, onSaved: (record: CalibrationRecord) => void) {
+/** The camera followed through the seconds around the frame, from those frames alone: where one frame leaves the pitch in doubt. */
+export interface Around {
+  /** The video is open. */
+  readonly can: boolean;
+  /** When it was followed (null: not yet). */
+  readonly madeAt: string | null;
+  readonly running: boolean;
+  readonly start: () => Promise<void>;
+}
+
+export function usePitch(incident: IncidentRecord | null, stored: CalibrationRecord | null | undefined, active: boolean, automaticReady: boolean, onSaved: (record: CalibrationRecord) => void, around: Around) {
   const incidentId = incident?.id ?? '';
   const videoId = incident?.video.video_id ?? null;
   const { width, height } = incident?.frame_image ?? { width: 1280, height: 720 };
@@ -151,10 +165,22 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
     [drawn],
   );
   const named = lines.length + points.length;
-  const refresh = JSON.stringify([settings?.line_colours, settings?.pitch_length, settings?.pitch_width, standard]);
+  // Fitted again once the frames around it are known: the backend starts a weak fit from them.
+  const refresh = JSON.stringify([settings?.line_colours, settings?.pitch_length, settings?.pitch_width, standard, around.madeAt]);
   const auto = useAutomaticCalibration(incidentId, points, trying && effective === 'automatic', swapEnds, refresh, lines);
   const manual = useCalibrationFit(incidentId, width, height, points, trying && effective === 'manual' && named > 0, lines, refresh);
   const pending = trying && (effective === 'automatic' ? auto.pending : named > 0 && manual.pending);
+  // This frame alone leaves the pitch in doubt: the camera is followed through the frames around it, once, and the fit starts from there.
+  const weak = trying && effective === 'automatic' && !pending && !swapEnds && (auto.result?.status === 'failed' || auto.result?.confidence === 'low');
+  const lookAround = weak && around.can && around.madeAt === null && !around.running;
+  const [looked, setLooked] = useState<string | null>(null);
+  const lookingFor = `${incidentId}|${stored?.updated_at}`;
+  const { start: startAround } = around;
+  useEffect(() => {
+    if (!lookAround || looked === lookingFor) return;
+    setLooked(lookingFor);
+    void startAround();
+  }, [lookAround, looked, lookingFor, startAround]);
 
   const fit = useMemo<PitchFit | null>(() => {
     const make = (h: Matrix3 | null, inverse: Matrix3 | null, k: number, rest: Omit<PitchFit, 'map'>): PitchFit | null =>
@@ -167,7 +193,7 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
         found: foundIn(stored.validation).length ? foundIn(stored.validation) : (a?.markings ?? []).map((m) => ({ id: m.class_id, px: m.rms_px })),
         camera: stored.camera ?? a?.camera ?? null,
         size: a ? `${metres(stored.dimensions)}, ${a.dimensions_measured ? 'measured' : 'standard'}` : manualSize(stored.fit ?? {}, stored.dimensions),
-        verdict: a ? automaticVerdict(a.confidence, stored.validation) : manualVerdict(stored.fit?.quality?.rating),
+        verdict: a ? automaticVerdict(a.confidence, stored.validation, a.hypothesis, triedAround(a.warnings)) : manualVerdict(stored.fit?.quality?.rating),
         warnings: a?.warnings ?? stored.fit?.warnings ?? [],
         missed: new Set(),
       });
@@ -180,7 +206,7 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
         found: foundIn(r.validation).length ? foundIn(r.validation) : r.markings.map((m) => ({ id: m.class_id, px: m.rms_px })),
         camera: r.camera,
         size: `${metres(r.dimensions)}, ${r.dimensions_measured ? 'measured' : 'standard'}`,
-        verdict: automaticVerdict(r.confidence, r.validation),
+        verdict: automaticVerdict(r.confidence, r.validation, r.hypothesis, triedAround(r.warnings)),
         warnings: r.warnings,
         missed: new Set([...(r.line_corrections ?? []).filter((c) => !c.followed).map((c) => c.line_id), ...r.corrections.filter((c) => !c.followed).map((c) => c.landmark_id)]),
       });
@@ -309,6 +335,12 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
     /** Working out the first fit, or following a change. */
     pending,
     failed: trying && effective === 'automatic' && !pending && auto.result?.status === 'failed',
+    /** This frame alone leaves some doubt: the frames around it are being looked at. */
+    lookingAround: weak && around.running,
+    /** Not there yet: the first fit, or a better one, is on its way. */
+    fitting: active && (settings === null || pending || (weak && around.running) || (lookAround && looked !== lookingFor)),
+    /** Fit the saved one again, as something that helps it is known now. */
+    fitAgain: () => setEdited(true),
     error: error ?? (trying ? (effective === 'automatic' ? auto.error : manual.error) : null),
     unsaved: trying,
     canSave: fit !== null && !pending && !saving && settings !== null,

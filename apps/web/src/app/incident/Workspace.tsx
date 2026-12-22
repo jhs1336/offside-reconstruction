@@ -26,9 +26,10 @@ function Process({ work }: WorkProps) {
     <ol className="process" aria-label="Steps">
       {STEPS.map((s, i) => {
         const state = work.loaded ? work.stateOf(i) : i === work.at ? 'open' : 'locked';
+        const look = state === 'done' || state === 'open' ? work.looks[s.id] : undefined;
         return (
-          <li key={s.id} data-state={state}>
-            <button type="button" aria-label={`${s.name}${state === 'done' ? ', done' : state === 'stale' ? ', out of date' : ''}`} aria-current={i === work.at ? 'step' : undefined} disabled={state === 'locked'} data-tip={state === 'locked' ? `Finish ${STEPS[Math.max(0, i - 1)].name} first` : state === 'stale' ? 'Out of date' : s.question} onClick={() => work.goTo(i)}>
+          <li key={s.id} data-state={state} data-look={look !== undefined || undefined}>
+            <button type="button" aria-label={`${s.name}${look !== undefined ? ', worth a look' : state === 'done' ? ', done' : state === 'stale' ? ', out of date' : ''}`} aria-current={i === work.at ? 'step' : undefined} disabled={state === 'locked'} data-tip={state === 'locked' ? `Finish ${STEPS[Math.max(0, i - 1)].name} first` : state === 'stale' ? 'Out of date' : (look ?? s.question)} onClick={() => work.goTo(i)}>
               <b>{state === 'done' ? <Icon name="check" /> : state === 'stale' ? <Icon name="redo" /> : i + 1}</b>
               {s.name}
             </button>
@@ -84,17 +85,47 @@ function Views({ work }: WorkProps) {
   );
 }
 
-/** Why the bodies (and so the answer) are out of date, and the way to put that right. */
-function StaleNote({ work }: WorkProps) {
-  const { bodies, building, step } = work;
-  if (bodies.stale === null || building || !['bodies', 'offside'].includes(step.id)) return null;
-  const pitch = /calibration/i.test(bodies.stale);
+/** One thing at a time that is out of date or could be better, the first step's first: the later ones are made from it. */
+function Notice({ work }: WorkProps) {
+  const { bodies, building, queued, step, suggestedMoment, improvement } = work;
+  const [later, setLater] = useState<string | null>(null);
+  const last = ['bodies', 'offside'].includes(step.id);
+  if (!work.loaded || step.id === 'moment') return null;
+  if (suggestedMoment !== null) {
+    return (
+      <div className="stale" data-kind="tip" role="status">
+        <p>{work.plan?.stages[0].reason} Look at it before you go on.</p>
+        <button type="button" onClick={() => work.goTo(0)}>Look at it</button>
+        <button type="button" data-kind="quiet" onClick={work.keepMoment}>Mine is right</button>
+      </div>
+    );
+  }
+  if (improvement?.id !== 'pitch' && bodies.stale !== null && !building && !queued && last) {
+    return (
+      <div className="stale" role="status">
+        <p>{/calibration/i.test(bodies.stale) ? 'The pitch changed' : 'The people changed'} after the bodies were made, so {step.id === 'bodies' ? 'they are' : 'the answer is'} out of date.</p>
+        <button type="button" onClick={() => work.rebuild(bodies.method)}>Rebuild in 3D</button>
+      </div>
+    );
+  }
+  if (improvement === null || improvement.text === later || step.id === improvement.id || (!last && improvement.id !== 'pitch')) return null;
   return (
-    <div className="stale" role="status">
-      <p>{pitch ? 'The pitch changed' : 'The people changed'} after the bodies were made, so {step.id === 'bodies' ? 'they are' : 'the answer is'} out of date.</p>
-      <button type="button" disabled={work.follow.running !== null} onClick={() => void work.rebuild(bodies.method)}>Rebuild in 3D</button>
+    <div className="stale" data-kind="tip" role="status">
+      <p>{work.say(improvement.text)}</p>
+      <button type="button" onClick={work.improve}>{improvement.act}</button>
+      <button type="button" data-kind="quiet" onClick={() => setLater(improvement.text)}>Not now</button>
     </div>
   );
+}
+
+/** What is being worked on while the user goes on. */
+function Behind({ work }: WorkProps) {
+  const { running } = work.follow;
+  // The Pitch step shows this one itself.
+  if (running === null || work.pitch.lookingAround) return null;
+  const more = running.after.length;
+  const then = work.queued ? 'then the bodies' : more > 0 ? `${more} more after this` : undefined;
+  return <div className="behind"><Working label={running.label} usual={then} value={running.progress?.value} max={running.progress?.max} /></div>;
 }
 
 function StepList({ work }: WorkProps) {
@@ -154,7 +185,9 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
     setStarting(true);
     setError(null);
     try {
-      const from = m.suggested === null ? null : { scan_id: m.suggested.scanId, touch_id: m.suggested.touch.id };
+      const near = work.plan?.suggested_moment ?? null;
+      const from = m.suggested !== null ? { scan_id: m.suggested.scanId, touch_id: m.suggested.touch.id }
+        : near !== null && near.frame_index === m.frame ? { scan_id: near.scan_id, touch_id: near.touch_id } : null;
       const made = await createIncident(m.videoId, m.timeline.pts[m.frame], { note: '', points: [] }, from);
       go({ screen: 'incident', id: made.id, step: 'pitch' });
     } catch (err) {
@@ -243,6 +276,7 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
         <div className="ask"><h2>{work.step.name}</h2><p>{work.step.question}</p></div>
         {work.error !== null ? <section className="section"><Alert tone="bad" title="The incident could not be read"><p>{work.error}</p></Alert></section>
           : moment ? (video.status === 'unavailable' || video.status === 'error' ? null : <MomentList moment={m} />) : <StepList work={work} />}
+        <Behind work={work} />
       </aside>
 
       <main className="main">
@@ -266,7 +300,7 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
             }
             bars={<Views work={work} />}
           />
-          <StaleNote work={work} />
+          <Notice work={work} />
           {error !== null ? <div className="stale" role="alert"><p>{error}</p><button type="button" onClick={() => setError(null)}>Close</button></div> : null}
         </div>
         {moment ? <Frames moment={m} chosenFrame={chosenFrame} /> : null}
@@ -277,6 +311,15 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
         {moment && incident !== null ? (
           video.status === 'ready' ? (
             <MomentDetails moment={m} chosenFrame={chosenFrame} note={incident.annotations.note} onNote={saveNote} onUse={() => void takeFrame()} busy={starting}>
+              {work.suggestedMoment !== null ? (
+                <Alert title="Is this the frame?">
+                  <p>{work.plan?.stages[0].reason}</p>
+                  <div className="actions">
+                    <Button onClick={() => m.goTo(work.suggestedMoment!.frame_index)}>Go to it</Button>
+                    <Button kind="quiet" onClick={work.keepMoment}>Mine is right</Button>
+                  </div>
+                </Alert>
+              ) : null}
               {video.verification?.status === 'mismatch' ? <Alert title="The video file has changed"><p>{video.verification.messages.join(' ')} The saved frame is still used.</p></Alert> : null}
             </MomentDetails>
           ) : (
@@ -306,7 +349,7 @@ function Next({ work, approach, onExport, onResult }: WorkProps & {
   readonly onExport: { readonly footage: () => void; readonly scene: () => void; readonly data: () => void };
   readonly onResult: () => void;
 }) {
-  const { step, pitch, progress, bodies, building, follow, job, people } = work;
+  const { step, pitch, progress, bodies, building, queued, job, people } = work;
   if (!work.loaded) return <div className="next" />;
   const on = STEPS[work.at + 1];
   const main = (text: string, disabled: boolean, act: () => void, tip?: string) => (
@@ -327,8 +370,8 @@ function Next({ work, approach, onExport, onResult }: WorkProps & {
     case 'teams':
       return main(`Continue to ${on.name}`, !progress.attack || people.busy, work.goOn, progress.attack ? undefined : 'Choose who attacks, and which way');
     case 'bodies':
-      return !progress.bodies || building
-        ? main(building ? 'Rebuilding' : 'Rebuild in 3D', building || follow.running !== null, () => void work.rebuild(approach))
+      return !progress.bodies || building || queued
+        ? main(building ? 'Rebuilding' : queued ? 'Rebuilding is next' : 'Rebuild in 3D', building || queued, () => work.rebuild(approach), queued ? 'Starts when the play has been followed' : undefined)
         : main(`Continue to ${on.name}`, bodies.stale !== null, work.goOn, bodies.stale !== null ? 'Rebuild the bodies first' : undefined);
     case 'offside':
       return (

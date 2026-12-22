@@ -118,6 +118,8 @@ export interface CameraTrackRequest {
   readonly before_s?: number;
   readonly after_s?: number;
   readonly keyframe_interval_s?: number;
+  /** Anchor on the saved calibration (the default), or rest on the frames around it alone. */
+  readonly use_saved?: boolean;
 }
 
 export interface CameraTrackRecord {

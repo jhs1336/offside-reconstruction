@@ -41,7 +41,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from backend.vision.calibration.camera_tracking import ReaderFrames
 from backend.vision.detection import PlayerDetector
@@ -52,6 +52,7 @@ from backend.vision.tracking.refine import APP_EMBED_EVERY, APP_REFINE
 from backend.vision.video import FrameNotFoundError
 
 from .detection_service import DetectionUnavailable
+from .gpu import bodies_aside, give_back
 from .ground_position_models import DetectionPose, TrackPose, TrackPoseRecord
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
@@ -242,6 +243,7 @@ class PlayerTrackingService:
         except Exception as exc:  # report, never leave a job running forever
             job.error = f"Tracking failed: {exc}"
         finally:
+            give_back()
             job.running = False
 
 
@@ -344,7 +346,8 @@ def _stored(store: IncidentStore, incident_id: str) -> PlayerTrackRecord | None:
         return None
 
 
-@router.post("/api/incidents/{incident_id}/player-tracks", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/api/incidents/{incident_id}/player-tracks", status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(bodies_aside)])
 def start_player_tracks(incident_id: str, body: PlayerTrackRequest, request: Request) -> PlayerTrackStatus:
     """Start detecting and tracking the people around the incident frame.
     Poll ``GET`` on the same path until it is done."""

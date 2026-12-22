@@ -10,7 +10,6 @@ import { useSelection } from '../../selection/use-selection';
 import { ApiError } from '../../video/api';
 import { useIncidentSequence } from '../../video/use-incident-sequence';
 import { messageOf } from '../format';
-import { useFollow } from './use-follow';
 
 export const APPROACHES: readonly BodyApproach[] = ['hybrid', 'appearance', 'geometric'];
 type Bodies = Readonly<Record<BodyApproach, BodyStatus>>;
@@ -25,6 +24,8 @@ const orNone = <T>(request: Promise<T>): Promise<T | null> =>
 /** Seconds a person's body usually takes (the median over this project's saved runs), and loading the model. */
 const SECONDS_EACH: Readonly<Record<BodyApproach, number>> = { hybrid: 6.6, appearance: 4.6, geometric: 4.2 };
 const LOADING_S = 10;
+/** And each of the frames around them, when those are used too. */
+const SECONDS_A_FRAME = 2;
 
 export function useIncident(id: string) {
   const video = useIncidentSequence();
@@ -126,8 +127,6 @@ export function useIncident(id: string) {
     [id, reloadPeople],
   );
 
-  const follow = useFollow(id, video.status === 'ready' ? (video.video?.id ?? null) : null, () => void reloadPeople());
-
   const byApproach = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].state !== 'none');
   const current = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].state === 'current');
   const shown = scene.scene?.bodies?.approach ?? null;
@@ -137,14 +136,14 @@ export function useIncident(id: string) {
 
   /** Rebuild everyone in 3D: first whatever the bodies rest on that is missing or out of date. */
   const build = useCallback(
-    async (approach: BodyApproach, who: BodyPeople, count: number) => {
+    async (approach: BodyApproach, who: BodyPeople, count: number, frames: number) => {
       setJobError(null);
       try {
         setJob({ id: 'bodies', label: 'Finding heads, hands and feet' });
         // The landmarks guide the bodies: without them the arms and legs are far more of a guess.
         if ((await getFrameLandmarks(id)).state !== 'current') await estimateFrameLandmarks(id);
-        setJob({ id: 'bodies', label: `Rebuilding ${count} people in 3D`, usual: String(Math.round(LOADING_S + count * SECONDS_EACH[approach])) });
-        await reconstructBodies(id, approach, { people: who });
+        setJob({ id: 'bodies', label: `Rebuilding ${count} people in 3D`, usual: String(Math.round(LOADING_S + count * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME))) });
+        await reconstructBodies(id, approach, { people: who, ...(frames > 0 ? { frames } : null) });
         const usable = await loadBodies();
         // The best method made is measured by itself: only another one has to be asked for.
         await setMeasuredBodies(id, usable[0] === approach ? null : approach);
@@ -184,8 +183,7 @@ export function useIncident(id: string) {
     people: { ...people, busy: people.busy || changing },
     selection,
     scene,
-    follow,
-    bodies: useMemo(() => ({ made: byApproach, current, method, stale: staleBodies, loaded: bodies !== null }), [byApproach.join(), current.join(), method, staleBodies, bodies]), // eslint-disable-line react-hooks/exhaustive-deps
+    bodies: useMemo(() => ({ made: byApproach, current, method, stale: staleBodies, loaded: bodies !== null, madeAt: bodies === null ? null : APPROACHES.map((a) => bodies[a].record?.created_at ?? null).join() }), [byApproach.join(), current.join(), method, staleBodies, bodies]), // eslint-disable-line react-hooks/exhaustive-deps
     /** The record behind the bodies in use: how sure each part is, how tall they are. */
     bodyRecord: bodies?.[method].record ?? null,
     job,

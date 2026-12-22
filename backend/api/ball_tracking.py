@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from backend.vision.ball.detector import BallDetector
 from backend.vision.ball.pipeline import track_ball
@@ -33,6 +33,7 @@ from backend.vision.tracking import source_frames
 from backend.vision.video import FrameNotFoundError
 
 from .ball_tracking_models import BallFrame, BallTrackProgress, BallTrackRecord, BallTrackRequest, BallTrackStatus
+from .gpu import bodies_aside, give_back
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .player_tracking import _cuts
@@ -161,6 +162,7 @@ class BallTrackingService:
         except Exception as exc:  # report, never leave a job running forever
             job.error = f"Ball tracking failed: {exc}"
         finally:
+            give_back()
             job.running = False
 
 
@@ -204,7 +206,8 @@ def _stored(store: IncidentStore, incident_id: str) -> BallTrackRecord | None:
         return None
 
 
-@router.post("/api/incidents/{incident_id}/ball-track", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/api/incidents/{incident_id}/ball-track", status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(bodies_aside)])
 def start_ball_track(incident_id: str, body: BallTrackRequest, request: Request) -> BallTrackStatus:
     """Start detecting and tracking the ball around the incident frame.
     Poll ``GET`` on the same path until it is done."""

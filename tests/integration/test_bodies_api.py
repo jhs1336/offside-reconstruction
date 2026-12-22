@@ -177,6 +177,32 @@ def test_out_of_gpu_memory_releases_the_other_models_and_retries(client: TestCli
         assert response.status_code == 200, response.text
         assert released == ["people detector"]
 
+        class Small(BoxModel):
+            """On a small GPU, not on it yet: room is made before it is tried."""
+
+            def needs_room(self) -> bool:
+                return self.faces is None
+
+            def crowds_gpu(self) -> bool:
+                return self.faces is not None
+
+            def load(self) -> None:
+                assert released == ["people detector"]
+                super().load()
+
+        released.clear()
+        app.state.bodies = BodyService(factory=Small)
+        for _ in range(2):  # the second time it is there already: nothing more is let go
+            assert client.post(f"{base}/bodies").status_code == 200
+        assert released == ["people detector"]
+        # Something else needs the GPU: the body model goes, and is loaded again for the next bodies.
+        app.state.detection = real
+        assert client.post("/api/detection/warm-up").status_code == 200
+        assert app.state.bodies._models == {}
+        app.state.detection = Holder("people detector")
+        released.clear()
+        assert client.post(f"{base}/bodies").status_code == 200 and released == ["people detector"]
+
         class Never(Tight):
             def load(self) -> None:
                 raise GpuMemoryError("Not enough GPU memory to load SAM 3D Body.")

@@ -41,6 +41,10 @@ these; their routes are in ``api.offside``.
 A person's team is corrected through the teams routes
 (``PUT .../teams/members/{detection_id}``), which the selection follows.
 
+A team that is a close call in the incident frame is the one the person's
+track has around it (``backend.vision.teams.along``), when the people have
+been tracked.
+
 With the tracks around the incident (all of the same shot as the
 calibration: their camera within ``CAMERA_AGREEMENT_PX`` of it at the
 incident frame), a person their tracked ground positions have in the air
@@ -53,6 +57,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, status
@@ -70,6 +75,7 @@ from backend.vision.selection import (
     ScenePerson,
     compose,
 )
+from backend.vision.teams import TeamClassification, TrackTeam, settle_close_calls
 from backend.vision.world.ball import BallInputs, contact_from, observations_from_track, reconstruct_ball
 from backend.vision.world.models import BALL_RADIUS_M, BallReconstruction
 
@@ -85,6 +91,7 @@ from .incident_store import (
     CAMERA_TRACK_NAME,
     PLAYER_TRACKS_NAME,
     TRACK_POSITIONS_NAME,
+    TRACK_TEAMS_NAME,
     IncidentNotFoundError,
     IncidentStore,
     now_utc,
@@ -107,7 +114,7 @@ from .selection_models import (
     SelectionStatus,
 )
 from .player_tracking_models import PlayerTrackRecord
-from .team_models import FrameTeamRecord
+from .team_models import FrameTeamRecord, TrackTeamRecord
 
 router = APIRouter(tags=["selection"])
 
@@ -203,7 +210,16 @@ class Context:
     player_tracks: PlayerTrackRecord | None = None
     track_positions: TrackGroundRecord | None = None
     ball_track: BallTrackRecord | None = None
+    #: What the tracks say of the frame's close calls between the teams.
+    #: It needs no camera, so not that the tracks are of this shot's pitch.
+    settled_teams: dict[str, TrackTeam] = field(default_factory=dict)
+    track_teams: TrackTeamRecord | None = None
     track_note: str | None = None
+    #: What ``track_note`` is about (``pipeline`` says what to do about it):
+    #: the calibration has no full camera; the track does not reach the
+    #: incident frame; the track's camera is not the calibration's there; or
+    #: the calibration's camera does not follow its own pitch.
+    track_problem: Literal["no_camera", "unreached", "camera_off", "pitch_off"] | None = None
     #: Why tracks that exist are not used (said in the selection's warnings).
     track_warnings: list[str] = field(default_factory=list)
 
@@ -284,15 +300,20 @@ def _add_tracks(store: IncidentStore, ctx: Context) -> None:
     ball = _track_record(store, ctx.incident_id, BALL_TRACK_NAME, store.get_ball_track)
     if ball is not None and ball.incident_frame_index == frame_index:
         ctx.ball_track = ball
+    tracks = _track_record(store, ctx.incident_id, PLAYER_TRACKS_NAME, store.get_player_tracks)
+    if tracks is not None and tracks.incident_frame_index == frame_index:
+        _settle_teams(store, ctx, tracks)
     camera = _track_record(store, ctx.incident_id, CAMERA_TRACK_NAME, store.get_camera_track)
     if camera is None or camera.track.status != "ok" or camera.track.position_m is None:
         return
     if ctx.projector.camera is None:
         ctx.track_note = "The calibration has no full camera: the tracks around the incident are not used."
+        ctx.track_problem = "no_camera"
         return
     frame = camera.track.frame(frame_index) if frame_index is not None else None
     if frame is None:
         ctx.track_note = "The camera track does not reach the incident frame: the tracks around it are not used."
+        ctx.track_problem = "unreached"
         return
     track = camera_at(camera.track, frame)
     gap = camera_disagreement(ctx.projector.camera, track)
@@ -302,10 +323,10 @@ def _add_tracks(store: IncidentStore, ctx: Context) -> None:
                                                           "again from this calibration).")
         if mapping_gap <= CAMERA_AGREEMENT_PX:
             ctx.track_note += " The tracks around it are not used until then."
+        ctx.track_problem = "pitch_off" if mapping_gap <= CAMERA_AGREEMENT_PX else "camera_off"
         ctx.track_warnings.append(ctx.track_note)
         return
     ctx.camera_track = camera
-    tracks = _track_record(store, ctx.incident_id, PLAYER_TRACKS_NAME, store.get_player_tracks)
     positions = _track_record(store, ctx.incident_id, TRACK_POSITIONS_NAME, store.get_track_positions)
     if tracks is None:
         return
@@ -320,16 +341,35 @@ def _add_tracks(store: IncidentStore, ctx: Context) -> None:
         ctx.player_tracks, ctx.track_positions = tracks, positions
 
 
+def _settle_teams(store: IncidentStore, ctx: Context, tracks: PlayerTrackRecord) -> None:
+    """The frame's close calls between the teams, as the tracks see them."""
+    if ctx.teams is None or not any(m.uncertain and m.source == "automatic" for m in ctx.teams.result.members):
+        return
+    record = _track_record(store, ctx.incident_id, TRACK_TEAMS_NAME, store.get_track_teams)
+    if record is None or record.tracks_created_at != tracks.created_at:
+        return
+    result: TeamClassification = record.result
+    track_of = {key: track for track, key in _tracks_at(tracks, ctx.people).items()}
+    ctx.settled_teams = settle_close_calls(ctx.teams.result, result, track_of, tracks.incident_frame_index)
+    if ctx.settled_teams:
+        ctx.track_teams = record
+
+
 def tracks_of_people(ctx: Context) -> dict[int, str]:
-    """The track of each detection it can be told for (its observation at the
-    incident frame has the detection's box): track ID to detection ID.
-    Empty without tracked ground positions."""
+    """The track of each detection it can be told for: track ID to detection
+    ID. Empty without tracked ground positions."""
     if ctx.player_tracks is None or ctx.track_positions is None:
         return {}
-    fi = ctx.player_tracks.incident_frame_index
-    boxes = {d.id: d.box for d in ctx.people}
+    return _tracks_at(ctx.player_tracks, ctx.people)
+
+
+def _tracks_at(tracks: PlayerTrackRecord, people: list[Detection]) -> dict[int, str]:
+    """Track ID to detection ID, for the tracks whose observation at the
+    incident frame has the detection's box."""
+    fi = tracks.incident_frame_index
+    boxes = {d.id: d.box for d in people}
     track_of = {}
-    for o in ctx.player_tracks.result.observations:
+    for o in tracks.result.observations:
         box = boxes.get(o.detection.id)
         if o.frame_index == fi and box is not None:
             overlap = iou(np.array([box.as_list()]), np.array([o.detection.box.as_list()]))[0, 0]
@@ -388,10 +428,15 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
             warnings.append(f"{d.id} could not be put on the pitch (above the horizon); it is left out.")
             continue
         m = members.get(d.id)
+        team, automatic_team = (m.team, m.automatic_team) if m else (None, None)
+        settled = ctx.settled_teams.get(d.id)
+        if settled is not None:
+            team = automatic_team = settled.team
         out.append(ScenePerson(
             key=d.id, origin="detection", class_name=d.class_name, score=d.confidence, box=d.box,
-            team=m.team if m else None, team_source=m.source if m else "automatic",
-            automatic_team=m.automatic_team if m else None, team_uncertain=bool(m and m.uncertain),
+            team=team, team_source=m.source if m else "automatic", automatic_team=automatic_team,
+            team_uncertain=bool(m and m.uncertain) and not (settled is not None and settled.sure),
+            team_from="tracks" if settled is not None else "frame",
             image=tuple(image), pitch_m=pitch, method=method, placement_source=source,
             automatic_pitch_m=auto_pitch, uncertainty_m=sigma, covariance_m2=covariance, feet=feet, airborne=airborne,
             airborne_height_m=lifted))
@@ -518,7 +563,8 @@ def _status(ctx: Context) -> SelectionStatus:
         ground_positions_created_at=ctx.ground.created_at if ctx.ground else None,
         track_positions_created_at=ctx.track_positions.created_at if ctx.track_positions else None,
         ball_track_created_at=ctx.ball_track.created_at if ctx.ball_track else None,
-        camera_track_created_at=ctx.camera_track.created_at if ctx.camera_track else None)
+        camera_track_created_at=ctx.camera_track.created_at if ctx.camera_track else None,
+        track_teams_created_at=ctx.track_teams.created_at if ctx.track_teams else None)
     return SelectionStatus(state="ready", inputs=inputs, corrected_at=ctx.record.updated_at if ctx.stored else None,
                            lost=ctx.lost, selection=selection)
 

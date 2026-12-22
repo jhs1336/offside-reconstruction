@@ -129,6 +129,20 @@ def test_track_an_incident_and_draw_a_frame(client: TestClient) -> None:
     assert saved.status_code == 200, saved.text
     assert client.get(url).json()["stale"] is True
 
+    # Followed again, it starts from the saved calibration; or, asked to, from the frames alone, which makes it
+    # evidence of its own for calibrating the frame again.
+    from backend.api.camera_tracking import incident_track_start
+
+    store = client.app.state.incident_store  # type: ignore[attr-defined]
+    for use_saved, source in ((True, "saved"), (False, "automatic")):
+        client.post(url, json={"video_id": video_id, "before_s": 0.4, "after_s": 0.4, "use_saved": use_saved})
+        body = _wait(client, url)
+        assert body["state"] == "done" and body["stale"] is False
+        anchor = next(k for k in body["record"]["track"]["keyframes"] if k["index"] == 15)
+        assert anchor["source"] == source
+        start = incident_track_start(store, store.get(incident["id"]), DEFAULT_PITCH)
+        assert (start is None) is use_saved
+
 
 def test_tracking_needs_the_incident_video_open_and_the_model(client: TestClient) -> None:
     client.app.state.camera_tracking = CameraTrackingService(calibrator=lambda: StillCalibrator())  # type: ignore[attr-defined]

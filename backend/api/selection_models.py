@@ -142,6 +142,8 @@ class SelectionInputs(_Model):
     track_positions_created_at: datetime | None = None
     ball_track_created_at: datetime | None = None
     camera_track_created_at: datetime | None = None
+    #: The tracks' teams that settled close calls of the frame's.
+    track_teams_created_at: datetime | None = None
 
 
 class SelectionStatus(_Model):

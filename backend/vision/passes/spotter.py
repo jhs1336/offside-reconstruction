@@ -341,6 +341,16 @@ def shared_spotter(checkpoint: Path = DEFAULT_CHECKPOINT) -> Spotter:
     return found
 
 
+def release_shared() -> list[str]:
+    """Drop the process's loaded spotter, so another model can use its
+    memory; it is loaded again on next use. Returns what was dropped."""
+    with _SHARED_LOCK:
+        loaded = [k for k, v in _SHARED.items() if isinstance(v, Spotter)]
+        for key in loaded:
+            del _SHARED[key]
+    return ["ball-action spotter"] if loaded else []
+
+
 def main(argv: list[str] | None = None) -> int:
     """``python -m backend.vision.passes.spotter --check``: whether the
     spotter can run here, and if not why."""

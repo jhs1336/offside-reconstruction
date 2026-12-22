@@ -95,6 +95,9 @@ _UNPROCESSABLE = 422
 #: camera track (see ``_calibrate_automatically``).
 TRACK_START_NOTE = ("Started from the camera track: this frame alone could not place the pitch reliably, so the fit "
                     "began where the camera track puts it and then followed this frame's painted lines.")
+#: Ends the warnings of a low-rated one that the camera track did not better.
+TRACK_TRIED_NOTE = ("The camera track was tried as a start too, but this frame's own lines agree more with the fit "
+                    "it had without it.")
 
 
 def _store(request: Request) -> IncidentStore:
@@ -376,6 +379,8 @@ def _calibrate_automatically(
                                                lines=lines)
                 if from_track.status == "ok" and from_track.hypothesis == "track":
                     result = from_track.model_copy(update={"warnings": [TRACK_START_NOTE, *from_track.warnings]})
+                elif result.status == "ok":
+                    result = result.model_copy(update={"warnings": [*result.warnings, TRACK_TRIED_NOTE]})
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The incident's frame image is missing.") from None
     except AutomaticCalibrationUnavailable as exc:

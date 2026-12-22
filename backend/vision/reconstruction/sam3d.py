@@ -67,10 +67,17 @@ class GpuMemoryError(BodyModelUnavailable):
 HAND_SUFFIX = "_hand"
 
 
+#: A GPU with less memory than this (GB) does not hold SAM 3D Body (about
+#: 2.5 GB, more while it runs) beside every other model of the app.
+SMALL_GPU_GB = 12.0
+
+
 def _is_oom(exc: BaseException) -> bool:
     import torch
 
-    return isinstance(exc, torch.OutOfMemoryError) or "out of memory" in str(exc).lower()
+    # Intel's says UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY.
+    text = str(exc).lower().replace("_", " ")
+    return isinstance(exc, torch.OutOfMemoryError) or "out of memory" in text or "out of device memory" in text
 
 
 def _empty_cache(device: str) -> None:
@@ -153,27 +160,46 @@ class SamBodyEstimator:
         if not self._on_device:
             self._to_device()
 
+    def needs_room(self) -> bool:
+        """It is not on the GPU yet, and the GPU is too small to hold it beside
+        the app's other models: let those go first."""
+        return not self._on_device and self._small_gpu()
+
+    def crowds_gpu(self) -> bool:
+        """It is on a GPU too small for the app's other models beside it."""
+        return self._on_device and self._small_gpu()
+
+    def _small_gpu(self) -> bool:
+        if self.device == "cpu":
+            return False
+        import torch
+
+        try:
+            total = getattr(torch, self.device.split(":")[0]).mem_get_info()[1]
+        except Exception:  # not every backend reports it
+            return False
+        return total / 2**30 < SMALL_GPU_GB
+
+    def _move(self, device: str) -> None:
+        model = self._model
+        for name, module in model.named_children():
+            if not name.endswith(HAND_SUFFIX):
+                module.to(device)
+        # The model's own buffers (the image mean and spread) are in no submodule.
+        for name, buf in list(model._buffers.items()):
+            if buf is not None:
+                model._buffers[name] = buf.to(device)
+
     def _to_device(self) -> None:
         if self.device == "cpu":
             self._on_device = True
             return
-        model = self._model
-        body = [m for n, m in model.named_children() if not n.endswith(HAND_SUFFIX)]
-
-        def move(device: str) -> None:
-            for m in body:
-                m.to(device)
-            # The model's own buffers (the image mean and spread) are in no submodule.
-            for name, buf in list(model._buffers.items()):
-                if buf is not None:
-                    model._buffers[name] = buf.to(device)
-
         try:
-            move(self.device)
+            self._move(self.device)
         except Exception as exc:
             if not _is_oom(exc):
                 raise
-            move("cpu")
+            self._move("cpu")
             _empty_cache(self.device)
             raise GpuMemoryError(
                 f"Not enough GPU memory to load SAM 3D Body (it needs about 2.5 GB): {_free_memory(self.device)}."

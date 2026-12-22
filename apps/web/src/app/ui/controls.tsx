@@ -277,10 +277,10 @@ export function Section({ title, aside, children }: { readonly title?: ReactNode
     </section>
   );
 }
-export function Fold({ title, children, onOpen }: { readonly title: string; readonly children: ReactNode; readonly onOpen?: (open: boolean) => void }) {
+export function Fold({ title, aside, children, onOpen }: { readonly title: string; readonly aside?: ReactNode; readonly children: ReactNode; readonly onOpen?: (open: boolean) => void }) {
   return (
     <details className="section fold" onToggle={(e) => onOpen?.(e.currentTarget.open)}>
-      <summary>{title}<Icon name="down" /></summary>
+      <summary>{title}{aside ? <small>{aside}</small> : null}<Icon name="down" /></summary>
       {children}
     </details>
   );

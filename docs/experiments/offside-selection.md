@@ -26,6 +26,7 @@ The selection is made from what is already saved for the incident: the detection
 In this order, each step taking what the user fixed as given:
 
 1. **Passer.** The player with a team nearest the ball, if within 2 m. Ground positions are the midpoint of the feet, and the ball is at one foot.
+   - **When both teams go for it** (a header, a tackle), an opponent can be as near as can be told: within 0.5 m more, about one sigma of a ground position. The one whose team stands farther from the attacked goal is then taken, and both are reported (`attack.contested`) for the user to check. On `inc_edbf`, a header, the defender was 0.45 m from the ball and the attacker 0.53 m. Those 8 cm had made the defending team the attackers. The 0.5 m is a choice, not a measurement.
 2. **Direction.** A goalkeeper within 30 m of a goal line is taken to defend that goal. Otherwise the attacked goal is the end of the half the players stand in: broadcast footage of an offside incident looks at the attacked goal.
 3. **Attacking team.** The passer's team. Without a passer, the team that stands farther from the attacked goal on average, since defenders are goal-side.
 4. **Defenders.** The opponents are the defending team and any goalkeeper with no team in the attacked half. They are ranked by distance from the attacked goal line. The last two are always suggested, plus any within 2 m of the second-last. When the keeper is out of view, the last *visible* opponent may really be the second-last, so both are kept.

@@ -61,6 +61,27 @@ def test_suggestion_from_the_keeper_the_passer_and_the_line() -> None:
     assert "ref" not in r  # referees take no role
 
 
+def test_a_ball_two_opponents_go_for_is_played_by_the_side_that_attacks() -> None:
+    # A header at 24 m from the left goal: the defender a few centimetres nearer the ball (inc_edbf).
+    ball = (23.8, 11.4)
+    header = [person("d_up", 23.5, z=11.7, team=0), person("a_up", 24.3, z=11.4, team=1),
+              person("d_1", 11.4, team=0), person("d_2", 13.2, team=0), person("d_3", 14.0, team=0),
+              person("a_1", 17.8, team=1)]
+    s = suggest(header, ball, L)
+    assert s.direction == "left" and s.team == 1 and s.passer == "a_up" and s.contested == ("a_up", "d_up")
+    assert "as near the ball as d_up" in s.roles["a_up"][1] and any("which team attacks" in w for w in s.warnings)
+    # The user's word on who plays it, or who attacks, settles it.
+    assert suggest(header, ball, L, Fixed(passer="d_up")).team == 0
+    by_team = suggest(header, ball, L, Fixed(team=0))
+    assert by_team.passer == "d_up" and by_team.contested == ()
+    # Clearly nearer: no doubt, whoever stands where.
+    clear = [person("d_up", 23.7, z=11.4, team=0), person("a_up", 24.7, z=11.4, team=1), *header[2:]]
+    assert suggest(clear, ball, L).passer == "d_up" and suggest(clear, ball, L).contested == ()
+    # The teams stand level: the nearer one, and still worth a look.
+    level = [person("p", 60.5, team=0), person("q", 61.6, team=1), person("r", 80.0, team=0), person("s", 79.5, team=1)]
+    assert suggest(level, BALL, L).passer == "p" and suggest(level, BALL, L).contested == ("p", "q")
+
+
 def test_the_ball_is_the_line_when_it_is_nearer_the_goal() -> None:
     people = [p for p in PEOPLE if p.key != "pass"] + [person("pass", 93.5, team=0)]
     s = suggest(people, (94.0, 34.0), L)

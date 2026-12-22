@@ -88,6 +88,7 @@ from . import selection as selection_api
 from .automatic_calibration import read_frame
 from .body_models import BodyModelEntry, BodyRecord, BodyStatus
 from .body_windows import _LOOSE_SYNTHPOSE, PersonEntry, TrackSources, build_windows, ground_evidence
+from .gpu import release_others
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .pose_landmarks import is_current as landmarks_current
 
@@ -95,23 +96,7 @@ router = APIRouter(tags=["3D bodies"])
 
 #: Packages the vendored SAM 3D Body code needs (the ``body3d`` extra).
 _NEEDS = ("torch", "roma", "yacs", "omegaconf", "einops", "timm")
-#: ``app.state`` services whose models share the GPU and can let them go
-#: (each ``release_models()``; reloaded on their next use).
-_GPU_SERVICES = ("detection", "poses", "pose_landmarks", "player_tracking", "ball_tracking",
-                 "automatic_calibration")
-
 log = logging.getLogger(__name__)
-
-
-def release_gpu_models(app) -> list[str]:
-    """Ask the app's other services to drop their idle models, so the body
-    model fits on a small GPU. Returns what was dropped."""
-    released: list[str] = []
-    for name in _GPU_SERVICES:
-        release = getattr(getattr(app.state, name, None), "release_models", None)
-        if release is not None:
-            released += release()
-    return released
 
 
 class BodyService:
@@ -128,6 +113,20 @@ class BodyService:
         if name not in self._models:
             self._models[name] = self._factory(name)
         return self._models[name]
+
+    def release_models(self) -> list[str]:
+        """Drop the body models a small GPU cannot hold beside the others,
+        when none is running (``gpu.bodies_aside``); each is loaded again on
+        its next use. Returns what was dropped."""
+        if not self.lock.acquire(blocking=False):
+            return []
+        try:
+            crowding = [n for n, m in self._models.items() if getattr(m, "crowds_gpu", bool)()]
+            for name in crowding:
+                del self._models[name]
+            return crowding
+        finally:
+            self.lock.release()
 
 
 def _missing_packages() -> list[str]:
@@ -278,7 +277,7 @@ def reconstruct_bodies(
         done = run()
         return done, _rest_parts(service.model(model), done.bodies)
 
-    result, parts = _on_gpu(request, service, run_with_parts)
+    result, parts = _on_gpu(request, service, run_with_parts, service.model(model))
     annotated = annotate(result.bodies, result.meshes, camera, _frame_people(ctx, landmark_record), parts)
     sequence = getattr(result.bodies, "sequence", None)
     used = sequence is not None and sequence.used
@@ -386,17 +385,25 @@ def _ground_evidence(ctx, scene, wanted: set[str]) -> dict:
     return out
 
 
-def _on_gpu(request: Request, service: BodyService, run):
+def _on_gpu(request: Request, service: BodyService, run, estimator=None):
     """``run()`` with the body model, once more after the other services
-    let the GPU go if it did not fit; a 503 when the model cannot run."""
+    let the GPU go if it did not fit; a 503 when the model cannot run. On a
+    small GPU they let it go first: by now the people, the ball and the
+    camera have been followed, and trying to fit beside their models takes
+    longer than loading them again for the next incident."""
+    needs_room = getattr(estimator, "needs_room", None)
     try:
         with service.lock:
+            if needs_room is not None and needs_room():
+                released = release_others(request.app)
+                if released:
+                    log.info("Released %s to make room for the body model.", ", ".join(released))
             try:
                 return run()
             except GpuMemoryError as exc:
                 # Other models of this server (detector, pose networks...) hold
                 # the GPU: let them go and try once more.
-                released = release_gpu_models(request.app)
+                released = release_others(request.app)
                 if not released:
                     raise
                 log.warning("%s Released %s; trying again.", exc, ", ".join(released))

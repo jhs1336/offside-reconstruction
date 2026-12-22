@@ -34,6 +34,8 @@ export interface ScenePerson {
   readonly team_source: Source;
   readonly automatic_team: TeamId | null;
   readonly team_uncertain: boolean;
+  /** `tracks`: a close call in this frame alone, settled by the frames around it. */
+  readonly team_from?: 'frame' | 'tracks';
   /** Where the person meets the pitch, in the image. */
   readonly image: Point2;
   readonly pitch_m: Point2;
@@ -74,6 +76,8 @@ export interface AttackChoice {
   readonly direction_source: Source;
   readonly automatic_direction: AttackDirection | null;
   readonly direction_reason: string | null;
+  /** Players of both teams about as near the ball: the first is taken to play it. */
+  readonly contested?: readonly string[];
 }
 
 export interface SelectionMember {

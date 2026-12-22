@@ -1,6 +1,7 @@
 import { FOOTBALL_STANDARDS, LENGTH_RANGE, WIDTH_RANGE, type FootballStandard } from '../../calibration/field-settings-api';
 import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Segments, Select, Setting, Working } from '../ui/controls';
 import { FromAbove } from './parts';
+import { stageIn } from './plan';
 import type { WorkProps } from './work';
 
 /** Further than this off a painted line (px in a frame 1280 wide) can be seen, and is worth a look. */
@@ -51,14 +52,21 @@ export function PitchList({ work }: WorkProps) {
 }
 
 export function PitchDetails({ work }: WorkProps) {
-  const { pitch, tool, setTool } = work;
+  const { pitch, tool, setTool, follow } = work;
   const { settings, fit } = pitch;
+  const saved = stageIn(work.plan, 'pitch');
+  const around = pitch.lookingAround ? <Working label="Following the camera" usual="Usually about a minute" value={follow.running?.progress?.value} max={follow.running?.progress?.max} /> : null;
   const camera = fit?.camera?.pose ? fit.camera : null;
   const behind = camera?.pose && fit ? (work.side > 0 ? camera.pose.position_m[2] - fit.dimensions.width : -camera.pose.position_m[2]) : null;
   return (
     <>
       <Section>
-        {pitch.failed ? (
+        {around !== null ? (
+          <Alert title="Not sure enough yet">
+            <p>This frame alone leaves some doubt, so the frames around it are being looked at too.</p>
+            {around}
+          </Alert>
+        ) : pitch.failed ? (
           <Alert tone="bad" title="No pitch was found">
             <p>Too few painted lines were recognised in this frame.</p>
             <Button onClick={() => pitch.setMode('manual')}>Draw the lines by hand</Button>
@@ -68,6 +76,12 @@ export function PitchDetails({ work }: WorkProps) {
         ) : fit ? (
           <Alert tone={fit.verdict.tone} title={fit.verdict.title}><p>{fit.verdict.text}</p></Alert>
         ) : <p className="note">{pitch.pending && pitch.mode === 'automatic' ? 'Looking for the painted lines.' : (pitch.byHandOnly ?? 'Draw along the painted lines you can see.')}</p>}
+        {!pitch.unsaved && !pitch.pending && work.looks.pitch && saved?.reason ? (
+          <Alert title="This can be better">
+            <p>{saved.reason}</p>
+            <Button onClick={pitch.fitAgain}>Fit it again</Button>
+          </Alert>
+        ) : null}
         {pitch.unnamed ? <p className="note"><em>Say which line each drawing follows, in the list or by clicking it on the map.</em></p> : null}
         {pitch.revert ? <div className="actions"><Button kind="quiet" onClick={pitch.revert}>Back to the saved one</Button></div> : null}
       </Section>

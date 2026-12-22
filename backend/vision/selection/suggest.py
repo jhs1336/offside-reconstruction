@@ -5,7 +5,11 @@ Order, each step taking what the user fixed as given (``Fixed``):
 1. **Passer**: the player (with a team) nearest the ball, if within
    ``passer_radius_m``. The incident frame is the moment the ball is
    played, so the passer's foot is at the ball; ground positions are the
-   midpoint of the feet, so a reach of a metre or so is normal.
+   midpoint of the feet, so a reach of a metre or so is normal. When an
+   opponent is as near as can be told (``passer_tie_m``: a header or a
+   tackle both go for), a few centimetres must not decide who attacks: the
+   one whose team stands farther from the attacked goal is taken, and both
+   are reported (``contested``).
 2. **Direction**: a goalkeeper within ``keeper_zone_m`` of a goal line
    (taken to be the defending one, unless the user put them in the
    attacking team); else the half the players stand in, since broadcast
@@ -60,6 +64,9 @@ ELIGIBLE_CLASSES = frozenset({"player", "goalkeeper", "person"})
 #: Where the halfway line can be from a goal line when the length is not
 #: known: half of an 11-a-side pitch's 90-120 m.
 HALFWAY_RANGE_M = (45.0, 60.0)
+#: The two teams' mean distances from the goal differ by at least this (m)
+#: when they say which team attacks.
+TELLING_DEPTH_M = 1.0
 UNSURE_HALF = ("may be in their own half: the pitch length is not known, so the halfway line is only known to be "
                "45-60 m from the goal line")
 
@@ -108,6 +115,7 @@ class Suggestion:
     depths: dict[str, float] = field(default_factory=dict)
     line: SuggestionLine | None = None
     warnings: list[str] = field(default_factory=list)
+    contested: tuple[str, ...] = ()
 
 
 def depth_of(x: float, direction: AttackDirection, length: float) -> float:
@@ -127,13 +135,48 @@ def _side(direction: AttackDirection) -> str:
     return "left" if direction == "left" else "right"
 
 
+def _nearer_goal(keeper: ScenePerson, length: float) -> AttackDirection:
+    return "left" if keeper.pitch_m[0] < length / 2 else "right"
+
+
+def _mean_depths(eligible: Sequence[ScenePerson], direction: AttackDirection, length: float) -> dict[int, float]:
+    """Each team's outfield players' mean distance from the attacked goal
+    line; a team with none in view is left out."""
+    means = {}
+    for t in (0, 1):
+        outfield = [p for p in eligible if p.team == t and p.class_name != "goalkeeper"]
+        if outfield:
+            means[t] = sum(depth_of(p.pitch_m[0], direction, length) for p in outfield) / len(outfield)
+    return means
+
+
+def _attacker_of(nearest: ScenePerson, rival: ScenePerson, eligible: Sequence[ScenePerson], keeper: ScenePerson | None,
+                 length: float, fixed: Fixed) -> ScenePerson:
+    """Which of two opponents as near the ball plays it: the one whose team
+    stands farther from the attacked goal, on average (defenders are
+    goal-side); the nearer one when that tells nothing."""
+    direction = fixed.direction or (_nearer_goal(keeper, length) if keeper is not None else (
+        "left" if sum(p.pitch_m[0] for p in eligible) / len(eligible) < length / 2 else "right"))
+    means = _mean_depths(eligible, direction, length)
+    if len(means) < 2 or abs(means[0] - means[1]) < TELLING_DEPTH_M:
+        return nearest
+    attacking = 0 if means[0] > means[1] else 1
+    return nearest if nearest.team == attacking else rival
+
+
 def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, fixed: Fixed = Fixed(),
             settings: SelectionSettings = SelectionSettings(), pitch: PitchKnowledge | None = None) -> Suggestion:
     eligible = [p for p in people if p.class_name in ELIGIBLE_CLASSES]
     by_key = {p.key: p for p in people}
     warnings: list[str] = []
 
+    keepers = [p for p in eligible if p.class_name == "goalkeeper"]
+    keeper = min(keepers, key=lambda p: min(p.pitch_m[0], length - p.pitch_m[0]), default=None)
+    if keeper is not None and min(keeper.pitch_m[0], length - keeper.pitch_m[0]) > settings.keeper_zone_m:
+        keeper = None  # too far from either goal line to show which it defends
+
     # 1. Passer.
+    contested: tuple[str, ...] = ()
     passer, passer_reason = fixed.passer, ("set by you" if fixed.passer else None)
     if passer is None and ball is not None:
         candidates = [p for p in eligible if p.team is not None and p.key not in fixed.not_passer]
@@ -144,6 +187,19 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
             d = _distance(nearest.pitch_m, ball)
             if d <= settings.passer_radius_m:
                 passer, passer_reason = nearest.key, f"nearest player to the ball ({d:.1f} m)"
+                rival = min((p for p in candidates if p.team != nearest.team),
+                            key=lambda p: _distance(p.pitch_m, ball), default=None)
+                reach = min(settings.passer_radius_m, d + settings.passer_tie_m)
+                if rival is not None and _distance(rival.pitch_m, ball) <= reach:
+                    taken = _attacker_of(nearest, rival, eligible, keeper, length, fixed)
+                    other = rival if taken is nearest else nearest
+                    contested = (taken.key, other.key)
+                    if taken is rival:
+                        passer, passer_reason = rival.key, (
+                            f"as near the ball as {nearest.key} ({_distance(rival.pitch_m, ball):.1f} m and {d:.1f} m), "
+                            "and their team stands farther from the goal")
+                    warnings.append(f"{taken.key} and {other.key} are about as near the ball: {taken.key} is taken to "
+                                    "play it. Check it, as it decides which team attacks.")
             else:
                 warnings.append(f"No player is within {settings.passer_radius_m:.0f} m of the ball "
                                 f"(nearest: {nearest.key}, {d:.1f} m); choose the passer.")
@@ -155,10 +211,8 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
     # 2. Direction.
     direction, direction_reason = fixed.direction, ("set by you" if fixed.direction else None)
     if direction is None:
-        keepers = [p for p in eligible if p.class_name == "goalkeeper"]
-        keeper = min(keepers, key=lambda p: min(p.pitch_m[0], length - p.pitch_m[0]), default=None)
-        if keeper is not None and min(keeper.pitch_m[0], length - keeper.pitch_m[0]) <= settings.keeper_zone_m:
-            near: AttackDirection = "left" if keeper.pitch_m[0] < length / 2 else "right"
+        if keeper is not None:
+            near = _nearer_goal(keeper, length)
             own = keeper.team is not None and team_hint is not None and keeper.team == team_hint
             direction = ("right" if near == "left" else "left") if own else near
             gap = min(keeper.pitch_m[0], length - keeper.pitch_m[0])
@@ -174,11 +228,7 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
     if team is None and passer_team is not None:
         team, team_reason = passer_team, f"the passer's ({passer}) team"
     if team is None and direction is not None:
-        means = {}
-        for t in (0, 1):
-            outfield = [p for p in eligible if p.team == t and p.class_name != "goalkeeper"]
-            if outfield:
-                means[t] = sum(depth_of(p.pitch_m[0], direction, length) for p in outfield) / len(outfield)
+        means = _mean_depths(eligible, direction, length)
         if len(means) == 2 and abs(means[0] - means[1]) > 1e-6:
             defending = 0 if means[0] < means[1] else 1
             team = 1 - defending
@@ -190,7 +240,7 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
     if team is None:
         warnings.append("Choose the attacking team.")
     out = Suggestion(team=team, team_reason=team_reason, direction=direction, direction_reason=direction_reason,
-                     passer=passer, warnings=warnings)
+                     passer=passer, warnings=warnings, contested=contested)
     if direction is not None:
         out.depths.update({p.key: depth_of(p.pitch_m[0], direction, length) for p in people})
     if team is None or direction is None:
@@ -264,4 +314,4 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
         out.roles[passer] = ("passer", passer_reason)
     return Suggestion(team=out.team, team_reason=out.team_reason, direction=out.direction,
                       direction_reason=out.direction_reason, passer=out.passer, roles=out.roles, depths=out.depths,
-                      line=line, warnings=out.warnings)
+                      line=line, warnings=out.warnings, contested=contested)

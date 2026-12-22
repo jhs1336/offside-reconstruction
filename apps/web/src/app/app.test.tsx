@@ -22,8 +22,34 @@ const person = (key: string, team: 0 | 1, x: number, more = {}) => ({
 });
 
 /** What the backend has; each test sets out from the parts it needs. */
-let have: { calibration: boolean; detections: boolean; placement: string; bodies: 'none' | 'current' | 'stale'; offside: OffsideStatus };
+let have: {
+  calibration: boolean; detections: boolean; placement: string; bodies: 'none' | 'current' | 'stale'; built: number; offside: OffsideStatus;
+  /** The video opens, and what has been made from it so far. */
+  video: boolean; made: string[];
+  /** Stages that are not simply there or missing. */
+  stages: Partial<Record<string, { state: string; reason: string }>>;
+  suggested: { scan_id: string; touch_id: string; frame_index: number; offset: number; confidence: number } | null;
+};
 let calls: string[];
+
+const NEEDS: Record<string, string[]> = { places: ['camera', 'tracks'], bodies: ['people', 'pitch'] };
+const pipeline = () => {
+  const there: Record<string, boolean> = { pitch: have.calibration, people: have.detections, teams: have.detections, feet: have.placement === 'ground_positions', landmarks: true, bodies: have.bodies === 'current' };
+  const done = (id: string) => there[id] ?? have.made.includes(id);
+  return {
+    incident_id: ID, suggested_moment: have.suggested,
+    stages: ['moment', 'pitch', 'people', 'teams', 'feet', 'camera', 'tracks', 'places', 'ball', 'landmarks', 'bodies'].map((id) => ({
+      id, state: done(id) ? 'done' : 'missing', reason: null, needs: (NEEDS[id] ?? []).filter((n) => !done(n)), people: [], made_at: done(id) ? `${id} made` : null, ...have.stages[id],
+    })),
+  };
+};
+/** A finished job of following something, or none yet. */
+const followed = (id: string, record: object) => (have.made.includes(id)
+  ? { state: 'done', progress: null, error: null, stale: false, record: { created_at: `${id} made`, request: {}, calibration_updated_at: 'c1', ...record } }
+  : { state: 'none', progress: null, error: null, record: null, stale: false });
+const make = (id: string) => {
+  have.made.push(id);
+};
 
 const selection = () => ({
   schema_version: 1, dimensions: DIMENSIONS, camera: null, automatic_ball: null, line: null, settings: {}, warnings: [],
@@ -46,15 +72,35 @@ const scene = () => ({
 
 function answer(method: string, url: string): [number, unknown] {
   const at = url.replace(`/api/incidents/${ID}`, '~').split('?')[0];
+  const jobs: Record<string, [string, object]> = {
+    '~/camera-track': ['camera', { track: { status: 'ok' } }],
+    '~/player-tracks': ['tracks', { result: { frames: [], observations: [] } }],
+    '~/ball-track': ['ball', { result: { fps: 25, points: [] } }],
+  };
+  const scan = (state: string) => ({ scan: { id: 'scan_1', state, progress: { stage_done: 0, stage_total: 0 } }, record: {}, touches: [], cuts: [] });
   if (method !== 'GET') {
-    if (at === '~/open') return [409, { detail: 'gone' }];
+    if (at === '~/open') return have.video ? [200, { id: 'vid_1', status: 'ready', error: null, details: null }] : [409, { detail: 'gone' }];
+    if (jobs[at]) make(jobs[at][0]);
+    if (jobs[at]) return [202, followed(...jobs[at])];
+    if (at === '/api/videos/vid_1/pass-scans') make('moment');
+    if (at === '/api/videos/vid_1/pass-scans') return [202, scan('done')];
+    if (at === '~/player-tracks/ground-positions') make('places');
+    if (at === '~/player-tracks/ground-positions') return [200, { incident_id: ID, created_at: 'places made', result: { positions: [], airborne: [{}] } }];
+    if (at === '~/pose-landmarks') return [200, {}];
+    if (at === '~/bodies') have = { ...have, bodies: 'current', built: have.built + 1, stages: {} };
     if (at === '~/detection') have.detections = true;
     if (at === '~/ground-positions') have.placement = 'ground_positions';
     if (at === '~/detection') return [200, detection()];
     if (at.startsWith('~/offside/')) have.offside = correctedStatus();
     return [200, selectionStatus()];
   }
+  if (jobs[at]) return [200, followed(...jobs[at])];
   switch (at) {
+    case '~/pipeline': return [200, pipeline()];
+    case '~/player-tracks/ground-positions': return [200, { state: 'current', reason: null, record: { incident_id: ID, created_at: 'places made', result: { positions: [], airborne: [{}] } } }];
+    case '~/pose-landmarks': return [200, { state: 'current', record: null }];
+    case '~/verify': return [200, { status: 'matches', messages: [] }];
+    case '/api/videos/vid_1/frames': return [200, { pts: Array.from({ length: 700 }, (_, i) => i), time_base: { numerator: 1, denominator: 25 }, start_pts: 0 }];
     case '/api/incidents': return [200, [
       { id: ID, created_at: '2026-12-20T10:00:00Z', file_name: 'match.mkv', pts: 1, time_s: 12.48, frame_index: 312, note_preview: 'Through ball', point_count: 0 },
       { id: 'inc_other', created_at: '2026-12-21T10:00:00Z', file_name: 'cup.mkv', pts: 1, time_s: 61, frame_index: 1525, note_preview: '', point_count: 0 },
@@ -68,14 +114,14 @@ function answer(method: string, url: string): [number, unknown] {
     case '~/detection': return have.detections ? [200, detection()] : [404, { detail: 'none' }];
     case '~/selection': return [200, selectionStatus()];
     case '~/teams': return [200, { state: 'current', record: null }];
-    case '~/bodies': return [200, url.includes('hybrid') ? { state: have.bodies, approach: 'hybrid', record: null, reason: have.bodies === 'stale' ? 'The calibration changed since the bodies were made.' : null } : { state: 'none', approach: 'x', record: null, reason: null }];
+    case '~/bodies': return [200, url.includes('hybrid') ? { state: have.bodies, approach: 'hybrid', record: have.bodies === 'none' ? null : { created_at: `bodies ${have.built}`, people: 'all', landmarks_created_at: 'l1', result: { approach: 'hybrid', people: [] } }, reason: have.bodies === 'stale' ? 'The calibration changed since the bodies were made.' : null } : { state: 'none', approach: 'x', record: null, reason: null }];
     case '~/scene': return [200, { state: 'ready', reason: null, requested: 'auto', scene: scene(), stored_at: null, stored_current: null }];
-    default: return at.endsWith('-track') || at.endsWith('-tracks') ? [200, { state: 'none', progress: null, error: null, record: null, stale: false }] : [404, { detail: 'not found' }];
+    default: return [404, { detail: 'not found' }];
   }
 }
 
 beforeEach(() => {
-  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', offside: offsideStatus() };
+  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, suggested: null };
   calls = [];
   localStorage.clear();
   localStorage.setItem('offside.layout', JSON.stringify({ show: 'footage' }));
@@ -87,6 +133,8 @@ beforeEach(() => {
     return { ok: status < 400, status, statusText: '', json: async () => body };
   }));
   Element.prototype.scrollIntoView = () => undefined;
+  // No pictures in jsdom: a frame of the video never finishes loading.
+  HTMLImageElement.prototype.decode = () => new Promise(() => undefined);
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -165,5 +213,45 @@ describe('the steps', () => {
     expect(await screen.findByText(/The pitch changed after the bodies were made/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Continue to Offside' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Rebuild in 3D' })).toBeEnabled();
+  });
+});
+
+describe('everything we can find out', () => {
+  const started = () => calls.filter((c) => c.startsWith('POST ')).map((c) => c.slice(5)).filter((c) => /track|pass-scans|bodies/.test(c));
+  it('is found by itself, each part after what helps it, and the bodies wait for it', async () => {
+    have = { ...have, bodies: 'none', video: true, made: [] };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/bodies`);
+    // Asked for at once, while nobody has been followed yet.
+    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
+    await screen.findByRole('button', { name: 'Continue to Offside' });
+    await waitFor(() => expect(have.bodies).toBe('current'));
+    expect(started()).toEqual(['/api/videos/vid_1/pass-scans', '~/camera-track', '~/player-tracks', '~/player-tracks/ground-positions', '~/ball-track', '~/bodies?approach=hybrid&people=all']);
+  });
+  it('leaves a finished answer alone until it is asked to better it', async () => {
+    have = { ...have, video: true, made: ['moment'], stages: {} };
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Follow the play' }))[0]);
+    await waitFor(() => expect(have.made).toEqual(['moment', 'camera', 'tracks', 'places', 'ball']));
+    // Nobody turned out to be in the air: the bodies are as good as they were.
+    await waitFor(() => expect(screen.queryByText(/Following|Working out/)).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Follow the play' })).not.toBeInTheDocument();
+    expect(started()).toEqual(['~/camera-track', '~/player-tracks', '~/player-tracks/ground-positions', '~/ball-track']);
+  });
+  it('rebuilds bodies that were made before a jump was known', async () => {
+    have = { ...have, video: true, stages: { bodies: { state: 'improvable', reason: 'det_001 is in the air, which was not known when the bodies were made.' } } };
+    open(`#/incident/${ID}/offside`);
+    expect(await screen.findByText(/^Player 2 is in the air/, { selector: '.stale p' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rebuild in 3D' })[0]);
+    await waitFor(() => expect(started()).toEqual(['~/bodies?approach=hybrid&people=all']));
+    await waitFor(() => expect(screen.queryByText(/is in the air/)).not.toBeInTheDocument());
+  });
+  it('says when the ball was touched at another frame, before anything rests on it', async () => {
+    have = { ...have, bodies: 'none', stages: { moment: { state: 'improvable', reason: 'The nearest touch of the ball is 3 frames earlier.' } }, suggested: { scan_id: 's', touch_id: 't', frame_index: 309, offset: -3, confidence: 0.9 } };
+    open(`#/incident/${ID}/players`);
+    expect(await screen.findByText(/3 frames earlier/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Moment, worth a look' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Mine is right' }));
+    await waitFor(() => expect(screen.queryByText(/3 frames earlier/)).not.toBeInTheDocument());
   });
 });

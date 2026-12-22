@@ -9,7 +9,9 @@ pitch through one tracked frame's camera.
 
 Tracking needs the automatic calibration's model for its keyframes. When
 the incident has a saved calibration, it is the first keyframe and is never
-overruled. Only the continuous shot around the incident is tracked for
+overruled, unless ``use_saved`` is off: the track then rests on the frames
+around it alone, and can start a new calibration of the incident frame
+(``incident_track_start``). Only the continuous shot around the incident is tracked for
 now; frames across a cut are reported but not tracked.
 """
 
@@ -21,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 import numpy as np
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from backend.vision.calibration import PitchDimensions
 from backend.vision.calibration.camera_tracking import (
@@ -47,6 +49,7 @@ from .camera_tracking_models import (
     TrackedFrameView,
 )
 from .field_settings import line_filter_for, pitch_for
+from .gpu import bodies_aside, give_back
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
@@ -107,7 +110,7 @@ class CameraTrackingService:
                 saved_record = store.get_calibration(incident.id)
             except (IncidentNotFoundError, ValueError):
                 saved_record = None
-            saved = None if saved_record is None else saved_keyframe(saved_record)
+            saved = None if saved_record is None or not body.use_saved else saved_keyframe(saved_record)
             source = ReaderFrames(entry.reader)
             frame = source.index.position_of(incident.timing.pts)
             settings = TrackingSettings(before_s=body.before_s, after_s=body.after_s,
@@ -123,6 +126,7 @@ class CameraTrackingService:
         except Exception as exc:  # report, never leave a job running forever
             job.error = f"Tracking failed: {exc}"
         finally:
+            give_back()
             job.running = False
 
 
@@ -188,7 +192,8 @@ def incident_track_start(store: IncidentStore, incident: IncidentRecord, dims: P
     return ground_start(track, frame, dims)
 
 
-@router.post("/api/incidents/{incident_id}/camera-track", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/api/incidents/{incident_id}/camera-track", status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(bodies_aside)])
 def start_camera_track(incident_id: str, body: CameraTrackRequest, request: Request) -> CameraTrackStatus:
     """Start tracking the camera through the incident's shot. Poll ``GET``
     on the same path until it is done."""

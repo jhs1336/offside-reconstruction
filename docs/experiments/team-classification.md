@@ -263,6 +263,33 @@ The other descriptors scored as on `train`: hue × light/dark 97.24%, the kit ch
 
 Of the annotated goalkeepers, referees and others, 182 of 6,335 (2.9%) were detected as players and so given a team. That is more than on `valid`, and comes from the detector, not from the colours.
 
+## The incident frame helped by the tracks
+
+**Date:** 2026-12-22. The incident frame's teams come from that frame alone, as only it has masks, and until now the tracks' teams were not used for it. The same player's track sees them for seconds. Can it settle the frame's close calls?
+
+**Rule** (`teams/along.py`, `settle_close_calls`):
+
+- the two classifications number their teams on their own, so they are matched on the players the frame is sure of (at least 3 of them, and 80%, agreeing); otherwise nothing is settled;
+- a player whose team is a close call in the frame (margin under 0.2) takes the team their track has at that frame (smoothed over 1 s either side, as above);
+- the close call is no longer flagged when the track is sure: one team all through, and a margin over the whole track of at least 0.2;
+- everyone else, and any team set by hand, is left alone.
+
+Measured frame by frame with the detector's boxes and the app's tracker, as in Experiment 3. The rule was chosen on the 15 held-out `valid` clips, among five; `test` was scored once.
+
+| | right | wrong team | frames with an error | close calls left to check | wrong and not flagged |
+|---|---|---|---|---|---|
+| `valid`, frame alone | 96.32% | 888 | 25.9% | 1,436 | 510 |
+| `valid`, with the tracks | 96.63% | 799 | 23.9% | 823 | 548 |
+| **`test`, frame alone** | 97.73% | 654 | 22.5% | 1,388 | 252 |
+| **`test`, with the tracks** | **98.08%** | **490** | **19.1%** | **652** | 307 |
+
+- **A quarter of the wrong teams go, and half of the checking.** Of the 1,388 close calls on `test`, 230 were put right and 66 made wrong.
+- **What it costs:** 55 more wrong teams are not flagged (of about 47,000 players), as the track was sure and wrong.
+- **Rejected:** the track's team for everyone. On `valid` it fixed 88 more and broke 61 more among the players the frame was already sure of, where the tracker's identity switches count.
+- **Not measured:** with the frame's masks, which the app has and this benchmark's cached boxes do not. Masks leave fewer close calls to settle.
+
+In the app this happens in the selection (`team_from: "tracks"` on a person); `teams.json` keeps the frame's own answer.
+
 ## Use in the app
 
 - **Player detection view (incident frame).** After detection, the frame's teams are classified automatically, with masks, in 20–80 ms. They are classified again whenever the detections change (detecting again, or a role corrected), and the user's team corrections carry over. Boxes are coloured by team: amber A, cyan B, grey none, and dashed for a close call. The panel shows each kit's colour and size. Clicking a person opens the role menu, which now also has Team A / Team B / Neither, and "Back to automatic" once a team is set by hand. Saved as `teams.json`.
@@ -276,7 +303,7 @@ Of the annotated goalkeepers, referees and others, 182 of 6,335 (2.9%) were dete
 | `GET /api/incidents/{id}/player-tracks/teams` | The tracks' teams |
 | `PUT`/`DELETE /api/incidents/{id}/player-tracks/teams/tracks/{track_id}` | The same, per track |
 
-Team A of the incident frame and team A of the tracks come from separate classifications, and need not be the same team.
+Team A of the incident frame and team A of the tracks come from separate classifications, and need not be the same team. The selection matches the two before it uses the tracks' teams.
 
 ## Limits and next steps
 

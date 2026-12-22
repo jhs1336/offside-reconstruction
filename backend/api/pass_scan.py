@@ -28,16 +28,17 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from backend.vision.calibration.camera_tracking import ReaderFrames
 from backend.vision.passes.models import ScanChunk
 from backend.vision.passes.pipeline import ScanSettings, chunks, scan_chunk
 from backend.vision.passes.refine import default_frame_model
 from backend.vision.passes.scoring import default_model
-from backend.vision.passes.spotter import Spotter, SpotterUnavailable
+from backend.vision.passes.spotter import Spotter, SpotterUnavailable, release_shared
 from backend.vision.video import FrameCache, FrameReader
 
+from .gpu import bodies_aside, give_back
 from .incident_store import now_utc
 from .pass_scan_models import (
     DeleteScanResult,
@@ -125,6 +126,12 @@ class PassScanService:
         with self._lock:
             return next((k for k, j in self._jobs.items() if j.state in ("running", "stopping")), None)
 
+    def release_models(self) -> list[str]:
+        """Drop the ball-action spotter when no scan is running, so another
+        model can use the GPU memory. (The detectors and the pose network
+        belong to the services they are shared with.)"""
+        return [] if self.busy() is not None else release_shared()
+
     def start(self, store: VideoStore, entry: VideoEntry, record: PassScanRecord) -> _Job:
         done = sum(b - a + 1 for a, b in chunks(record.first_frame_index, record.last_frame_index,
                                                 record.chunk_frames) if a in record.done)
@@ -208,6 +215,7 @@ class PassScanService:
         finally:
             if reader is not None:
                 reader.close()
+            give_back()
             job.progress = job.progress.model_copy(update={"stage": None, "stage_done": 0, "stage_total": 0})
 
 
@@ -291,7 +299,8 @@ def _status(request: Request, record: PassScanRecord) -> PassScanStatus:
     return PassScanStatus(scan=_summary(record, job, scan_chunks, entry), record=record, touches=touches, cuts=cuts)
 
 
-@router.post("/{video_id}/pass-scans", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/{video_id}/pass-scans", status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(bodies_aside)])
 def start_pass_scan(video_id: str, body: PassScanRequest, request: Request) -> PassScanStatus:
     """Scan the whole video, or the stretch between two frames, for touches."""
     entry = _entry(request, video_id)
@@ -338,7 +347,8 @@ def stop_pass_scan(video_id: str, scan_id: str, request: Request) -> PassScanSta
     return _status(request, record)
 
 
-@router.post("/{video_id}/pass-scans/{scan_id}/resume", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/{video_id}/pass-scans/{scan_id}/resume", status_code=status.HTTP_202_ACCEPTED,
+             dependencies=[Depends(bodies_aside)])
 def resume_pass_scan(video_id: str, scan_id: str, request: Request) -> PassScanStatus:
     record = _record(request, video_id, scan_id)
     if record.finished_at is not None:

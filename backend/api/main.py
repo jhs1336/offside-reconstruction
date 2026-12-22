@@ -34,6 +34,7 @@ from .bodies import BodyService
 from .bodies import router as bodies_router
 from .player_tracking import PlayerTrackingService, default_embedder
 from .offside import router as offside_router
+from .pipeline import router as pipeline_router
 from .player_tracking import router as player_tracking_router
 from .scene import router as scene_router
 from .selection import router as selection_router
@@ -122,6 +123,7 @@ app.include_router(pass_scan_router)
 app.include_router(world_router)
 app.include_router(scene_router)
 app.include_router(offside_router)
+app.include_router(pipeline_router)
 
 
 @app.get("/health", tags=["meta"])
