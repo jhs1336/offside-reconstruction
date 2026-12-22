@@ -3,6 +3,7 @@ import type { Detection } from '../../detection/detection-api';
 import { setBoundary, setMeasuredPart } from '../../offside/offside-api';
 import { addPerson, setBall, setPlacement } from '../../selection/selection-api';
 import type { P2 } from '../pitch';
+import type { Drawn } from './use-pitch';
 import type { Work } from './work';
 
 /** Someone the detector saw but was not sure of, at a click near their feet or on them. */
@@ -38,15 +39,22 @@ export function useTools(work: Work) {
     });
     finish(ok, () => added !== null && pick(added));
   };
+  /** Something chosen first is placed, and the next one like it comes into the hand. One the app names is followed by another. */
+  const place = (kind: Drawn['kind'], from: P2, to: P2, is?: string) => {
+    pitch.add(kind, from, to, is);
+    if (is === undefined) return;
+    const next = pitch.after(kind, is);
+    setTool(next === null ? null : { id: kind === 'line' ? 'line' : 'corner', is: next });
+  };
   return {
     line: (from: P2, to: P2) => {
-      if (tool?.id === 'line') pitch.add('line', from, to);
+      if (tool?.id === 'line') place('line', from, to, tool.is);
     },
     click: (at: P2) => {
       if (tool === null) return;
       switch (tool.id) {
         case 'corner':
-          pitch.add('point', at, at);
+          place('point', at, at, tool.is);
           break;
         case 'colour':
           void pitch.settings.sample(at).then(() => setTool(null));

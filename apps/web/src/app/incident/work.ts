@@ -14,7 +14,7 @@ import type { TeamId } from '../../teams/teams-api';
 import { sentence } from '../format';
 import { useKept } from '../keep';
 import { badgeOf, paintOf, plainName, sidesOf, teamsOf } from '../people';
-import { footprint, groundMap, type P2 } from '../pitch';
+import { footprint, groundMap, type P2, type Target } from '../pitch';
 import { go, type StepId } from '../route';
 import { FIRST_LAYOUT, type Layout } from './Panes';
 import type { MapPerson } from './PitchMap';
@@ -25,6 +25,7 @@ import { openUpTo, stateOf, stepIndex, STEPS } from './steps';
 import { useFollow } from './use-follow';
 import { useIncident } from './use-incident';
 import { usePitch } from './use-pitch';
+import { useReferees } from './use-referees';
 import { VIEWS, type View } from './views';
 
 export const LINE_COLOURS = [['Amber', '#ffb224'], ['Red', '#ff5c4d'], ['Cyan', '#3dd3e8'], ['White', '#ffffff']] as const;
@@ -47,7 +48,9 @@ export const FIRST_DISPLAY: Display = {
 };
 /** What the next click (or drag) on the footage does. */
 export type Tool =
-  | { readonly id: 'line' | 'corner' | 'colour' | 'add' | 'ball' | 'under' | 'boundary' }
+  /** `is`: the line or corner it is for, chosen before it is placed; without one, the app works out which. */
+  | { readonly id: 'line' | 'corner'; readonly is?: string }
+  | { readonly id: 'colour' | 'add' | 'ball' | 'under' | 'boundary' }
   | { readonly id: 'place'; readonly key: string }
   | { readonly id: 'part'; readonly key: string; readonly part: EligiblePart };
 
@@ -58,7 +61,7 @@ export function useWork(id: string, routeStep: StepId | null) {
   const inputs = data.scene.scene?.offside?.inputs ?? null;
 
   // --- how far it has got ---------------------------------------------------
-  const [kept, keepProgress] = useKept(`progress.${id}`, { confirmed: 1, skippedBodies: false, momentKept: false });
+  const [kept, keepProgress] = useKept(`progress.${id}`, { confirmed: 1, skippedBodies: false, momentKept: false, referees: [] as readonly string[] });
   const loaded = calibration !== undefined && data.detections !== undefined && data.people.status !== null && data.bodies.loaded;
   const progress = {
     calibrated: !!calibration,
@@ -100,6 +103,20 @@ export function useWork(id: string, routeStep: StepId | null) {
     onChange: () => void data.people.reload(),
   });
   const { plan } = follow;
+
+  /** Referees this frame alone took for players, once the seconds around are known. */
+  const { changeRole } = data;
+  const referees = useReferees({
+    id,
+    detections: data.detections ?? null,
+    tracks: follow.tracks,
+    kitsMade: status?.inputs?.teams_created_at ?? null,
+    automatic: unfinished,
+    busy: data.job !== null || data.people.busy,
+    done: kept.referees,
+    remember: useCallback((keys: readonly string[]) => keepProgress((k) => ({ ...k, referees: [...k.referees, ...keys] })), [keepProgress]),
+    changeRole,
+  });
 
   // --- the pitch ------------------------------------------------------------
   const pitch = usePitch(incident, calibration, step.id === 'pitch', data.automaticReady, data.onCalibrated, { ...follow.alone, can: follow.can });
@@ -169,7 +186,7 @@ export function useWork(id: string, routeStep: StepId | null) {
   // Bodies wait until the play has been followed: who is in the air decides where their body goes, and both need the graphics card.
   const [queued, setQueued] = useState<{ readonly approach: BodyApproach; readonly who: BodyPeople; readonly frames: number; readonly ifNeeded: boolean } | null>(null);
   const [bodyFrames, keepBodyFrames] = useKept('bodyFrames', 0);
-  const due = queued !== null && follow.settled && data.job === null && !data.people.busy ? queued : null;
+  const due = queued !== null && follow.settled && !referees.pending && data.job === null && !data.people.busy ? queued : null;
   const { build } = data;
   const bodiesState = stageIn(plan, 'bodies')?.state;
   useEffect(() => {
@@ -228,7 +245,7 @@ export function useWork(id: string, routeStep: StepId | null) {
 
   return {
     ...data,
-    follow, plan, suggestedMoment, improvement, looks,
+    follow, plan, suggestedMoment, improvement, looks, unfinished, referees,
     /** The backend's sentences, with everyone's and both teams' names in place of its own. */
     say: (text: string) =>
       sentence(text.replace(/\b(det|man)_\d+\b/g, (key) => nameOf(key)).replace(/\bTeam ([AB])\b/g, (_, t: string) => teams.nameOf(t === 'A' ? 0 : 1)).replace(/\(system: /g, '(found: ')),
@@ -253,6 +270,11 @@ export function useWork(id: string, routeStep: StepId | null) {
     teamName: (team: TeamId | null) => (team === null ? 'Nobody' : teams.nameOf(team)),
     current, person: current === null ? null : (byKey.get(current) ?? null), attacker, pick, hover, setHover, lit, setLit,
     tool, setTool,
+    /** A line or corner of the pitch in the hand: the next drag or click on the footage places it. */
+    take: ({ kind, id: is }: Target) => {
+      pitch.pick(pitch.drawn.find((d) => d.is === is)?.n ?? null);
+      setTool({ id: kind === 'line' ? 'line' : 'corner', is });
+    },
     display, show, layout, setLayout, view, setView, views: VIEWS, has3d, shown, building, hasBodies,
     scene3d: scene, meshes, offside: scene?.offside ?? null, inputs, result, line, line3d, silhouettes, plane, mapPeople,
     /** Rebuild the bodies, as soon as nothing they rest on is still being made. */

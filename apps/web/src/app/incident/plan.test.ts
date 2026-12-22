@@ -25,6 +25,13 @@ describe('what runs behind the user', () => {
     expect(partsToDo(plan({}), NONE, 'c')).toEqual([]);
     expect(partsToDo(null, NONE, 'c')).toEqual([]);
   });
+  it('counts what waits for the part that is running', () => {
+    const p = plan({ camera: 'missing', tracks: 'missing', places: 'missing', ball: 'missing' });
+    const tried = new Set([attempt(stageIn(p, 'camera')!, 'c')]);
+    expect(partsToDo(p, tried, 'c', 'camera')).toEqual(['tracks', 'places', 'ball']);
+    // It has run and gave nothing: where everyone ran will not come either.
+    expect(partsToDo(p, tried, 'c')).toEqual(['tracks', 'ball']);
+  });
   it('goes on without a camera that cannot be followed', () => {
     expect(partsToDo(plan({ camera: 'failed', tracks: 'missing', places: 'missing', ball: 'missing' }), NONE, 'c')).toEqual(['tracks', 'ball']);
   });

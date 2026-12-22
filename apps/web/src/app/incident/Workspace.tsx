@@ -8,6 +8,7 @@ import { useMoment } from '../moment/use-moment';
 import { go, type StepId } from '../route';
 import { Alert, Button, Check, IconButton, Menu, MenuItem, Select, Tips, Working } from '../ui/controls';
 import { Icon } from '../ui/Icon';
+import { ActivityBar } from './ActivityBar';
 import { BodiesDetails, BodiesList } from './BodiesPanels';
 import { footagePicture, saveData, savePicture } from './export';
 import { Footage } from './Footage';
@@ -116,16 +117,6 @@ function Notice({ work }: WorkProps) {
       <button type="button" data-kind="quiet" onClick={() => setLater(improvement.text)}>Not now</button>
     </div>
   );
-}
-
-/** What is being worked on while the user goes on. */
-function Behind({ work }: WorkProps) {
-  const { running } = work.follow;
-  // The Pitch step shows this one itself.
-  if (running === null || work.pitch.lookingAround) return null;
-  const more = running.after.length;
-  const then = work.queued ? 'then the bodies' : more > 0 ? `${more} more after this` : undefined;
-  return <div className="behind"><Working label={running.label} usual={then} value={running.progress?.value} max={running.progress?.max} /></div>;
 }
 
 function StepList({ work }: WorkProps) {
@@ -276,7 +267,7 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
         <div className="ask"><h2>{work.step.name}</h2><p>{work.step.question}</p></div>
         {work.error !== null ? <section className="section"><Alert tone="bad" title="The incident could not be read"><p>{work.error}</p></Alert></section>
           : moment ? (video.status === 'unavailable' || video.status === 'error' ? null : <MomentList moment={m} />) : <StepList work={work} />}
-        <Behind work={work} />
+        <ActivityBar work={work} />
       </aside>
 
       <main className="main">

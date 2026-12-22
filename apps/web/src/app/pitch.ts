@@ -6,7 +6,7 @@
  * touchline), as everywhere in the backend.
  */
 import { applyHomography, imageToPitch } from '../calibration/calibration';
-import type { Matrix3 } from '../calibration/calibration-api';
+import type { Matrix3, PitchTemplate } from '../calibration/calibration-api';
 import { distortPixel } from '../scene/virtual-camera';
 import type { PitchDimensions } from '../scene/pitch-dimensions';
 
@@ -67,6 +67,96 @@ export function markingsOf(pitch: PitchDimensions, side: 1 | -1 = 1): Marking[] 
   ];
 }
 
+/** A place that can be marked: where painted lines meet, a spot, or a corner of a goal. */
+export interface Corner {
+  readonly id: string;
+  readonly name: string;
+  /** Corners of one box or circle, marked one after another. */
+  readonly group: string;
+  readonly at: P2;
+  /** Metres above the ground: the corners of the goal frames. */
+  readonly up: number;
+  /** On the map, where a goal is drawn lying behind its line. */
+  readonly map: P2;
+}
+/** How deep the map draws a goal behind its line (m). */
+export const GOAL_DEPTH = 2;
+
+/** "Left penalty area corner (top)" as the footage has it: "Left penalty area corner, far". */
+export function cornerName(name: string, side: 1 | -1): string {
+  const where = (edge: string) => ((edge === 'bottom') === side > 0 ? 'near' : 'far');
+  const corner = name.match(/^(Top|Bottom)-(left|right) corner$/);
+  if (corner) return `${corner[2] === 'left' ? 'Left' : 'Right'} corner of the pitch, ${where(corner[1].toLowerCase())}`;
+  return name
+    .replace(/: crossbar × post, inside corner/, ', inside the top corner')
+    .replace(/(top|bottom) touchline/, (_, edge: string) => `${where(edge)} touchline`)
+    .replace(' × ', ' meets the ')
+    .replace(/ \((top|bottom)\)$/, (_, edge: string) => `, ${where(edge)}`);
+}
+
+/**
+ * The template is drawn for one size of pitch. On another, what is painted
+ * by the goals keeps its distance from the goal line and from the middle.
+ */
+function placed([x, z]: P2, from: { readonly length: number; readonly width: number }, to: { readonly length: number; readonly width: number }): P2 {
+  const END = 25;
+  return [
+    x <= END ? x : x >= from.length - END ? to.length - (from.length - x) : to.length / 2 + (x - from.length / 2),
+    z <= 0 ? 0 : z >= from.width ? to.width : to.width / 2 + (z - from.width / 2),
+  ];
+}
+
+/** Every corner that can be marked exactly, on a pitch of this size. */
+export function cornersOf(template: PitchTemplate, size: { readonly length: number; readonly width: number }, side: 1 | -1): Corner[] {
+  const corner = (l: { readonly id: string; readonly name: string; readonly group: string; readonly x: number; readonly z: number; readonly y?: number }): Corner => {
+    const at = placed([l.x, l.z], template.dimensions, size);
+    const up = l.y ?? 0;
+    return { id: l.id, name: cornerName(l.name, side), group: l.group, at, up, map: up > 0 ? [at[0] + (at[0] < size.length / 2 ? -GOAL_DEPTH : GOAL_DEPTH), at[1]] : at };
+  };
+  return [...template.landmarks.filter((l) => !l.approximate), ...(template.goal_landmarks ?? [])].map(corner);
+}
+
+/** Lines the template has besides the pitch's own: an American football field's. */
+export function otherLines(template: PitchTemplate, size: { readonly length: number; readonly width: number }, own: readonly Marking[]): Marking[] {
+  const known = new Set(own.map((m) => m.id));
+  return (template.lines ?? []).filter((l) => !known.has(l.id)).map((l) => {
+    const shift = ([x, z]: P2): P2 => [x + (size.length - template.dimensions.length) / 2, z + (size.width - template.dimensions.width) / 2];
+    return { id: l.id, name: l.name, points: [shift(l.a), shift(l.b)], straight: true };
+  });
+}
+
+function toSegment([x, y]: P2, a: P2, b: P2): number {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const size = dx * dx + dy * dy;
+  const k = size === 0 ? 0 : Math.min(1, Math.max(0, ((x - a[0]) * dx + (y - a[1]) * dy) / size));
+  return Math.hypot(x - a[0] - k * dx, y - a[1] - k * dy);
+}
+/** How far a spot is from a drawn path; a gap in it (null) is not crossed. */
+export function toPath(at: P2, points: readonly (P2 | null)[]): number {
+  let best = Infinity;
+  for (let i = 0; i + 1 < points.length; i += 1) {
+    const [a, b] = [points[i], points[i + 1]];
+    if (a !== null && b !== null) best = Math.min(best, toSegment(at, a, b));
+  }
+  return best;
+}
+
+export interface Target {
+  readonly kind: 'line' | 'point';
+  readonly id: string;
+}
+/**
+ * What a spot is on: the nearest corner within reach, else the nearest line.
+ * Nothing has to be hit exactly, however small it is drawn.
+ */
+export function targetAt(at: P2, reach: number, corners: readonly { readonly id: string; readonly at: P2 | null }[], lines: readonly { readonly id: string; readonly points: readonly (P2 | null)[] }[]): Target | null {
+  const nearest = (all: readonly { readonly id: string; readonly far: number }[]) => all.reduce<{ readonly id: string; readonly far: number } | null>((best, x) => (x.far <= reach && (best === null || x.far < best.far) ? x : best), null);
+  const corner = nearest(corners.map((c) => ({ id: c.id, far: c.at === null ? Infinity : Math.hypot(c.at[0] - at[0], c.at[1] - at[1]) })));
+  if (corner !== null) return { kind: 'point', id: corner.id };
+  const line = nearest(lines.map((l) => ({ id: l.id, far: toPath(at, l.points) })));
+  return line === null ? null : { kind: 'line', id: line.id };
+}
+
 /** Between the frame's pixels and the ground, through one calibration (lens included). */
 export interface GroundMap {
   readonly width: number;
@@ -106,6 +196,20 @@ export function framePath(map: Pick<GroundMap, 'toFrame' | 'width' | 'height'>, 
     for (let j = i === 0 ? 0 : 1; j <= n; j += 1) add(x0 + ((x1 - x0) * j) / n, z0 + ((z1 - z0) * j) / n);
   }
   return out.length < 2 ? '' : out.join('');
+}
+
+/** A line on the pitch as points in the frame; null where it is out of sight. */
+export function traceOf(map: Pick<GroundMap, 'toFrame' | 'width' | 'height'>, points: readonly P2[]): (P2 | null)[] {
+  const out: (P2 | null)[] = [];
+  const n = points.length > 8 ? 1 : 64;
+  for (let i = 0; i + 1 < points.length; i += 1) {
+    const [[x0, z0], [x1, z1]] = [points[i], points[i + 1]];
+    for (let j = i === 0 ? 0 : 1; j <= n; j += 1) {
+      const p = map.toFrame(x0 + ((x1 - x0) * j) / n, z0 + ((z1 - z0) * j) / n);
+      out.push(p !== null && p[0] >= 0 && p[1] >= 0 && p[0] <= map.width && p[1] <= map.height ? p : null);
+    }
+  }
+  return out;
 }
 
 /** The part of the pitch the frame shows, as a polygon of pitch points (empty: none of it). */

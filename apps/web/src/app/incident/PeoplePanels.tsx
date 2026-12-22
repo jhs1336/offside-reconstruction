@@ -69,7 +69,7 @@ export function PlayersList({ work }: WorkProps) {
   return (
     <>
       <Section title="People" aside={<><span className="count">{people.length}</span><IconButton icon="plus" label="Add someone who was missed" on={tool?.id === 'add'} onClick={() => setTool(tool?.id === 'add' ? null : { id: 'add' })} /></>}>
-        <PeopleRows work={work} of={people} note={(p) => (p.airborne ? 'In the air' : doubt(p) ? <em>Check</em> : p.origin === 'manual' ? 'Added' : '')} />
+        <PeopleRows work={work} of={people} note={(p) => (work.referees.suggested.includes(p.key) ? <em>Referee?</em> : p.airborne ? 'In the air' : doubt(p) ? <em>Check</em> : p.origin === 'manual' ? 'Added' : '')} />
         <ul className="rows">
           <li>
             <button type="button" className="row" aria-pressed={work.current === BALL_KEY} onClick={() => (selection.ball === null ? setTool({ id: 'ball' }) : work.pick(BALL_KEY))}>
@@ -131,6 +131,13 @@ export function PlayersDetails({ work }: WorkProps) {
           }
         >
           {doubt(p) ? <p className="note"><em>Check:</em> only {Math.round(p.score! * 100)}% sure of this one.</p> : null}
+          {work.referees.suggested.includes(p.key) ? (
+            <>
+              <p className="note"><em>Probably a referee:</em> the seconds around this frame show one. As a player, they count for the offside line.</p>
+              <div className="actions"><Button disabled={people.busy} onClick={() => void work.changeRole(p.key, 'referee')}>Mark as the referee</Button></div>
+            </>
+          ) : null}
+          {p.class_name === 'referee' && detection?.source === 'corrected' && work.referees.marked(p.key) ? <p className="note">This frame alone took them for a player. The seconds around it show a referee.</p> : null}
           {p.origin === 'detection' ? (
             <Setting label="This is a" value={p.class_name === 'person' ? 'player' : p.class_name} options={ROLES} disabled={people.busy} onChange={(v) => void work.changeRole(p.key, v as PersonRole)} onReset={detection?.source === 'corrected' ? () => void work.changeRole(p.key, null) : undefined} />
           ) : <p className="note">Added by you. They get no body in 3D, as nothing shows their outline.</p>}

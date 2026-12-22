@@ -102,30 +102,22 @@ export function zoomTo(work: Work, key: string): void {
 export function FromAbove({ work }: WorkProps) {
   const d = work.dimensions;
   if (d === null) return null;
-  const pitch = work.step.id === 'pitch';
-  const { tool, pitch: p } = work;
-  const naming = pitch ? p.drawn.find((x) => x.n === p.picked && x.kind === 'line') : undefined;
   return (
     <Section title="From above">
       <PitchMap
         length={d.length}
         width={d.width}
         side={work.side}
-        markings={p.markings}
+        markings={work.pitch.markings}
         seen={work.seen}
-        found={pitch ? new Set(p.fit?.found.map((f) => f.id)) : undefined}
-        lit={work.lit}
-        onLight={work.setLit}
-        onMarking={naming && tool === null ? (id) => p.name(naming.n, id) : undefined}
-        people={pitch ? undefined : work.mapPeople}
-        ball={pitch ? null : (work.selection?.ball?.pitch_m ?? null)}
+        people={work.mapPeople}
+        ball={work.selection?.ball?.pitch_m ?? null}
         current={work.current}
         hover={work.hover}
         onPick={work.pick}
         onHover={work.setHover}
         lineX={work.step.id === 'offside' ? (work.line?.world_x_m ?? null) : null}
         lineColour={work.display.lineColour}
-        focus={pitch ? 'pitch' : 'play'}
       />
     </Section>
   );

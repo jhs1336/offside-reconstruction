@@ -55,13 +55,13 @@ export const PART_LABEL: Readonly<Record<Part, string>> = {
 /** One attempt at a part: tried again only once what it had to go on has changed. */
 export const attempt = (stage: Stage, calibration: string | null) => `${stage.id}|${stage.made_at}|${stage.id === 'camera' ? calibration : ''}`;
 
-/** The parts still to make, in order, leaving out what was tried and what needs something that will not come. */
-export function partsToDo(plan: Pipeline | null, tried: ReadonlySet<string>, calibration: string | null): readonly Part[] {
+/** The parts still to make, in order, leaving out what was tried and what needs something that will not come. `making`: running now, so on its way. */
+export function partsToDo(plan: Pipeline | null, tried: ReadonlySet<string>, calibration: string | null, making: Part | null = null): readonly Part[] {
   const todo: Part[] = [];
   for (const part of PARTS) {
     const s = stageIn(plan, part);
     if (s === null || (s.state !== 'missing' && s.state !== 'outdated') || tried.has(attempt(s, calibration))) continue;
-    if (s.needs.every((n) => (todo as readonly StageId[]).includes(n))) todo.push(part);
+    if (s.needs.every((n) => n === making || (todo as readonly StageId[]).includes(n))) todo.push(part);
   }
   return todo;
 }

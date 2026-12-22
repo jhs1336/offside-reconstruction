@@ -15,7 +15,7 @@ export function numberOf(key: string): number {
 type Named = Pick<ScenePerson, 'key' | 'class_name'>;
 export function badgeOf(p: Named): string {
   if (p.class_name === 'goalkeeper') return 'GK';
-  if (p.class_name === 'referee') return 'R';
+  if (p.class_name === 'referee') return 'REF';
   return String(numberOf(p.key));
 }
 export function plainName(p: Named): string {

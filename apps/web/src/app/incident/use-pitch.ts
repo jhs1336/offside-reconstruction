@@ -9,7 +9,6 @@ import {
   type AutomaticCalibration, type CalibrationLineInput, type CalibrationPointInput, type CalibrationRecord,
   type CalibrationValidation, type CameraModel, type ManualCalibration, type Matrix3, type PitchDimensions, type PitchTemplate,
 } from '../../calibration/calibration-api';
-import { pickableLandmarks } from '../../calibration/calibration';
 import {
   DEFAULT_TOLERANCE, getFieldSettings, MAX_COLOURS, MIN_CONTRAST, sampleLineColour, saveFieldSettings, saveFootball, savePitchSize,
   type FieldSettings, type FootballStandard,
@@ -17,9 +16,10 @@ import {
 import { useAutomaticCalibration } from '../../calibration/use-automatic-calibration';
 import { useCalibrationFit } from '../../calibration/use-calibration-fit';
 import { cameraSide, scenePitch } from '../../scene/incident-scene';
+import { distortPixel } from '../../scene/virtual-camera';
 import type { IncidentRecord } from '../../video/incidents-api';
 import { messageOf } from '../format';
-import { groundMap, lineUnder, markingsOf, type GroundMap, type Marking, type P2 } from '../pitch';
+import { cornersOf, groundMap, lineUnder, markingsOf, otherLines, targetAt, toPath, traceOf, type Corner, type GroundMap, type Marking, type P2, type Target } from '../pitch';
 
 export type PitchMode = 'automatic' | 'manual';
 /** Something the user drew on the frame; `is` null: they have not said what it follows yet. */
@@ -47,6 +47,32 @@ export interface PitchFit {
   readonly warnings: readonly string[];
   /** Drawn lines and points the fit could not follow. */
   readonly missed: ReadonlySet<string>;
+  /** How far the fit is from each drawn line and point, px. */
+  readonly off: ReadonlyMap<string, Off>;
+}
+export interface Off {
+  readonly px: number;
+  /** And how far the others alone would put it: a large one is the odd one out. */
+  readonly alone: number | null;
+}
+/** One end of something drawn (a corner has only `from`). */
+export interface End {
+  readonly n: number;
+  readonly end: 'from' | 'to';
+}
+/** A corner of the pitch, and where the fit has it in the frame (null: out of sight). */
+export interface SeenCorner extends Corner {
+  readonly px: P2 | null;
+}
+/** Points and lines fix the pitch from this many on, when they are not all in one direction. */
+export const ENOUGH = 4;
+const STEPS_BACK = 60;
+
+const round = ([x, y]: P2): P2 => [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+/** A corner of a goal in the frame: only the camera places what is off the ground. */
+function aboveGround(p: readonly (readonly number[])[], lensK: number, c: Corner, width: number, height: number): P2 | null {
+  const [u, v, w] = p.map((r) => r[0] * c.at[0] + r[1] * c.up + r[2] * c.at[1] + r[3]);
+  return w > 0 ? distortPixel([u / w, v / w], { focal: 1, cx: width / 2, cy: height / 2, width, height, lensK }) : null;
 }
 
 const NOTHING: readonly Drawn[] = [];
@@ -57,6 +83,17 @@ const drawnOf = (r: CalibrationRecord | null): readonly Drawn[] =>
         ...(r.lines ?? []).map((l, i): Drawn => ({ n: i + 1, kind: 'line', is: l.line_id, from: [l.u1, l.v1], to: [l.u2, l.v2] })),
         ...r.points.map((p, i): Drawn => ({ n: 1000 + i, kind: 'point', is: p.landmark_id, from: [p.u, p.v], to: [p.u, p.v] })),
       ];
+
+type Residuals = {
+  readonly points: readonly { readonly landmark_id: string; readonly image_error_px: number | null; readonly leave_one_out_px?: number | null }[];
+  readonly lines: readonly { readonly line_id: string; readonly image_error_px: number | null; readonly leave_one_out_px?: number | null }[];
+};
+const offOf = ({ points, lines }: Residuals): ReadonlyMap<string, Off> =>
+  new Map([...points.map((p) => [p.landmark_id, p] as const), ...lines.map((l) => [l.line_id, l] as const)].flatMap(([id, r]) => (r.image_error_px === null ? [] : [[id, { px: r.image_error_px, alone: r.leave_one_out_px ?? null }] as const])));
+
+/** What a fit by hand left out. */
+const leftOut = (f: Pick<ManualCalibration, 'residuals' | 'line_residuals'> | null): ReadonlySet<string> =>
+  new Set([...(f?.line_residuals ?? []).filter((x) => !x.inlier).map((x) => x.line_id), ...(f?.residuals ?? []).filter((x) => !x.inlier).map((x) => x.landmark_id)]);
 
 const foundIn = (v: CalibrationValidation | null | undefined) => (v?.lines ?? []).map((l) => ({ id: l.class_id, px: l.stats.median_px }));
 
@@ -71,7 +108,8 @@ function automaticVerdict(confidence: AutomaticCalibration['confidence'], v: Cal
 }
 /** The backend started a second fit from the frames around, and this frame's lines still fitted the first one better. */
 const triedAround = (warnings: readonly string[]) => warnings.some((w) => w.startsWith('The camera track was tried'));
-function manualVerdict(rating: string | undefined): Verdict {
+function manualVerdict(rating: string | undefined, missed = 0): Verdict {
+  if (missed > 0 && rating !== 'poor') return { tone: 'warn', title: missed === 1 ? 'One does not agree' : `${missed} do not agree`, text: `The rest fits without ${missed === 1 ? 'it. Look at where it is, and which line or corner it was taken for.' : 'them. Look at where they are, and which lines or corners they were taken for.'}` };
   switch (rating) {
     case 'good':
       return { tone: 'ok', title: 'Fits what you drew', text: 'Check that the blue lines also sit on the painted ones you did not draw.' };
@@ -137,12 +175,17 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
   /** The one drawn thing being named or changed. */
   const [picked, setPicked] = useState<number | null>(null);
   const next = useRef(2000);
+  // What was drawn before each change, to go back to and forward again.
+  const [past, setPast] = useState<readonly (readonly Drawn[])[]>([]);
+  const [future, setFuture] = useState<readonly (readonly Drawn[])[]>([]);
   const adopt = useCallback((r: CalibrationRecord | null) => {
     setModeOnly(r?.method === 'manual_correspondences' ? 'manual' : 'automatic');
     setDrawn(drawnOf(r));
     setSwapEnds(r?.automatic?.ends === 'swapped_by_user');
     setEdited(false);
     setPicked(null);
+    setPast([]);
+    setFuture([]);
   }, []);
   const [adopted, setAdopted] = useState<CalibrationRecord | null | undefined>(undefined);
   if (stored !== adopted && stored !== undefined) {
@@ -193,9 +236,10 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
         found: foundIn(stored.validation).length ? foundIn(stored.validation) : (a?.markings ?? []).map((m) => ({ id: m.class_id, px: m.rms_px })),
         camera: stored.camera ?? a?.camera ?? null,
         size: a ? `${metres(stored.dimensions)}, ${a.dimensions_measured ? 'measured' : 'standard'}` : manualSize(stored.fit ?? {}, stored.dimensions),
-        verdict: a ? automaticVerdict(a.confidence, stored.validation, a.hypothesis, triedAround(a.warnings)) : manualVerdict(stored.fit?.quality?.rating),
+        verdict: a ? automaticVerdict(a.confidence, stored.validation, a.hypothesis, triedAround(a.warnings)) : manualVerdict(stored.fit?.quality?.rating, leftOut(stored.fit).size),
         warnings: a?.warnings ?? stored.fit?.warnings ?? [],
-        missed: new Set(),
+        missed: a ? new Set([...(a.line_corrections ?? []).filter((c) => !c.followed).map((c) => c.line_id), ...a.corrections.filter((c) => !c.followed).map((c) => c.landmark_id)]) : leftOut(stored.fit),
+        off: offOf({ points: a?.corrections ?? stored.fit?.residuals ?? [], lines: a?.line_corrections ?? stored.fit?.line_residuals ?? [] }),
       });
     }
     if (effective === 'automatic') {
@@ -209,19 +253,22 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
         verdict: automaticVerdict(r.confidence, r.validation, r.hypothesis, triedAround(r.warnings)),
         warnings: r.warnings,
         missed: new Set([...(r.line_corrections ?? []).filter((c) => !c.followed).map((c) => c.line_id), ...r.corrections.filter((c) => !c.followed).map((c) => c.landmark_id)]),
+        off: offOf({ points: r.corrections, lines: r.line_corrections ?? [] }),
       });
     }
     const f = manual.fit;
     const dimensions = f?.dimensions ?? template?.dimensions ?? null;
     if (f?.status !== 'ok' || dimensions === null) return null;
+    const missed = leftOut(f);
     return make(f.homography_pitch_to_image, f.homography_image_to_pitch, 0, {
       dimensions,
       found: foundIn(f.validation),
       camera: f.camera ?? null,
       size: manualSize(f, dimensions),
-      verdict: manualVerdict(f.quality?.rating),
+      verdict: manualVerdict(f.quality?.rating, missed.size),
       warnings: f.warnings,
-      missed: new Set([...(f.line_residuals ?? []).filter((x) => !x.inlier).map((x) => x.line_id), ...f.residuals.filter((x) => !x.inlier).map((x) => x.landmark_id)]),
+      missed,
+      off: offOf({ points: f.residuals, lines: f.line_residuals ?? [] }),
     });
   }, [trying, stored, effective, auto.result, manual.fit, template, width, height]);
 
@@ -229,38 +276,97 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
   const side = dimensions === null ? 1 : cameraSide(fit?.camera?.pose?.position_m[2] ?? null, scenePitch(dimensions));
   const markings = useMemo<readonly Marking[]>(() => (dimensions === null ? [] : markingsOf(scenePitch(dimensions), side)), [dimensions, side]);
 
+  const extra = useMemo<readonly Marking[]>(() => (template === null || dimensions === null ? [] : otherLines(template, dimensions, markings)), [template, dimensions, markings]);
+  /** Everything that can be marked, by its place on the pitch and in the frame. */
+  const corners = useMemo<readonly SeenCorner[]>(() => {
+    if (template === null || dimensions === null) return [];
+    const matrix = fit?.camera?.projection_matrix ?? null;
+    return cornersOf(template, dimensions, side).map((c) => {
+      const p = fit === null ? null : c.up === 0 ? fit.map.toFrame(c.at[0], c.at[1]) : matrix === null ? null : aboveGround(matrix, fit.camera?.lens?.k ?? 0, c, width, height);
+      return { ...c, px: p !== null && p[0] >= 0 && p[1] >= 0 && p[0] <= width && p[1] <= height ? p : null };
+    });
+  }, [template, dimensions, side, fit, width, height]);
+  const traces = useMemo(() => (fit === null ? [] : markings.map((m) => ({ id: m.id, straight: m.straight, points: traceOf(fit.map, m.points) }))), [fit, markings]);
+  const nameOf = useMemo(() => new Map([...markings, ...extra, ...corners].map((m) => [m.id, m.name])), [markings, extra, corners]);
   /** What a drawn line or corner can be, in words. */
-  const choices = useMemo(() => {
-    const named = new Map(markings.map((m) => [m.id, m.name]));
-    return {
-      line: (template?.lines ?? []).map((l) => [l.id, named.get(l.id) ?? l.name] as const),
-      point: (template === null ? [] : pickableLandmarks(template)).filter((l) => !l.approximate).map((l) => [l.id, l.name] as const),
-    };
-  }, [template, markings]);
+  const choices = useMemo(
+    () => ({
+      line: (template?.lines ?? []).map((l) => [l.id, nameOf.get(l.id) ?? l.name] as const),
+      point: corners.map((c) => [c.id, c.name] as const),
+    }),
+    [template, corners, nameOf],
+  );
 
+  /** One step to go back to: once for each change, however long a drag takes. */
+  const remember = () => {
+    setPast([...past.slice(-STEPS_BACK), drawn]);
+    setFuture([]);
+  };
   const change = (to: readonly Drawn[]) => {
+    remember();
     setDrawn(to);
     setEdited(true);
   };
-  const add = (kind: Drawn['kind'], from: P2, to: P2) => {
-    const round = ([x, y]: P2): P2 => [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
-    let is: string | null = null;
-    if (fit !== null && kind === 'line') is = lineUnder(fit.map, markings, from, to);
-    else if (fit !== null && template !== null) {
-      const near = template.landmarks
-        .filter((l) => !l.approximate)
-        .flatMap((l) => {
-          const p = fit.map.toFrame(l.x, l.z);
-          return p === null ? [] : [{ id: l.id, px: Math.hypot(p[0] - from[0], p[1] - from[1]) }];
-        })
-        .sort((a, b) => a.px - b.px)[0];
-      is = near && near.px < width * 0.08 ? near.id : null;
-    }
-    const n = next.current++;
-    // Drawing over the same painted line again replaces the first drawing.
-    change([...drawn.filter((d) => is === null || d.is !== is), { n, kind, is, from: round(from), to: round(to) }]);
-    setPicked(n);
+  const step = (from: typeof past, take: typeof setPast, give: typeof setFuture) => {
+    const to = from.at(-1);
+    if (to === undefined) return;
+    take(from.slice(0, -1));
+    give((all) => [...all, drawn]);
+    setDrawn(to);
+    setPicked(null);
+    setEdited(true);
   };
+  /** Something drawn on the frame; `as`: what it is, when that was chosen first. Gives what it was taken for. */
+  const add = (kind: Drawn['kind'], from: P2, to: P2, as?: string): Drawn => {
+    let is: string | null = as ?? null;
+    if (is === null && fit !== null && kind === 'line') is = lineUnder(fit.map, markings, from, to);
+    else if (is === null && kind === 'point') is = targetAt(from, width * 0.08, corners.map((c) => ({ id: c.id, at: c.px })), [])?.id ?? null;
+    // Drawing over the same painted line again replaces the first drawing, in its place.
+    const before = is === null ? undefined : drawn.find((d) => d.is === is);
+    const made: Drawn = { n: before?.n ?? next.current++, kind, is, from: round(from), to: round(to) };
+    change(before ? drawn.map((d) => (d === before ? made : d)) : [...drawn, made]);
+    setPicked(made.n);
+    return made;
+  };
+  /** Move one end, or without one the whole of it. A drag says `first` once: that is one step to go back. */
+  const move = (n: number, end: End['end'] | null, by: (at: P2) => P2, first = true) => {
+    if (first) remember();
+    setDrawn((all) => all.map((d) => (d.n !== n ? d : { ...d, from: d.kind === 'point' || end !== 'to' ? round(by(d.from)) : d.from, to: d.kind === 'point' || end !== 'from' ? round(by(d.to)) : d.to })));
+    setEdited(true);
+  };
+  const isDrawn = (id: string) => drawn.some((d) => d.is === id);
+  /**
+   * What to place after `id`, so that a box can be gone round without
+   * choosing each time: the next of its group, in sight where that is known.
+   * A correction stands alone.
+   */
+  const after = (kind: Drawn['kind'], id: string, skipped = false): string | null => {
+    if (effective === 'automatic' && !skipped) return null;
+    const lineSeen = (l: string) => traces.length === 0 || (traces.find((t) => t.id === l)?.points.some((p) => p !== null) ?? true);
+    const all: readonly { readonly id: string; readonly group: string; readonly seen: boolean }[] =
+      kind === 'line' ? (template?.lines ?? []).map((l) => ({ id: l.id, group: l.group, seen: lineSeen(l.id) })) : corners.map((c) => ({ id: c.id, group: c.group, seen: fit === null || c.px !== null }));
+    const group = all.filter((x) => x.group === all.find((y) => y.id === id)?.group);
+    const from = group.findIndex((x) => x.id === id);
+    return [...group.slice(from + 1), ...group.slice(0, Math.max(0, from))].find((x) => x.seen && x.id !== id && !isDrawn(x.id))?.id ?? null;
+  };
+  /** The end of something drawn at a spot: the one to take hold of. */
+  const endAt = (at: P2, reach: number): End | null => {
+    const ends = drawn.flatMap((d) => [{ n: d.n, end: 'from' as const, at: d.from }, ...(d.kind === 'line' ? [{ n: d.n, end: 'to' as const, at: d.to }] : [])]);
+    const best = ends.map((e) => ({ ...e, far: Math.hypot(e.at[0] - at[0], e.at[1] - at[1]) })).filter((e) => e.far <= reach).sort((x, y) => x.far - y.far || Number(y.n === picked) - Number(x.n === picked))[0];
+    return best ? { n: best.n, end: best.end } : null;
+  };
+  /** The place that would steady the fit most: the corner in sight that is farthest from everything drawn. */
+  const best = useMemo<SeenCorner | null>(() => {
+    if (fit === null || effective !== 'manual' || drawn.length === 0) return null;
+    const used = new Set(drawn.map((d) => d.is));
+    const far = (p: P2) => Math.min(...drawn.map((d) => toPath(p, [d.from, d.to])));
+    const edge = width * 0.02;
+    const [first] = corners
+      .filter((c) => c.up === 0 && !used.has(c.id) && c.px !== null && c.px[0] > edge && c.px[0] < width - edge && c.px[1] > edge && c.px[1] < height - edge)
+      .map((c) => ({ c, far: far(c.px!) }))
+      .sort((x, y) => y.far - x.far);
+    return first !== undefined && first.far > width * 0.12 ? first.c : null;
+  }, [fit, effective, drawn, corners, width, height]);
 
   const [saving, setSaving] = useState(false);
   const saveSettings = async (request: Promise<FieldSettings>) => {
@@ -299,6 +405,21 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
     picked,
     pick: setPicked,
     add,
+    move,
+    after,
+    endAt,
+    corners,
+    /** Lines of an American football field, on the map only. */
+    extra,
+    traces,
+    best,
+    nameOf: (id: string) => nameOf.get(id) ?? 'something',
+    isDrawn,
+    /** What of the pitch the fit has at a spot in the frame, and what was drawn there. */
+    targetAt: (at: P2, reach: number): Target | null => targetAt(at, reach, corners.map((c) => ({ id: c.id, at: isDrawn(c.id) ? null : c.px })), traces),
+    drawnAt: (at: P2, reach: number): number | null => drawn.find((d) => toPath(at, [d.from, d.to]) <= reach)?.n ?? null,
+    undo: past.length > 0 ? () => step(past, setPast, setFuture) : null,
+    redo: future.length > 0 ? () => step(future, setFuture, setPast) : null,
     name: (n: number, is: string) => change(drawn.filter((d) => d.n === n || d.is !== is).map((d) => (d.n === n ? { ...d, is } : d))),
     remove: (n: number) => change(drawn.filter((d) => d.n !== n)),
     clear: () => change(NOTHING),

@@ -28,6 +28,8 @@ let have: {
   video: boolean; made: string[];
   /** Stages that are not simply there or missing. */
   stages: Partial<Record<string, { state: string; reason: string }>>;
+  /** det_003 is a referee to those who follow them, though this frame has a player. */
+  referee: boolean;
   suggested: { scan_id: string; touch_id: string; frame_index: number; offset: number; confidence: number } | null;
 };
 let calls: string[];
@@ -54,7 +56,7 @@ const make = (id: string) => {
 const selection = () => ({
   schema_version: 1, dimensions: DIMENSIONS, camera: null, automatic_ball: null, line: null, settings: {}, warnings: [],
   kits: [{ team: 0, label: '', colour: '#253270', members: 2, fitted: 2 }, { team: 1, label: '', colour: '#ce3b2e', members: 2, fitted: 2 }],
-  people: [person('det_000', 0, 60), person('det_001', 0, 88), person('det_002', 1, 88), person('det_003', 1, 85, { score: 0.5 })],
+  people: [person('det_000', 0, 60), person('det_001', 0, 88), person('det_002', 1, 88), person('det_003', 1, 85, { score: 0.5, ...(have.referee ? { class_name: role.class_name } : null) })],
   ball: { origin: 'detection', detection_id: 'det_009', score: 0.8, image: [610, 290], height_m: 0.11, pitch_m: [61, 30], world_m: [61, 0.11, 30], source: 'automatic', reconstruction: null },
   attack: { team: 0, team_source: 'automatic', automatic_team: 0, team_reason: null, direction: 'right', direction_source: 'automatic', automatic_direction: 'right', direction_reason: null },
   members: [{ key: 'det_000', role: 'passer', source: 'automatic', automatic_role: 'passer', reason: null, depth_m: 45 }, { key: 'det_001', role: 'attacker', source: 'automatic', automatic_role: 'attacker', reason: null, depth_m: 17 }],
@@ -63,7 +65,15 @@ const selectionStatus = () =>
   have.calibration && have.detections
     ? { state: 'ready', reason: null, corrected_at: null, lost: 0, selection: selection(), inputs: { detections_created_at: 'd1', detections_corrected_at: null, teams_created_at: 't1', calibration_updated_at: 'c1', placement: have.placement, ground_positions_created_at: null } }
     : { state: 'unavailable', reason: 'Detect the people first.', corrected_at: null, lost: 0, selection: null, inputs: null };
-const detection = () => ({ incident_id: ID, created_at: 'd1', result: { detections: [], detector: {}, warnings: [] } });
+let role: { class_name: string; source: string };
+const BOX = { x_min: 850, y_min: 250, x_max: 880, y_max: 300 };
+const detection = () => ({ incident_id: ID, created_at: 'd1', result: { detections: have.referee ? [{ id: 'det_003', confidence: 0.5, box: BOX, ...role }] : [], detector: {}, warnings: [] } });
+/** The corners and lines of the pitch, as far as these tests need them. */
+const TEMPLATE = {
+  dimensions: DIMENSIONS, markings: [], goal_landmarks: [],
+  landmarks: [['top', 13.84], ['bottom', 54.16]].map(([edge, z]) => ({ id: `left_corner_${edge}`, name: `Left penalty area corner (${edge})`, group: 'Left penalty area', x: 16.5, z, lines: [], approximate: false })),
+  lines: [{ id: 'goal_line_left', name: 'Left goal line', group: 'Lines', a: [0, 0], b: [0, 68], marking_id: 'goal_line_left' }],
+};
 const scene = () => ({
   incident: { id: ID, video_file_name: 'match.mkv', frame_index: 312, time_s: 12.48, frame_width: 1280, frame_height: 720, selection_method: 'manual_frame_selection' },
   frame_url: '', selection: selection(), reprojection: null, components: [], checks: [], bodies: null, offside: have.offside,
@@ -74,11 +84,13 @@ function answer(method: string, url: string): [number, unknown] {
   const at = url.replace(`/api/incidents/${ID}`, '~').split('?')[0];
   const jobs: Record<string, [string, object]> = {
     '~/camera-track': ['camera', { track: { status: 'ok' } }],
-    '~/player-tracks': ['tracks', { result: { frames: [], observations: [] } }],
+    '~/player-tracks': ['tracks', { incident_frame_index: 312, result: { frames: [], observations: have.referee ? [{ track_id: 1, frame_index: 312, detection: { box: BOX } }] : [], tracks: [{ track_id: 1, observations: 150, class_votes: { referee: 80, player: 40 } }] } }],
     '~/ball-track': ['ball', { result: { fps: 25, points: [] } }],
   };
   const scan = (state: string) => ({ scan: { id: 'scan_1', state, progress: { stage_done: 0, stage_total: 0 } }, record: {}, touches: [], cuts: [] });
   if (method !== 'GET') {
+    if (at === '~/detection/detections/det_003/role') role = method === 'DELETE' ? { class_name: 'player', source: 'automatic' } : { class_name: 'referee', source: 'corrected' };
+    if (at === '~/detection/detections/det_003/role') return [200, detection()];
     if (at === '~/open') return have.video ? [200, { id: 'vid_1', status: 'ready', error: null, details: null }] : [409, { detail: 'gone' }];
     if (jobs[at]) make(jobs[at][0]);
     if (jobs[at]) return [202, followed(...jobs[at])];
@@ -96,6 +108,7 @@ function answer(method: string, url: string): [number, unknown] {
   }
   if (jobs[at]) return [200, followed(...jobs[at])];
   switch (at) {
+    case '/api/calibration/template': return [200, TEMPLATE];
     case '~/pipeline': return [200, pipeline()];
     case '~/player-tracks/ground-positions': return [200, { state: 'current', reason: null, record: { incident_id: ID, created_at: 'places made', result: { positions: [], airborne: [{}] } } }];
     case '~/pose-landmarks': return [200, { state: 'current', record: null }];
@@ -121,7 +134,8 @@ function answer(method: string, url: string): [number, unknown] {
 }
 
 beforeEach(() => {
-  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, suggested: null };
+  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, suggested: null, referee: false };
+  role = { class_name: 'player', source: 'automatic' };
   calls = [];
   localStorage.clear();
   localStorage.setItem('offside.layout', JSON.stringify({ show: 'footage' }));
@@ -253,5 +267,73 @@ describe('everything we can find out', () => {
     expect(screen.getByRole('button', { name: 'Moment, worth a look' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Mine is right' }));
     await waitFor(() => expect(screen.queryByText(/3 frames earlier/)).not.toBeInTheDocument());
+  });
+});
+
+describe('referees', () => {
+  it('taken for a player are marked once the seconds around show them, and stay as the user puts them back', async () => {
+    have = { ...have, bodies: 'none', referee: true };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    const page = open(`#/incident/${ID}/players`);
+    fireEvent.click(await screen.findByRole('button', { name: /^REF *Referee/ }));
+    expect(calls.filter((c) => c.endsWith('/role'))).toEqual(['PUT ~/detection/detections/det_003/role']);
+    expect(right()).toHaveTextContent('This frame alone took them for a player.');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo your choice: This is a' }));
+    await screen.findByRole('button', { name: /Player 4/ });
+    page.unmount();
+    open(`#/incident/${ID}/players`);
+    await screen.findByRole('button', { name: /Player 4/ });
+    await waitFor(() => expect(calls.filter((c) => c === 'GET ~/teams').length).toBeGreaterThan(1));
+    expect(calls.filter((c) => c.startsWith('PUT') && c.endsWith('/role'))).toHaveLength(1);
+  });
+  it('are marked before the bodies are made, however early those were asked for', async () => {
+    have = { ...have, bodies: 'none', video: true, made: ['moment'], referee: true };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/bodies`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
+    await waitFor(() => expect(have.bodies).toBe('current'));
+    const order = ['POST ~/player-tracks', 'PUT ~/detection/detections/det_003/role', 'POST ~/bodies?approach=hybrid&people=all'];
+    expect(calls.filter((c) => order.includes(c))).toEqual(order);
+  });
+  it('are only pointed out in a finished incident', async () => {
+    have = { ...have, referee: true };
+    open(`#/incident/${ID}/players`);
+    fireEvent.click(await screen.findByRole('button', { name: /Player 4 *Referee\?/ }));
+    expect(calls.filter((c) => c.endsWith('/role'))).toEqual([]);
+    fireEvent.click(within(right()).getByRole('button', { name: 'Mark as the referee' }));
+    await screen.findByRole('button', { name: /^REF *Referee/ });
+  });
+});
+
+describe('the pitch', () => {
+  it('is marked by picking a corner or a line first, here by its name', async () => {
+    open(`#/incident/${ID}/pitch`);
+    const pick = await screen.findByRole('combobox', { name: 'Pick a line or corner by name' });
+    await within(pick).findByRole('option', { name: 'Left penalty area corner, far' });
+    fireEvent.change(pick, { target: { value: 'left_corner_top' } });
+    expect(right()).toHaveTextContent('Left penalty area corner, farNow place it on the footage.');
+    fireEvent.change(pick, { target: { value: 'left_corner_bottom' } });
+    expect(right()).toHaveTextContent('Left penalty area corner, nearNow place it on the footage.');
+    fireEvent.change(pick, { target: { value: 'goal_line_left' } });
+    expect(right()).toHaveTextContent('Left goal lineNow place it on the footage.');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(right()).toHaveTextContent('Click a corner or a line, then place it on the footage.');
+  });
+});
+
+describe('what is running', () => {
+  it('opens into everything that runs and follows, and says whether to wait', async () => {
+    have = { ...have, bodies: 'none', video: true, made: ['moment'] };
+    // The camera is never done, so that what comes after it stays lined up.
+    const real = fetch;
+    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (init?.method === 'POST' && String(input).endsWith('/camera-track') ? new Promise(() => undefined) : real(input, init))));
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/players`);
+    const bar = await screen.findByRole('region', { name: 'What is running' });
+    await waitFor(() => expect(bar).toHaveTextContent('Following the camera3 after this'));
+    fireEvent.click(within(bar).getByRole('button'));
+    expect(bar).toHaveTextContent('No need to wait here');
+    expect(within(bar).getAllByRole('listitem').map((l) => (l.querySelector('p') ?? l).firstChild!.textContent)).toEqual(['Following the camera', 'Following the players', 'Working out where everyone ran', 'Following the ball']);
+    expect(bar).toHaveTextContent('the rest starts when you come back');
   });
 });

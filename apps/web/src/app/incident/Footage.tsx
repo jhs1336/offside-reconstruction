@@ -1,22 +1,23 @@
 /** The incident's frame with what each step draws on it, everyone's number, and the tools that work on it. */
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { BONES } from '../../pose/pose-api';
 import { framePixel } from '../../scene/virtual-camera';
 
 import { badgeOf } from '../people';
-import { framePath, type P2 } from '../pitch';
+import type { P2 } from '../pitch';
 import { distance } from '../format';
 import { incidentFrameUrl } from '../../video/incidents-api';
 import { IconButton, Segments } from '../ui/controls';
-import { Picture, type FrameBox, type ToScreen } from './Picture';
+import { Picture, type FrameBox, type Grab, type ToScreen } from './Picture';
+import { PitchLines } from './PitchLines';
 import { setPoint, usePoint } from './pointer';
 import { useTools } from './correct';
+import type { End } from './use-pitch';
+import { usePitchKeys } from './use-pitch-keys';
 import type { Tool, Work, WorkProps } from './work';
 
-const BLUE = '#58a6ff';
-const GREEN = '#7ee0a1';
 const HINT: Readonly<Record<Tool['id'], string>> = {
-  line: 'Drag along a painted line',
+  line: 'Drag along a painted line, or click two places on it',
   corner: 'Click where two painted lines meet',
   colour: 'Click right on a painted line',
   add: 'Click where the missed person’s feet meet the grass',
@@ -53,42 +54,6 @@ export function boxOf(work: Work, key: string): FrameBox | null {
   if (p.box) return { x: p.box.x_min, y: p.box.y_min, w: p.box.x_max - p.box.x_min, h: p.box.y_max - p.box.y_min };
   const h = work.width * 0.06;
   return { x: p.image[0] - h * 0.2, y: p.image[1] - h, w: h * 0.4, h };
-}
-
-function PitchLines({ work, u }: WorkProps & { readonly u: number }) {
-  const { pitch, map, lit, setLit } = work;
-  const found = new Set(pitch.fit?.found.map((f) => f.id));
-  return (
-    <g fill="none" strokeLinecap="round">
-      {map === null ? null : pitch.markings.map((m) => {
-        const d = framePath(map, m.points);
-        if (!d) return null;
-        const on = lit === m.id;
-        return (
-          <g key={m.id} opacity={found.size > 0 && !found.has(m.id) && !on ? 0.4 : 1} onPointerEnter={() => setLit(m.id)} onPointerLeave={() => setLit(null)}>
-            <path d={d} stroke="#000" strokeOpacity={0.4} strokeWidth={(on ? 6 : 4) * u} />
-            <path d={d} stroke={on ? '#fff' : BLUE} strokeWidth={(on ? 3 : 1.75) * u} />
-            <path d={d} stroke="transparent" strokeWidth={14 * u} />
-          </g>
-        );
-      })}
-      {pitch.drawn.map((d) => {
-        const colour = d.is === null ? '#ffcf70' : GREEN;
-        const thick = (d.n === pitch.picked ? 3.5 : 2.25) * u;
-        return d.kind === 'line' ? (
-          <g key={d.n}>
-            <line x1={d.from[0]} y1={d.from[1]} x2={d.to[0]} y2={d.to[1]} stroke="#000" strokeOpacity={0.45} strokeWidth={thick + 2.5 * u} />
-            <line x1={d.from[0]} y1={d.from[1]} x2={d.to[0]} y2={d.to[1]} stroke={colour} strokeWidth={thick} />
-          </g>
-        ) : (
-          <g key={d.n}>
-            <circle cx={d.from[0]} cy={d.from[1]} r={6 * u} stroke="#000" strokeOpacity={0.45} strokeWidth={thick + 2.5 * u} />
-            <circle cx={d.from[0]} cy={d.from[1]} r={6 * u} stroke={colour} strokeWidth={thick} />
-          </g>
-        );
-      })}
-    </g>
-  );
 }
 
 function Skeletons({ work, u, only }: WorkProps & { readonly u: number; readonly only?: string }) {
@@ -214,18 +179,91 @@ function Spot({ work, at }: WorkProps & { readonly at: ToScreen }) {
   return <i className="spot" style={{ left, top }} />;
 }
 
+/** The Pitch step on the footage: what the pointer is on, and what a click or a drag there does. */
+function usePitchHandles(work: Work) {
+  const { pitch, tool, setTool, lit, setLit } = work;
+  /** The end of something drawn that was last taken hold of: the arrow keys move it. */
+  const [end, setEnd] = useState<End | null>(null);
+  const [over, setOver] = useState<'hold' | 'take' | null>(null);
+  usePitchKeys(work, end);
+  const pickEnd = (e: End) => {
+    pitch.pick(e.n);
+    setEnd(e);
+  };
+  const grab = (at: P2, reach: number): Grab | null => {
+    const e = pitch.endAt(at, reach);
+    const d = e === null ? undefined : pitch.drawn.find((x) => x.n === e.n);
+    if (e !== null && d) {
+      return {
+        at: d[e.end],
+        move: (to, first) => {
+          if (first) pickEnd(e);
+          pitch.move(e.n, e.end, () => to, first);
+        },
+      };
+    }
+    // A corner the fit has: dragged to where it really is, it is placed there.
+    const t = tool === null ? pitch.targetAt(at, reach) : null;
+    const corner = t?.kind === 'point' ? pitch.corners.find((c) => c.id === t.id) : undefined;
+    if (!corner?.px) return null;
+    let n = 0;
+    return {
+      at: corner.px,
+      move: (to, first) => {
+        if (first) {
+          n = pitch.add('point', to, to, corner.id).n;
+          setEnd({ n, end: 'from' });
+        } else pitch.move(n, 'from', () => to, false);
+      },
+    };
+  };
+  const click = (at: P2, reach: number) => {
+    const e = pitch.endAt(at, reach);
+    if (e !== null) return pickEnd(e);
+    const t = pitch.targetAt(at, reach);
+    const n = pitch.drawnAt(at, reach);
+    setEnd(null);
+    if (t?.kind === 'point') work.take(t);
+    else if (n !== null) pitch.pick(n);
+    else if (t !== null && pitch.traces.find((x) => x.id === t.id)?.straight) work.take(t);
+    else pitch.pick(null);
+  };
+  const move = (at: P2 | null, reach: number) => {
+    const e = at === null || tool?.id === 'line' ? null : pitch.endAt(at, reach);
+    // With the corner tool and nothing chosen: the corner a click here would be taken for.
+    const guess = tool?.id === 'corner' && tool.is === undefined;
+    let t = at === null || e !== null || (tool !== null && !guess) ? null : pitch.targetAt(at, guess ? work.width * 0.08 : reach);
+    if (guess && t?.kind === 'line') t = null;
+    const next = e !== null ? (pitch.drawn.find((d) => d.n === e.n)?.is ?? null) : (t?.id ?? null);
+    if (next !== lit) setLit(next);
+    setOver(e !== null || (t?.kind === 'point' && tool === null) ? 'hold' : t !== null && tool === null ? 'take' : null);
+  };
+  const placing = tool?.id === 'line' || tool?.id === 'corner' ? tool : null;
+  let hint: ReactNode = null;
+  if (placing?.is !== undefined) {
+    const more = pitch.after(placing.id === 'line' ? 'line' : 'point', placing.is, true) !== null;
+    hint = (
+      <>
+        <b>{pitch.nameOf(placing.is)}</b>{placing.id === 'line' ? 'drag along it, or click two places on it' : 'click where it is'}
+        {more ? <span><kbd>N</kbd> next</span> : null}<kbd>Esc</kbd>
+      </>
+    );
+  } else if (tool === null && lit !== null) {
+    const off = pitch.fit?.off.get(lit)?.px ?? pitch.fit?.found.find((f) => f.id === lit)?.px ?? null;
+    const drawn = pitch.isDrawn(lit);
+    hint = <><b>{pitch.nameOf(lit)}</b>{off === null ? '' : `${off.toFixed(1)} px off`}{over === null ? null : <span>{over === 'take' ? (drawn ? 'click to pick it' : 'click to draw it') : 'drag it onto the paint'}</span>}</>;
+  }
+  return { grab, click, move, hint, over, toggle: (id: 'line' | 'corner') => setTool(tool?.id === id ? null : { id }) };
+}
+
 export function Footage({ work, small }: WorkProps & { readonly small: boolean }) {
-  const { step, tool, setTool, pitch, lit, map, display, show } = work;
+  const { step, tool, setTool, map, display, show } = work;
+  const onPitch = step.id === 'pitch';
+  const handles = usePitchHandles(work);
   const act = useTools(work);
   const crowd = ['players', 'teams', 'bodies', 'offside'].includes(step.id) && work.selection !== null;
-  const toggle = (id: 'line' | 'corner' | 'add') => setTool(tool?.id === id ? null : { id });
-  const found = pitch.fit?.found.find((f) => f.id === lit);
-  let hint: ReactNode = null;
-  if (tool !== null) hint = <>{HINT[tool.id]}<kbd>Esc</kbd></>;
-  else if (step.id === 'pitch' && lit !== null) {
-    const m = pitch.markings.find((x) => x.id === lit);
-    hint = m ? `${m.name}${found?.px != null ? `, ${found.px.toFixed(1)} px off` : ''}` : null;
-  }
+  let hint: ReactNode = onPitch ? handles.hint : null;
+  if (tool !== null && hint === null) hint = <>{HINT[tool.id]}<kbd>Esc</kbd></>;
   return (
     <Picture
       ref={work.picture}
@@ -236,16 +274,22 @@ export function Footage({ work, small }: WorkProps & { readonly small: boolean }
       label="The frame"
       draw={(u) => <Layers work={work} u={u} id="main" />}
       tool={tool === null ? null : tool.id === 'line' ? 'drag' : 'click'}
+      toolKey={tool !== null && 'is' in tool ? tool.is : undefined}
+      precise={onPitch}
+      grab={onPitch ? handles.grab : undefined}
+      over={onPitch ? handles.over : null}
       hint={hint}
       onLine={act.line}
-      onClick={(at) => {
+      onClick={(at, reach) => {
         if (tool !== null) act.click(at);
+        else if (onPitch) handles.click(at, reach);
         else if (crowd) {
           const hit = under(work, at);
           if (hit !== null) work.pick(hit);
         }
       }}
-      onMove={(at) => {
+      onMove={(at, reach) => {
+        if (onPitch) handles.move(at, reach);
         if (crowd && tool === null) {
           const hit = at === null ? null : under(work, at);
           if (hit !== work.hover) work.setHover(hit);
@@ -254,9 +298,9 @@ export function Footage({ work, small }: WorkProps & { readonly small: boolean }
       }}
       bar={
         <>
-          {step.id === 'pitch' ? <IconButton icon="line" label="Draw along a painted line" on={tool?.id === 'line'} onClick={() => toggle('line')}>Draw a line</IconButton> : null}
-          {step.id === 'pitch' ? <IconButton icon="mark" label="Mark where two painted lines meet" on={tool?.id === 'corner'} onClick={() => toggle('corner')}>Corner</IconButton> : null}
-          {step.id === 'players' && crowd ? <IconButton icon="plus" label="Add someone who was missed" on={tool?.id === 'add'} onClick={() => toggle('add')}>Add someone</IconButton> : null}
+          {step.id === 'pitch' ? <IconButton icon="line" label="Draw along a painted line" on={tool?.id === 'line'} onClick={() => handles.toggle('line')}>Draw a line</IconButton> : null}
+          {step.id === 'pitch' ? <IconButton icon="mark" label="Mark where two painted lines meet" on={tool?.id === 'corner'} onClick={() => handles.toggle('corner')}>Corner</IconButton> : null}
+          {step.id === 'players' && crowd ? <IconButton icon="plus" label="Add someone who was missed" on={tool?.id === 'add'} onClick={() => setTool(tool?.id === 'add' ? null : { id: 'add' })}>Add someone</IconButton> : null}
           {step.id === 'bodies' && work.hasBodies ? <Segments label="Drawn on the footage" options={[['bodies', 'Bodies'], ['bones', 'Skeletons']]} value={display.bodies ? 'bodies' : 'bones'} onChange={(v) => show({ bodies: v === 'bodies' })} /> : null}
         </>
       }

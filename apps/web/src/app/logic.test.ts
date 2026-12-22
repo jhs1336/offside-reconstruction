@@ -7,7 +7,8 @@ import { detectionUnder } from './incident/correct';
 import { furthest, openUpTo, stateOf, type Progress } from './incident/steps';
 import { fovOn, poseOf, type Stage } from './incident/views';
 import { badgeOf, byNumber, lookOf, numberOf, plainName, sidesOf, teamsOf } from './people';
-import { footprint, framePath, groundMap, lineUnder, markingsOf } from './pitch';
+import type { PitchTemplate } from '../calibration/calibration-api';
+import { cornerName, cornersOf, footprint, framePath, groundMap, lineUnder, markingsOf, otherLines, targetAt, traceOf } from './pitch';
 import { parseRoute, routeHash } from './route';
 
 describe('the address', () => {
@@ -158,4 +159,50 @@ it('finds someone faintly seen under a click, never someone already listed', () 
   const all = [at('det_000', 0.9, 0), at('det_020', 0.2, 100), at('det_021', 0.3, 105)];
   expect(detectionUnder(all, new Set(['det_000']), [110, 58], 4)?.id).toBe('det_021');
   expect(detectionUnder(all, new Set(['det_000']), [10, 30], 4)).toBeNull();
+});
+
+describe('what can be marked on the pitch', () => {
+  const landmark = (id: string, name: string, x: number, z: number, more = {}) => ({ id, name, group: 'g', x, z, lines: [], approximate: false, ...more });
+  const template = {
+    dimensions: { length: 105, width: 68 }, markings: [],
+    landmarks: [
+      landmark('corner_bottom_right', 'Bottom-right corner', 105, 68), landmark('halfway_top', 'Halfway line × top touchline', 52.5, 0),
+      landmark('left_box', 'Left penalty area corner (bottom)', 16.5, 54.16), landmark('right_box', 'Right penalty area corner (top)', 88.5, 13.84),
+      landmark('centre_circle_left', 'Centre circle left edge (approximate)', 43.35, 34, { approximate: true }),
+    ],
+    goal_landmarks: [{ id: 'left_crossbar_top', name: 'Left goal: crossbar × post, inside corner (top)', group: 'goal', x: 0, y: 2.44, z: 30.34 }],
+    lines: [{ id: 'touchline_top', name: 'Top touchline', group: 'g', a: [0, 0], b: [105, 0], marking_id: '' }, { id: 'yard_50', name: '50-yard line', group: 'f', a: [52.5, 10], b: [52.5, 58], marking_id: '' }],
+  } as unknown as PitchTemplate;
+  it('is where it is painted on a pitch of another size', () => {
+    const at = new Map(cornersOf(template, { length: 100, width: 60 }, 1).map((c) => [c.id, c.at.map((v) => Math.round(v * 100) / 100)]));
+    expect(at.get('corner_bottom_right')).toEqual([100, 60]);
+    expect(at.get('halfway_top')).toEqual([50, 0]);
+    // As far from the goal line and from the middle as on any other.
+    expect(at.get('left_box')).toEqual([16.5, 50.16]);
+    expect(at.get('right_box')).toEqual([83.5, 9.84]);
+    expect(at.has('centre_circle_left')).toBe(false);
+    expect(otherLines(template, { length: 100, width: 60 }, markingsOf(DEFAULT_PITCH))).toEqual([{ id: 'yard_50', name: '50-yard line', points: [[50, 6], [50, 54]], straight: true }]);
+  });
+  it('is called near or far as the footage has it', () => {
+    expect(cornerName('Left penalty area corner (top)', 1)).toBe('Left penalty area corner, far');
+    expect(cornerName('Left penalty area corner (top)', -1)).toBe('Left penalty area corner, near');
+    expect(cornerName('Halfway line × top touchline', 1)).toBe('Halfway line meets the far touchline');
+    expect(cornerName('Bottom-right corner', 1)).toBe('Right corner of the pitch, near');
+    expect(cornerName('Left goal: crossbar × post, inside corner (top)', 1)).toBe('Left goal, inside the top corner, far');
+  });
+  it('is found without being hit exactly, a corner before the lines that meet there', () => {
+    const corners = [{ id: 'a', at: [10, 10] as const }, { id: 'b', at: [14, 10] as const }, { id: 'hidden', at: null }];
+    const lines = [{ id: 'l', points: [[0, 10], [40, 10]] as const }, { id: 'broken', points: [[0, 30], null, [40, 30]] as const }];
+    expect(targetAt([13, 11], 5, corners, lines)).toEqual({ kind: 'point', id: 'b' });
+    expect(targetAt([30, 12], 5, corners, lines)).toEqual({ kind: 'line', id: 'l' });
+    expect(targetAt([30, 20], 5, corners, lines)).toBeNull();
+    // A line is not there where it is out of sight.
+    expect(targetAt([20, 30], 5, corners, lines)).toBeNull();
+  });
+  it('is only what the frame shows', () => {
+    const map = { width: 100, height: 100, toFrame: (x: number, z: number) => [x, z] as const };
+    const seen = traceOf(map, [[50, 50], [150, 50]]);
+    expect(seen[0]).toEqual([50, 50]);
+    expect(seen.at(-1)).toBeNull();
+  });
 });
