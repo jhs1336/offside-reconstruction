@@ -1,14 +1,14 @@
 # Offside analysis: the boundary, the attackers' margins and their uncertainty
 
 **Date:** 2026-12-22
-**Scope:** at the frame the ball is played: which goal is attacked, the second-last opponent, the ball, the offside boundary, each attacker's signed margin to it, and how uncertain that margin is. It estimates a *position*. Whether an offence happened (interfering with play, a goal kick, a throw-in) is not looked at.
+**Scope:** at the frame the ball is played: which goal is attacked, the second-last opponent, the ball, the offside boundary, each attacker's signed margin to it, how uncertain that margin is, the plane in the 3D viewer, and correcting any of it by hand. It estimates a *position*. Whether an offence happened (interfering with play, a goal kick, a throw-in) is not looked at.
 **Code:**
-- [`backend/vision/offside`](../../backend/vision/offside): the calculation. It takes the selection, the world scene and the bodies' meshes and returns numbers with reasons; it draws nothing and does not know the 3D viewer. `attack.py`, `body_parts.py`, `opponents.py`, `ball.py`, `inputs.py`, then `boundary.py`, `margins.py`, `uncertainty.py`, `motion.py`.
-- [`backend/api/offside.py`](../../backend/api/offside.py): `GET /api/incidents/{id}/offside`. `world.place` is factored out of `world.assemble`, so the scene is built without the reprojection check.
+- [`backend/vision/offside`](../../backend/vision/offside): the calculation. It takes the selection, the world scene and the bodies' meshes and returns numbers with reasons; it draws nothing and does not know the 3D viewer. `attack.py`, `body_parts.py`, `opponents.py`, `ball.py`, `inputs.py`, then `boundary.py`, `margins.py`, `uncertainty.py`, `motion.py`, `corrections.py`.
+- [`backend/api/offside.py`](../../backend/api/offside.py): `GET /api/incidents/{id}/offside` and the routes that correct the calculation; `offside_models.py`. `world.place` is factored out of `world.assemble`, so the scene is built without the reprojection check.
 - `selection`: the user's count of opponents out of the frame (`opponents_out_of_view`).
 - [`backend/vision/evaluation/arm_boundary.py`](../../backend/vision/evaluation/arm_boundary.py): the `arm-boundary` command. [`offside_errors.py`](../../backend/vision/evaluation/offside_errors.py): `offside-errors calibration`, `bodies` and `incidents`.
-- Web: `apps/web/src/offside/`, two sections in the Offside selection panel, and the boundary as a plane in its 3D scene.
-- Tests: `tests/unit/test_offside.py`, `tests/unit/test_offside_margins.py`, `tests/integration/test_offside_api.py`, `selection.test.tsx`.
+- Web: `apps/web/src/offside/` (sections of the Offside selection panel; the margins also in the 3D viewer), `scene/OffsidePlane.tsx`, `scene/offside-scene.ts` (pure: distances, label, band), `scene/FramePlaneOverlay.tsx`.
+- Tests: `tests/unit/test_offside.py`, `tests/unit/test_offside_margins.py`, `tests/unit/test_offside_corrections.py`, `tests/integration/test_offside_api.py`, `test_scene_api.py`, `selection.test.tsx`, `viewer.test.tsx`, `offside-scene.test.ts`.
 
 **Status:** implemented and tested on hand-made scenes with known answers, and run on the 17 saved incidents that have detections, a calibration and an attacking team. There is no ground truth for real margins: the calibration's part of the error is measured against annotated frames, the rest is built from component measurements and, where there are none, assumptions. Each is marked.
 
@@ -106,6 +106,36 @@ The same people by different reconstructions, on the saved incidents (`offside-e
 
 The model is not contradicted, but this is agreement and not accuracy: the approaches share the 2D landmarks and the calibration, and hybrid starts from the appearance body.
 
+## The plane in the 3D viewer
+
+The final scene (`GET /scene`) carries the analysis of exactly what it shows, so the viewer calculates nothing. It draws, at `line.world_x_m`:
+
+- a yellow translucent plane, its line on the ground, and a label with what sets the boundary ("at least" when it is only a lower limit). It can be clicked for its details; a person or the ball behind it is picked first, since it is see-through;
+- for each chosen attacker, or the most forward one, a line from their most forward eligible point straight along the pitch to the plane, with the margin and its ±, red for an offside position, green for onside, amber for indeterminate. Picking someone shows theirs, and a switch shows every attacker's;
+- a band on the ground as wide as the shown attacker's uncertainty. It is the uncertainty of the *distance* between them and the line, drawn around the line, not how well the line is known by itself;
+- the margins panel, the same as in the Offside selection view.
+
+The slider only moves the plane to look along it somewhere else. It then turns grey, says it is not the boundary, and the distances disappear. A scene stored before the analysis was kept in it says so and draws no plane.
+
+## Corrections by hand
+
+They are made in the Offside selection view, folded away: they are for what is visibly wrong. Placing things by eye is expected to be less accurate than the calculation otherwise (not measured, see the limits). What can be set:
+
+| Correction | What it does | Its uncertainty |
+|---|---|---|
+| The ball | position and height, as in the selection | height ± 0.3 m, as before |
+| Second-last opponent | that opponent sets the line whatever the order | theirs alone; the order can no longer swap |
+| Reconstruction | everyone is measured on hybrid, appearance or geometric bodies, or where they stand. For everyone at once: mixing them would set one approach's error against another's | that approach's |
+| Body part | a person is measured at that part, though another is further forward | that part's |
+| Body part, marked | the clicked point, on the upright plane through the person facing the camera. One view does not give its depth | a medium-confidence landmark's, whatever the reconstruction's was |
+| Boundary | metres from the goal line, or a pitch point it goes through | the calculated line's, unchanged; ± 1 m (0.5 m sigma) if nothing was calculated |
+
+The attack, roles, places on the pitch and missed people are corrected in the selection as before.
+
+**The system's estimate is kept.** With any correction the calculation is made a second time without them, and returned beside the corrected one (`automatic`), with the list of what was changed in words. That covers the selection's corrections too. Only an attacking team or direction the system could not tell is taken from the user, and said so. Detections, teams, tracks and the calibration are the saved ones in both, corrected or not. Storing the final scene stores both.
+
+A correction is for one direction of attack, and a boundary also for one calibration: after a change they are ignored with a warning, not moved. Detecting again carries them to the same people, or counts them as lost.
+
 ## On the saved incidents
 
 The margins of the chosen attackers, or of the most forward one where none is chosen, with the best current bodies (`offside-errors incidents`):
@@ -146,6 +176,8 @@ What the boundary is worked out from:
 | f633, daae | none | assumed | | | measured where they stand |
 | 8322, f1a5, c8ed, 5e27, 1f78 | none | identified | | | measured where they stand |
 
+**Corrected.** Nine of the saved incidents already had the user's corrections (the ball, the attacking team, roles). Their own estimates come out beside them: in 8322 the ball put on the frame moves the boundary 2.2 m and turns +47 ± 196 cm (indeterminate) into −174 ± 155 cm (onside). In the browser, on a copy of 9af1 (+112 ± 47 cm), each correction was made with real clicks: the boundary 10 cm nearer the goal line, +102 ± 47; det_005 as second-last, +293 ± 47; appearance bodies, +126 ± 52; the left foot marked on the frame, +103 ± 49. The system's +112 ± 47 stayed beside all of them. These show that the corrections do what they say, not that they are more accurate.
+
 The eligible points and the chosen one were drawn over the frame for the first two opponents of the ten incidents with bodies. The arms and the armpit cut followed the reconstructed arms, and the point was on the goal side of each body drawn.
 
 ## Limits
@@ -155,6 +187,7 @@ The eligible points and the chosen one were drawn over the frame for the first t
 - It does not count a wrong class, team, second-last opponent or passer, or a goalkeeper wrongly assumed out of view. Those are warnings.
 - The Law takes the *first* contact of the pass. The app's frame is the one chosen, which can be the middle of a contact of several frames; the rate the margin changes at is given.
 - The sources are taken as independent of each other, and the errors as linear and normal.
+- The corrections were not measured: whether a person places a part or the line better than the calculation, and by how much worse when not, is not known here. The marked part's uncertainty is an assumption.
 - A wrong class or team changes the answer. An official on the pitch detected as a player of the defending team counts as an opponent until their role is corrected.
 - A defender who really has slid off the pitch is left out until the user sets them as a defender.
 - One goalkeeper out of view is the usual case, not a certain one. An outfield defender out of view cannot be seen; less than half the pitch behind the second-last opponent being in the frame gives a warning when nobody is assumed out of view.

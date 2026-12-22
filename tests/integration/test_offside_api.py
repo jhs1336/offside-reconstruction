@@ -89,6 +89,108 @@ def test_offside_inputs(client: TestClient) -> None:  # noqa: F811
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_corrections_keep_the_systems_estimate(client: TestClient) -> None:  # noqa: F811
+    from backend.api.main import app
+
+    base, body = _ready(client)
+    people = {p["key"]: p for p in body["selection"]["people"]}
+    get = lambda **q: client.get(f"{base}/offside", params=q).json()  # noqa: E731
+    first = get()
+    assert first["corrections"] == [] and first["automatic"] is None and first["available_bodies"] == []
+    system = {"inputs": first["inputs"], "result": first["result"]}
+    opponents = [o["key"] for o in first["inputs"]["opponents"]]
+    line, attacker = first["result"]["line"], first["result"]["attackers"][0]["key"]
+
+    def check(status, *kinds):
+        """The system's estimate is still there, untouched, beside the corrected one."""
+        assert [c["kind"] for c in status["corrections"]] == list(kinds)
+        assert {k: status["automatic"][k] for k in system} == system and status["automatic"]["notes"] == []
+
+    # The second-last opponent.
+    other = next(k for k in opponents if k != line["key"])
+    r = client.put(f"{base}/offside/second-last", json={"key": other})
+    assert r.status_code == 200 and r.json()["state"] == "ready" and r.json()["corrected_at"] is not None
+    status = get()
+    check(status, "second_last")
+    assert status["inputs"]["second_last"]["status"] == "chosen" and status["result"]["line"]["key"] == other
+    assert client.put(f"{base}/offside/second-last", json={"key": attacker}).status_code == 409
+    assert client.put(f"{base}/offside/second-last", json={"key": "det_099"}).status_code == 404
+    client.delete(f"{base}/offside/second-last")
+    assert get() == first
+
+    # The boundary, by its place or by a point of the pitch in the frame.
+    x = line["world_x_m"] + 0.5
+    assert client.put(f"{base}/offside/boundary", json={"x_m": x}).status_code == 200
+    status = get()
+    check(status, "boundary")
+    assert status["result"]["line"]["set_by"] == "user" and status["result"]["line"]["moved_m"] == pytest.approx(-0.5, abs=1e-3)
+    assert status["choices"]["boundary_x_m"] == pytest.approx(x, abs=1e-3)
+    p = people[attacker]
+    client.put(f"{base}/offside/boundary", json={"image": p["image"]})
+    assert get()["result"]["line"]["world_x_m"] == pytest.approx(p["pitch_m"][0], abs=0.01)
+    for bad in ({}, {"x_m": 200}, {"x_m": 5, "image": [1, 1]}, {"image": [-5, 10]}):
+        assert client.put(f"{base}/offside/boundary", json=bad).status_code == 422
+    # Made for this direction of attack only.
+    client.put(f"{base}/selection/attack/direction", json={"direction": "right"})
+    status = get()
+    assert status["choices"]["boundary_x_m"] is None and any("other goal" in w for w in status["inputs"]["warnings"])
+    client.delete(f"{base}/selection/attack/direction")
+    client.delete(f"{base}/offside/boundary")
+
+    # A body part, marked on the frame (there are no bodies to choose a part of).
+    u, v = p["image"]
+    client.put(f"{base}/offside/parts/{attacker}", json={"part": "left foot", "image": [u, v]})
+    status = get()
+    check(status, "body_part")
+    a = next(a for a in status["result"]["attackers"] if a["key"] == attacker)
+    assert a["leading"]["point"]["part"] == "left foot" and a["leading"]["point"]["origin"] == "marked"
+    assert client.put(f"{base}/offside/parts/{attacker}", json={"part": "left hand"}).status_code == 422
+    assert client.put(f"{base}/offside/parts/{attacker}", json={"part": "head", "image": [1, 239]}).status_code == 422
+    client.delete(f"{base}/offside/parts/{attacker}")
+    assert get() == first
+
+    # The reconstruction people are measured on: the scene is drawn with it too.
+    assert client.put(f"{base}/offside/bodies", json={"bodies": "appearance"}).status_code == 409
+    app.state.bodies = BodyService(factory=BoxModel)
+    assert client.post(f"{base}/bodies?placement=contact").status_code == 200
+    assert get()["inputs"]["approach"] == "appearance" and get()["available_bodies"] == ["appearance"]
+    client.put(f"{base}/offside/bodies", json={"bodies": "none"})
+    status = get()
+    assert [c["kind"] for c in status["corrections"]] == ["bodies"]
+    assert status["inputs"]["approach"] is None and status["automatic"]["inputs"]["approach"] == "appearance"
+    scene = client.get(f"{base}/scene").json()["scene"]
+    assert scene["bodies"] is None and scene["offside"] == status
+    # Asked for by name, they are shown and measured on for that request only.
+    assert client.get(f"{base}/scene?approach=appearance").json()["scene"]["offside"]["inputs"]["approach"] == "appearance"
+
+    # The ball is a correction as well, and a stored scene keeps both estimates.
+    client.put(f"{base}/selection/ball", json={"image": [236, 139]})
+    stored = client.post(f"{base}/scene").json()["scene"]["offside"]
+    assert [c["kind"] for c in stored["corrections"]] == ["ball", "bodies"]
+    assert stored["result"]["line"]["complete"] and not stored["automatic"]["result"]["line"]["complete"]
+    client.delete(f"{base}/selection")
+    assert get()["automatic"] is None and client.get(f"{base}/scene/stored").json()["scene"]["offside"] == stored
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_corrections_follow_the_same_people_when_detecting_again(client: TestClient) -> None:  # noqa: F811
+    base, body = _ready(client)
+    first = client.get(f"{base}/offside").json()
+    second = first["inputs"]["opponents"][0]["key"]
+    attacker = first["result"]["attackers"][0]["key"]
+    image = next(p["image"] for p in body["selection"]["people"] if p["key"] == attacker)
+    client.put(f"{base}/offside/second-last", json={"key": second})
+    client.put(f"{base}/offside/parts/{attacker}", json={"part": "left foot", "image": image})
+    # The boxes are found again under other names, a little to the side.
+    client.detector.shift, client.detector.prefix = 1.0, "new"
+    assert client.post(f"{base}/detection").status_code == 200 and client.post(f"{base}/teams").status_code == 200
+    assert client.get(f"{base}/selection").json()["lost"] == 0
+    choices = client.get(f"{base}/offside").json()["choices"]
+    assert choices["second_last"] == second.replace("det", "new")
+    assert [p["key"] for p in choices["parts"]] == [attacker.replace("det", "new")]
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
 def test_unavailable(client: TestClient) -> None:  # noqa: F811
     incident, _ = _incident(client)
     status = client.get(f"/api/incidents/{incident['id']}/offside").json()

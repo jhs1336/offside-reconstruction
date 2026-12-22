@@ -14,6 +14,7 @@ from backend.vision.reconstruction.models import Approach
 from backend.vision.selection import OffsideSelection
 from backend.vision.world.models import SceneCheck, SceneReprojection, WorldScene
 
+from .offside_models import OffsideStatus
 from .world_models import WorldInputs
 
 SCENE_SCHEMA_VERSION = 1
@@ -24,8 +25,8 @@ ComponentName = Literal["frame", "calibration", "camera", "detections", "trackin
 #: ``ok``: in the scene as it should be; ``partial``: in it, with less than
 #: it could have (an approximation, or something left out); ``missing``.
 ComponentState = Literal["ok", "partial", "missing"]
-#: ``auto``: the first current reconstruction of hybrid, appearance and
-#: geometric; ``none``: no bodies.
+#: ``auto``: the reconstruction the user measures offside on, else the first
+#: current one of hybrid, appearance and geometric; ``none``: no bodies.
 SceneApproach = Literal["auto", "none", "appearance", "geometric", "hybrid"]
 #: Tried in this order by ``auto``: the hybrid fits the appearance bodies'
 #: meshes to the frame and its ground positions (``body-hybrid`` notes).
@@ -80,6 +81,10 @@ class FinalScene(_Model):
     components: list[SceneComponent]
     #: What does not fit (``world.coherence``), warnings first.
     checks: list[SceneCheck]
+    #: The offside boundary and margins measured on this scene, with the
+    #: system's own estimate beside the user's corrected one (``None``: a
+    #: scene stored before it was kept).
+    offside: OffsideStatus | None = None
 
 
 class FinalSceneStatus(_Model):

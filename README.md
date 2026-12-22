@@ -674,7 +674,7 @@ The **Reprojection check** panel of the Offside selection view lists the people 
 
 ### The final scene and the 3D viewer
 
-The **final scene** ([`backend/api/scene.py`](./backend/api/scene.py)) is one self-contained document per incident. It holds the world scene, the selection's people, roles and ball, the bodies' meshes and the frame it shows. It also lists each part it was made from (frame, calibration, camera, detections, tracks, bodies, ball, goals, offside reference), each `ok`, `partial` or `missing` with why, and the **checks** it fails ([`world/coherence.py`](./backend/vision/world/coherence.py)): people inside each other, off the pitch, in the ground or floating, implausible statures, bodies standing far from the feet seen, players the reprojection does not redraw. A scene needs detections and a calibration; everything else is used when present and reported when missing. Bodies default to the first current reconstruction of hybrid, appearance and geometric.
+The **final scene** ([`backend/api/scene.py`](./backend/api/scene.py)) is one self-contained document per incident. It holds the world scene, the selection's people, roles and ball, the bodies' meshes and the frame it shows. It also lists each part it was made from (frame, calibration, camera, detections, tracks, bodies, ball, goals, offside boundary), each `ok`, `partial` or `missing` with why, and the **checks** it fails ([`world/coherence.py`](./backend/vision/world/coherence.py)): people inside each other, off the pitch, in the ground or floating, implausible statures, bodies standing far from the feet seen, players the reprojection does not redraw. A scene needs detections and a calibration; everything else is used when present and reported when missing. Bodies default to the reconstruction the user measures offside on, else the first current one of hybrid, appearance and geometric. The scene carries the [offside analysis](#offside-analysis) of what it shows: the boundary, the margins and, when the user corrected anything, the system's own estimate as well. Storing a scene keeps both.
 
 The **3D viewer** tab loads it and shows the reconstruction next to the footage:
 
@@ -683,7 +683,9 @@ The **3D viewer** tab loads it and shows the reconstruction next to the footage:
 - **Top-down** and **Side-on** have no perspective, so positions and the offside plane are to scale. Side-on looks across the pitch with the plane edge-on.
 - **Along the line** stands on the plane.
 
-The plane starts at the selection's reference line and has a slider. **Labels** in the scene's bar hides the name tags (people, ball, recording camera) to see the scene alone; it stays available when the scene fills the page. The footage can show it through the camera's lens, with the people, their roles and the reprojection check. Click a person, the ball or a check to inspect it. **Store this scene** keeps it with a copy of its meshes.
+The **offside plane** stands at the calculated boundary: a yellow translucent plane with a line on the ground and a label saying what sets it. Click it for its details. A line from each chosen attacker's most forward point to the plane gives their distance and its uncertainty, coloured by what can be said of it, and a band on the ground shows how wide that uncertainty is. The **Offside margins** panel is beside the scene. The slider moves the plane to look elsewhere; it then turns grey and says it is not the boundary.
+
+**Labels** in the scene's bar hides the name tags (people, ball, recording camera) to see the scene alone; it stays available when the scene fills the page. The footage can show the plane through the camera's lens, with the people, their roles and the reprojection check. Click a person, the ball, the plane or a check to inspect it. **Store this scene** keeps it with a copy of its meshes.
 
 | Endpoint | What it does |
 |---|---|
@@ -710,11 +712,17 @@ Details and results on the saved incidents: [`docs/experiments/final-scene.md`](
 - **The margin**: for each attacker, every eligible body part against the boundary, in centimetres (positive: beyond it). The head, trunk, pelvis, legs and feet count, the arms do not.
 - **The uncertainty**: a ± for every margin, broken down by source (calibration, camera, where people stand, body reconstruction, ball, moment of the pass). A margin smaller than its uncertainty is called *indeterminate*: `+8 cm ± 15 cm` is not an offside position.
 
-It needs detections, a calibration and teams. Without current 3D bodies people are measured where they stand, which is less accurate and marked so. Without the ball the boundary is a lower limit, and nobody is called offside. The Offside selection view shows the result, with the boundary as a plane in 3D. It is a geometric estimate of a position, not a decision that an offence happened.
+It needs detections, a calibration and teams. Without current 3D bodies people are measured where they stand, which is less accurate and marked so. Without the ball the boundary is a lower limit, and nobody is called offside. The Offside selection view and the 3D viewer show the result, with the boundary as a plane in 3D. It is a geometric estimate of a position, not a decision that an offence happened.
+
+**Correcting it.** *Correct the calculation by hand*, folded away at the end of the Offside selection panel's analysis, sets the ball, the second-last opponent, the reconstruction everyone is measured on, the body part a person is measured at (optionally marked on the frame) and the boundary itself. It is for what is visibly wrong: placing things by eye is usually less accurate than the calculation, and no correction makes the result more certain. The system's own estimate is always calculated too and shown beside the corrected one.
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/incidents/{id}/offside[?approach=auto\|none\|appearance\|geometric\|hybrid]` | The attack, the ranked opponents, the second-last and the ball (`inputs`); the boundary, the margins and their uncertainty (`result`) |
+| `GET /api/incidents/{id}/offside[?approach=auto\|none\|appearance\|geometric\|hybrid]` | The attack, the ranked opponents, the second-last and the ball (`inputs`); the boundary, the margins and their uncertainty (`result`); the user's `corrections` and, with any, the system's own estimate (`automatic`) |
+| `PUT` / `DELETE /api/incidents/{id}/offside/second-last` | Name the second-last opponent: `{"key": "det_003"}` |
+| `PUT` / `DELETE /api/incidents/{id}/offside/bodies` | What everyone is measured on: `{"bodies": "geometric"}`, or `"none"` |
+| `PUT` / `DELETE /api/incidents/{id}/offside/parts/{key}` | The body part a person is measured at: `{"part": "left foot"}`, with `"image": [u, v]` to mark it |
+| `PUT` / `DELETE /api/incidents/{id}/offside/boundary` | The boundary: `{"x_m": 88.2}`, or a pitch point it goes through, `{"image": [u, v]}` |
 | `PUT` / `DELETE /api/incidents/{id}/selection/opponents-out-of-view` | How many opponents are out of the frame: `{"count": 1}` |
 
 ```powershell

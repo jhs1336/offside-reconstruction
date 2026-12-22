@@ -3,6 +3,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { OffsideSelection } from '../selection/selection-api';
 import type { FinalScene, FinalSceneStatus, SceneListEntry } from '../world/scene-api';
 import type { WorldObject, WorldScene } from '../world/world-api';
+import type { OffsideStatus } from '../offside/offside-api';
+import { correctedStatus, offsideStatus } from '../test/offside';
+import type { ScenePlane } from './IncidentScene';
 import { Viewer } from './Viewer';
 
 // WebGL is not available in jsdom: the 3D scene is a list of its objects
@@ -13,6 +16,7 @@ vi.mock('./IncidentScene', () => ({
     selection,
     onPick,
     plane,
+    offside,
     bodies,
     fitHeight,
     corner,
@@ -20,12 +24,25 @@ vi.mock('./IncidentScene', () => ({
     selection: OffsideSelection;
     onPick: (key: string) => void;
     plane: number | null;
+    offside: ScenePlane;
     bodies: ReadonlyMap<string, unknown> | null;
     fitHeight: string;
     corner: React.ReactNode;
   }) => (
-    <div aria-label="3D scene" data-plane={plane ?? 'none'} data-bodies={bodies?.size ?? 0} data-fit={fitHeight}>
+    <div
+      aria-label="3D scene"
+      data-plane={plane ?? 'none'}
+      data-label={offside.label}
+      data-band={offside.band ?? 'none'}
+      data-system={offside.systemX ?? 'none'}
+      data-distances={offside.distances.filter((d) => d.shown).map((d) => `${d.key} ${d.text}`).join('; ')}
+      data-bodies={bodies?.size ?? 0}
+      data-fit={fitHeight}
+    >
       {corner}
+      <button type="button" onClick={() => onPick('offside_line')}>
+        3D plane
+      </button>
       {selection.people.map((p) => (
         <button key={p.key} type="button" onClick={() => onPick(p.key)}>
           3D {p.key}
@@ -53,6 +70,8 @@ function person(key: string, x: number): WorldObject {
 
 /** What the scene's calibration knows of the pitch (undefined: an older scene). */
 let pitchKnowledge: unknown = undefined;
+/** The scene's offside estimate (undefined: stored before it was kept). */
+let offsideOf: OffsideStatus | null | undefined = undefined;
 
 function scene(): FinalScene {
   const world = {
@@ -81,8 +100,9 @@ function scene(): FinalScene {
     components: [
       { name: 'camera', label: 'Camera model', state: 'ok', detail: '13.5 m up.' },
       { name: 'bodies', label: 'Body models', state: 'missing', detail: 'No current body reconstruction.' },
-      { name: 'offside_reference', label: 'Offside reference', state: 'ok', detail: 'At x 25.00 m: det_001.' },
+      { name: 'offside_reference', label: 'Offside boundary', state: 'ok', detail: '16.60 m from the right goal line.' },
     ],
+    offside: offsideOf,
     checks: [{ kind: 'overlap', severity: 'warning', keys: ['det_000', 'det_001'], value: 0.2, detail: 'det_000 and det_001 stand 0.20 m apart.' }],
   };
 }
@@ -121,6 +141,7 @@ class LoadingImage {
 
 beforeEach(() => {
   pitchKnowledge = undefined;
+  offsideOf = offsideStatus();
   mockApi();
   vi.stubGlobal('Image', LoadingImage);
 });
@@ -133,9 +154,17 @@ describe('3D viewer', () => {
     const parts = await screen.findByRole('region', { name: 'What the scene is made of' });
     expect(within(parts).getByText('Camera model')).toBeInTheDocument();
     expect(within(parts).getByText('No current body reconstruction.')).toBeInTheDocument();
-    // The plane starts at the selection's reference line.
-    expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-plane', '25');
-    expect(screen.getByText('x 25.00 m')).toBeInTheDocument();
+    // The plane is at the calculated boundary, not at the selection's rough line.
+    const view = screen.getByLabelText('3D scene');
+    expect(view).toHaveAttribute('data-plane', '88.4');
+    expect(view).toHaveAttribute('data-label', 'Offside boundary · det_002, left foot');
+    expect(view).toHaveAttribute('data-distances', 'det_001 +8 cm ±15 cm');
+    expect(view).toHaveAttribute('data-band', '0.15');
+    expect(view).toHaveAttribute('data-system', 'none');
+    expect(screen.getByText('x 88.40 m')).toBeInTheDocument();
+    // With the margins and what can be said of them.
+    const margins = screen.getByRole('region', { name: 'Offside margins' });
+    expect(within(margins).getByRole('group', { name: 'Margin of det_001' })).toHaveTextContent(/Indeterminate.*±15 cm/);
     expect(screen.getByText(/1 warning/)).toBeInTheDocument();
     expect(calls).toContain(`GET /api/incidents/${ID}/scene?approach=auto`);
   });
@@ -153,14 +182,59 @@ describe('3D viewer', () => {
     expect(within(screen.getByRole('region', { name: 'Selected object' })).getByText('det_000')).toBeInTheDocument();
   });
 
+  it('selects the plane, and shows the system’s boundary beside a corrected one', async () => {
+    offsideOf = correctedStatus();
+    render(<Viewer />);
+    fireEvent.click(await screen.findByRole('button', { name: /match\.mkv/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '3D plane' }));
+    const inspector = screen.getByRole('region', { name: 'Selected object' });
+    expect(within(inspector).getByText('placed by you')).toBeInTheDocument();
+    expect(within(inspector).getByText('x 88.40 m, det_002, left foot')).toBeInTheDocument();
+    expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-system', '88.4');
+    expect(screen.getByRole('group', { name: 'The system’s estimate and yours' })).toBeInTheDocument();
+    // Hidden, it is no longer selected.
+    fireEvent.click(within(screen.getByRole('region', { name: 'Display' })).getByLabelText('Offside plane'));
+    expect(screen.queryByRole('region', { name: 'Selected object' })).toBeNull();
+  });
+
+  it('draws no plane without an estimate, and says why', async () => {
+    offsideOf = undefined;
+    render(<Viewer />);
+    fireEvent.click(await screen.findByRole('button', { name: /match\.mkv/ }));
+    expect(await screen.findByText(/stored before the offside estimate was kept/)).toBeInTheDocument();
+    expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-plane', 'none');
+  });
+
+  it('builds the live scene again on coming back to the tab', async () => {
+    const { rerender } = render(<Viewer active />);
+    fireEvent.click(await screen.findByRole('button', { name: /match\.mkv/ }));
+    await screen.findByLabelText('3D scene');
+    const loads = () => calls.filter((c) => c.includes('/scene?approach=auto')).length;
+    expect(loads()).toBe(1);
+    rerender(<Viewer active={false} />);
+    offsideOf = correctedStatus();
+    rerender(<Viewer active />);
+    await waitFor(() => expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-plane', '88.8'));
+    expect(loads()).toBe(2);
+  });
+
   it('moves the plane, asks for other bodies and stores the scene', async () => {
     render(<Viewer />);
     fireEvent.click(await screen.findByRole('button', { name: /match\.mkv/ }));
     await screen.findByLabelText('3D scene');
     fireEvent.change(screen.getByLabelText('Offside plane x'), { target: { value: '30' } });
-    expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-plane', '30');
-    fireEvent.click(screen.getByRole('button', { name: 'Reference' }));
-    expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-plane', '25');
+    const view = screen.getByLabelText('3D scene');
+    expect(view).toHaveAttribute('data-plane', '30');
+    // Moved, it is not the boundary, and nothing is measured to it.
+    expect(view).toHaveAttribute('data-label', 'Plane at x 30.00 m, not the boundary');
+    expect(view).toHaveAttribute('data-distances', '');
+    expect(view).toHaveAttribute('data-band', 'none');
+    fireEvent.click(screen.getByRole('button', { name: 'To the boundary' }));
+    expect(view).toHaveAttribute('data-plane', '88.4');
+    fireEvent.click(screen.getByLabelText(/Every attacker’s distance/));
+    expect(view.getAttribute('data-distances')).toContain('det_000 −28.4 m');
+    fireEvent.click(screen.getByLabelText('Distances to the plane'));
+    expect(view).toHaveAttribute('data-distances', '');
     fireEvent.click(within(screen.getByRole('region', { name: 'Display' })).getByLabelText('Offside plane'));
     expect(screen.getByLabelText('3D scene')).toHaveAttribute('data-plane', 'none');
 

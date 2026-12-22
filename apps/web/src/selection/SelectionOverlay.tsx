@@ -1,4 +1,4 @@
-import type { OffsideSelection } from './selection-api';
+import type { OffsideSelection, Point2 } from './selection-api';
 import { BALL_COLOUR, BALL_KEY, membersByKey, personColour, ROLE_COLOUR, ROLE_TAG } from './selection';
 
 interface SelectionOverlayProps {
@@ -6,15 +6,18 @@ interface SelectionOverlayProps {
   readonly height: number;
   readonly selection: OffsideSelection;
   readonly selectedKey: string | null;
+  /** Body points the user marked, by person. */
+  readonly marks?: readonly { readonly key: string; readonly image: Point2 }[];
 }
 
 /**
  * The selection over the incident frame, in source pixels: every person's
  * box in their team's colour (thin), the selected roles' boxes in the role
  * colour with a tag (ATT, DEF, PASS) and the person's key, where each
- * person stands (a dot; a diamond where you clicked it), and the ball.
+ * person stands (a dot; a diamond where you clicked it), the body points
+ * you marked (a cross), and the ball.
  */
-export function SelectionOverlay({ width, height, selection, selectedKey }: SelectionOverlayProps) {
+export function SelectionOverlay({ width, height, selection, selectedKey, marks = [] }: SelectionOverlayProps) {
   const unit = Math.max(width, height) / 1280;
   const font = 11 * unit;
   const members = membersByKey(selection);
@@ -79,6 +82,15 @@ export function SelectionOverlay({ width, height, selection, selectedKey }: Sele
           </g>
         );
       })}
+      {marks.map(({ key, image: [u, v] }) => (
+        <path
+          key={`mark-${key}`}
+          data-testid="selection-mark"
+          d={`M${u - 5 * unit} ${v}H${u + 5 * unit}M${u} ${v - 5 * unit}V${v + 5 * unit}`}
+          stroke="#ffeb3b"
+          strokeWidth={1.5 * unit}
+        />
+      ))}
       {ball ? (
         <g data-testid="selection-ball">
           <circle

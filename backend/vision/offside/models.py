@@ -36,9 +36,14 @@ Vector3 = tuple[float, float, float]
 #: landmarks without the arms (inside the body, not on its surface);
 #: ``ground``: no body, only where they stand.
 GeometrySource = Literal["mesh", "joints", "ground"]
-#: The part of the body a point is on.
-BodyPart = Literal["head", "neck", "shoulder", "torso", "hip", "left thigh", "right thigh", "left shin", "right shin",
-                   "left foot", "right foot", "ground position"]
+#: The parts of a body that count, and the part a point is on.
+EligiblePart = Literal["head", "neck", "shoulder", "torso", "hip", "left thigh", "right thigh", "left shin",
+                       "right shin", "left foot", "right foot"]
+BodyPart = Literal[EligiblePart, "ground position"]
+#: ``reconstructed``: the scene's most forward point; ``chosen``: the
+#: scene's point of a part the user chose; ``marked``: put on the frame by
+#: the user (``corrections``).
+PointOrigin = Literal["reconstructed", "chosen", "marked"]
 
 
 class _Model(BaseModel):
@@ -79,6 +84,7 @@ class EligiblePoint(_Model):
     #: How surely the reconstruction has that part where it is: the lower of
     #: its two landmarks' levels (``None``: no body, or not summarised).
     confidence: Literal["high", "medium", "low"] | None = None
+    origin: PointOrigin = "reconstructed"
 
 
 class OpponentPosition(_Model):
@@ -90,7 +96,8 @@ class OpponentPosition(_Model):
     geometry: GeometrySource
     #: How many eligible points were looked at.
     points: int
-    #: Their most goal-side eligible point, where the scene has it.
+    #: Their most goal-side eligible point, where the scene has it (or the
+    #: one the user chose: ``origin``).
     goal_side: EligiblePoint
     #: That point's position for offside: the same, or on the goal line for
     #: someone beyond it (``beyond_goal_line``).
@@ -129,8 +136,9 @@ class SecondLastOpponent(_Model):
     #: ``identified``: ranked among the opponents in view, with nobody
     #: assumed out of view (or as many as the user said); ``assumed``: it
     #: rests on the system's assumption of an opponent out of view;
-    #: ``missing``: they are not among the opponents in view.
-    status: Literal["identified", "assumed", "missing"]
+    #: ``missing``: they are not among the opponents in view; ``chosen``:
+    #: named by the user, whatever the order says.
+    status: Literal["identified", "assumed", "missing", "chosen"]
     key: str | None = None
     attack_x_m: float | None = None
     goal_distance_m: float | None = None
@@ -207,8 +215,9 @@ class OffsideLine(_Model):
     #: The plane is every world point with this ``x``.
     world_x_m: float
     goal_distance_m: float
-    set_by: Literal["ball", "second_last_opponent"]
-    #: The opponent's key (``None``: the ball).
+    #: ``user``: put there by hand.
+    set_by: Literal["ball", "second_last_opponent", "user"]
+    #: The opponent's key (``None``: the ball, or the user).
     key: str | None
     #: The point it goes through.
     point_m: Vector3
@@ -220,6 +229,9 @@ class OffsideLine(_Model):
     #: behind the real one, but being beyond it proves nothing.
     complete: bool
     reason: str
+    #: How far the user moved it from the calculated one, towards the goal
+    #: line (m). ``None``: not moved, or there is none to compare with.
+    moved_m: float | None = None
 
 
 #: What can be wrong in a margin (``uncertainty``).
@@ -277,7 +289,8 @@ class AttackerMargin(_Model):
     #: The margin of their most forward eligible point (``leading``).
     margin_m: float
     leading: PartMargin
-    #: Each eligible body part's most forward point, the leading one first.
+    #: Each eligible body part's most forward point, the leading one first,
+    #: then the most forward. A part the user chose leads wherever it is.
     parts: list[PartMargin]
     #: How far their arms, which do not count, reach beyond the leading
     #: point (m; ``None``: they do not).

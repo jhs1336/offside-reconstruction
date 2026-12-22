@@ -6,6 +6,13 @@ export const CLASSIFICATION_LABEL: Record<Classification, string> = {
   indeterminate: 'Indeterminate',
 };
 
+/** The same colours in the panel and the 3D scene. */
+export const CLASSIFICATION_COLOUR: Record<Classification, string> = {
+  offside_position: '#ff8a80',
+  onside_position: '#80cbc4',
+  indeterminate: '#ffb74d',
+};
+
 export const SOURCE_LABEL: Record<ErrorSource, string> = {
   pitch_calibration: 'Pitch calibration',
   camera_model: 'Camera model',

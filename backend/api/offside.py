@@ -9,56 +9,82 @@ boundary, and for every attacker the margin of each eligible body part, its
 uncertainty by source, and whether that allows calling it an offside or an
 onside position (``result``). It is an estimate of a position, not of an
 offence. ``approach`` chooses the bodies as for the final scene (``auto``:
-the first current one of hybrid, appearance and geometric; ``none``: where
-people stand).
+the ones the user measures on, else the first current one of hybrid,
+appearance and geometric; ``none``: where people stand).
 
-The attack and the opponents out of the frame are set through the
-selection's routes (``.../selection/attack/team``, ``.../attack/direction``,
-``.../selection/opponents-out-of-view``).
+**The system's estimate is never lost.** Whatever the user corrected
+(``corrections``, here or in the selection), the calculation is also made
+without it, and returned as ``automatic``. Only an attacking team or a
+direction the system could not tell is taken from the user there too.
+Detections, teams, tracks and the calibration are the saved ones in both.
+
+The attack, the ball, the roles and the opponents out of the frame are
+corrected through the selection's routes. The calculation itself is
+corrected here; each route returns the new ``SelectionStatus``, as those do:
+
+- ``PUT``/``DELETE .../offside/second-last`` (``{"key": "det_003"}``);
+- ``PUT``/``DELETE .../offside/bodies``: the reconstruction everyone is
+  measured on (``{"bodies": "geometric"}``, or ``"none"``);
+- ``PUT``/``DELETE .../offside/parts/{key}``: the body part a person is
+  measured at, and where it is when marked on the frame (``{"part": "left
+  foot", "image": [u, v]}``);
+- ``PUT``/``DELETE .../offside/boundary``: ``{"x_m": 88.2}``, or a point of
+  the pitch it goes through (``{"image": [u, v]}``).
 """
 
 from __future__ import annotations
 
-from typing import Literal
+from dataclasses import replace
 
-from fastapi import APIRouter, Request
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, HTTPException, Request, status
 
+from backend.vision.detection import Detection
 from backend.vision.offside import (
     ContactMoment,
     ErrorInputs,
-    OffsideInputs,
-    OffsideResult,
+    MeasuredPart,
+    OffsideCorrections,
+    marked_point,
     offside_inputs,
     offside_result,
+    on_the_body,
+    resolve_attack,
     speed_along,
+    why_opponent,
 )
-from backend.vision.world.models import AlignMode
+from backend.vision.reconstruction.models import Approach
+from backend.vision.selection import AttackDirection, OffsideSelection
+from backend.vision.teams.models import TEAM_LABELS
+from backend.vision.world.models import AlignMode, WorldScene
 
 from . import selection as selection_api
 from .incident_models import IncidentRecord
 from .incident_store import IncidentStore
-from .scene import _approach, _incident
+from .offside_models import (
+    AppliedCorrection,
+    BodiesChange,
+    BoundaryChange,
+    OffsideChoices,
+    OffsideEstimate,
+    OffsideStatus,
+    PartChange,
+    PartChoice,
+    SecondLastChange,
+)
 from .scene_models import SceneApproach
-from .world import _meshes, place
+from .selection_models import (
+    BoundaryCorrection,
+    PartCorrection,
+    SecondLastCorrection,
+    SelectionRecord,
+    SelectionStatus,
+)
+from .world import _meshes, choose_approach, current_approaches, place
 
 router = APIRouter(tags=["offside"])
 
 #: Frames a second when the video's own rate was not measured.
 DEFAULT_FRAME_RATE = 25.0
-
-
-class OffsideStatus(BaseModel):
-    """``unavailable``: ``reason`` says what is missing (detections, a
-    calibration). ``ready``: ``inputs`` says what was measured, or that the
-    attack is not chosen; ``result`` is then ``None``."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    state: Literal["ready", "unavailable"]
-    reason: str | None = None
-    inputs: OffsideInputs | None = None
-    result: OffsideResult | None = None
 
 
 def _errors(incident: IncidentRecord, ctx: selection_api.Context) -> ErrorInputs:
@@ -85,22 +111,244 @@ def _errors(incident: IncidentRecord, ctx: selection_api.Context) -> ErrorInputs
         suggested_frame=incident.candidate is not None and incident.candidate.offset_frames == 0, speeds=speeds)
 
 
+# --- the user's corrections -------------------------------------------------------
+
+
+def _in_effect(ctx: selection_api.Context, direction: AttackDirection | None) -> tuple[OffsideChoices, list[str]]:
+    """The corrections of the calculation that hold for this attack and
+    calibration, and what is said of the others."""
+    r, warnings = ctx.record, []
+    second = r.second_last if r.second_last is not None and r.second_last.direction == direction else None
+    parts = [p for p in r.parts if p.direction == direction]
+    boundary = r.boundary if r.boundary is not None and r.boundary.direction == direction else None
+    if direction is not None and (second is not r.second_last or len(parts) < len(r.parts) or boundary is not r.boundary):
+        warnings.append("Corrections you made for an attack on the other goal are not used.")
+    if boundary is not None and boundary.calibration_updated_at != ctx.calibration.updated_at:
+        boundary = None
+        warnings.append("The boundary you placed was for an earlier calibration of this frame and is not used: place "
+                        "it again.")
+    return OffsideChoices(second_last=second.key if second is not None else None, bodies=r.bodies,
+                          parts=[PartChoice(key=p.key, part=p.part, image=p.image) for p in parts],
+                          boundary_x_m=boundary.x_m if boundary is not None else None), warnings
+
+
+def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, scene: WorldScene,
+              selection: OffsideSelection, choices: OffsideChoices) -> OffsideEstimate:
+    loaded = _meshes(store, ctx.incident_id, scene.approach) if scene.approach is not None else None
+    meshes = loaded[0].vertices if loaded is not None else None
+    moment = ContactMoment(frame_index=incident.timing.frame_index, time_s=incident.timing.time_s)
+    corrections = OffsideCorrections(
+        second_last=choices.second_last, parts={p.key: MeasuredPart(p.part, p.image) for p in choices.parts},
+        boundary_x_m=choices.boundary_x_m, camera=ctx.projector.camera)
+    inputs = offside_inputs(selection, scene, moment, meshes, corrections)
+    return OffsideEstimate(inputs=inputs, result=offside_result(inputs, selection, scene, meshes, _errors(incident, ctx),
+                                                                corrections))
+
+
+def _applied(ctx: selection_api.Context, selection: OffsideSelection, choices: OffsideChoices,
+             requested: SceneApproach) -> list[AppliedCorrection]:
+    """What the user set that differs from the system's, in words."""
+    out: list[AppliedCorrection] = []
+
+    def add(kind, text, key=None):
+        out.append(AppliedCorrection(kind=kind, key=key, text=text))
+
+    attack = selection.attack
+    if attack.team_source == "corrected" and attack.team != attack.automatic_team and attack.automatic_team is not None:
+        add("attack_team", f"{TEAM_LABELS[attack.team]} attacks (system: {TEAM_LABELS[attack.automatic_team]}).")
+    if (attack.direction_source == "corrected" and attack.direction != attack.automatic_direction
+            and attack.automatic_direction is not None):
+        add("attack_direction", f"The {attack.direction} goal is attacked (system: the {attack.automatic_direction}).")
+    if selection.opponents_out_of_view is not None:
+        add("opponents_out_of_view", f"Opponents out of view, nearer the goal: {selection.opponents_out_of_view}.")
+    ball = selection.ball
+    if ball is not None and ball.source == "corrected":
+        add("ball", f"The ball is where you put it, {ball.height_m:.2f} m up"
+                    + ("." if selection.automatic_ball is not None else " (the system found none)."), "ball")
+    for m in selection.members:
+        if m.source == "corrected" and m.role != m.automatic_role:
+            add("role", f"{m.key}: {m.role or 'no role'} (system: {m.automatic_role or 'no role'}).", m.key)
+    for p in selection.people:
+        if p.origin == "manual":
+            add("added_person", f"{p.key} was added by you.", p.key)
+        elif p.placement_source == "corrected":
+            add("placement", f"{p.key} stands where you clicked.", p.key)
+    if choices.second_last is not None:
+        add("second_last", f"{choices.second_last} is the second-last opponent.", choices.second_last)
+    if choices.bodies is not None and requested == "auto":
+        add("bodies", "People are measured where they stand, without bodies." if choices.bodies == "none"
+            else f"People are measured on the {choices.bodies} bodies.")
+    for p in choices.parts:
+        add("body_part", f"{p.key} is measured at the {p.part}{', where you marked it' if p.image is not None else ''}.",
+            p.key)
+    if choices.boundary_x_m is not None:
+        add("boundary", f"The boundary is at x {choices.boundary_x_m:.2f} m.")
+    return out
+
+
+#: The parts of the record that change who and what is in the scene, and where.
+_SCENE_FIELDS = ("attack_team", "attack_direction", "opponents_out_of_view", "ball", "roles", "placements", "people")
+
+
+def _automatic(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, placed: WorldScene,
+               used: OffsideSelection, requested: SceneApproach, align: AlignMode) -> OffsideEstimate:
+    """The estimate without the user's corrections (``placed``, ``used``:
+    the scene and the selection with them)."""
+    record = SelectionRecord(incident_id=ctx.incident_id, updated_at=ctx.record.updated_at)
+    approach = choose_approach(store, ctx.incident_id, replace(ctx, record=record), requested)
+    if approach == placed.approach and all(getattr(ctx.record, f) == getattr(record, f) for f in _SCENE_FIELDS):
+        # Only the calculation was corrected: the scene is the system's own.
+        return _estimate(store, incident, ctx, placed, used, OffsideChoices())
+    own = replace(ctx, record=record, stored=False, lost=0)
+    attack, notes = selection_api._status(own).selection.attack, []
+    if attack.team is None and used.attack.team is not None:
+        record.attack_team = used.attack.team
+        notes.append("The system could not tell the attacking team: yours is used.")
+    if attack.direction is None and used.attack.direction is not None:
+        record.attack_direction = used.attack.direction
+        notes.append("The system could not tell the direction of the attack: yours is used.")
+    scene, sel, _ = place(store, ctx.incident_id, own, approach, align)
+    return _estimate(store, incident, own, scene, sel.selection, OffsideChoices()).model_copy(update={"notes": notes})
+
+
+# --- the estimate --------------------------------------------------------------------
+
+
+def report(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, scene: WorldScene,
+           selection: OffsideSelection, requested: SceneApproach, align: AlignMode) -> OffsideStatus:
+    """The offside estimate over a world scene that is already built
+    (``world.place``, with the bodies ``choose_approach`` gives)."""
+    choices, warnings = _in_effect(ctx, selection.attack.direction)
+    current: list[Approach] = current_approaches(store, ctx.incident_id, ctx)
+    if choices.bodies not in (None, "none", *current):
+        warnings.append(f"The {choices.bodies} bodies you chose to measure on are missing or out of date: others are "
+                        "used. Reconstruct them again, or go back to automatic.")
+        choices = choices.model_copy(update={"bodies": None})
+    estimate = _estimate(store, incident, ctx, scene, selection, choices)
+    corrections = _applied(ctx, selection, choices, requested)
+    inputs = estimate.inputs.model_copy(update={"warnings": [*warnings, *estimate.inputs.warnings]})
+    return OffsideStatus(
+        state="ready", inputs=inputs, result=estimate.result, corrections=corrections, choices=choices,
+        automatic=_automatic(store, incident, ctx, scene, selection, requested, align) if corrections else None,
+        available_bodies=current)
+
+
 def build(store: IncidentStore, incident_id: str, requested: SceneApproach = "auto",
           align: AlignMode = "image") -> OffsideStatus:
-    incident = _incident(store, incident_id)
     ctx = selection_api._context(store, incident_id)
     if isinstance(ctx, str):
         return OffsideStatus(state="unavailable", reason=ctx)
-    scene, sel, record = place(store, incident_id, ctx, _approach(store, incident_id, ctx, requested), align)
-    loaded = _meshes(store, incident_id, scene.approach) if record is not None and scene.approach else None
-    moment = ContactMoment(frame_index=incident.timing.frame_index, time_s=incident.timing.time_s)
-    meshes = loaded[0].vertices if loaded is not None else None
-    inputs = offside_inputs(sel.selection, scene, moment, meshes)
-    return OffsideStatus(state="ready", inputs=inputs,
-                         result=offside_result(inputs, sel.selection, scene, meshes, _errors(incident, ctx)))
+    scene, sel, _ = place(store, incident_id, ctx, choose_approach(store, incident_id, ctx, requested), align)
+    return report(store, store.get(incident_id), ctx, scene, sel.selection, requested, align)
 
 
 @router.get("/api/incidents/{incident_id}/offside")
 def get_offside(incident_id: str, request: Request, approach: SceneApproach = "auto",
                 align: AlignMode = "image") -> OffsideStatus:
     return build(request.app.state.incident_store, incident_id, approach, align)
+
+
+# --- correcting it --------------------------------------------------------------------
+
+
+def _conflict(message: str) -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, message)
+
+
+def _open(request: Request, incident_id: str):
+    """The incident's context, its selection and its attack."""
+    store = request.app.state.incident_store
+    ctx = selection_api._ready(store, incident_id)
+    selection = selection_api._status(ctx).selection
+    attack = resolve_attack(selection)
+    if attack is None:
+        raise _conflict("Choose the attacking team and direction first.")
+    return store, ctx, selection, attack[1]
+
+
+def _scene_person(ctx: selection_api.Context, selection: OffsideSelection, key: str):
+    """Someone in the scene, and the box their correction is kept with."""
+    found = selection_api._person(ctx, key)
+    person = next((p for p in selection.people if p.key == key), None)
+    if person is None:
+        raise _conflict(f"{key} is not on the pitch in this scene.")
+    return person, found.box if isinstance(found, Detection) else None
+
+
+@router.put("/api/incidents/{incident_id}/offside/second-last")
+def set_second_last(incident_id: str, change: SecondLastChange, request: Request) -> SelectionStatus:
+    store, ctx, selection, frame = _open(request, incident_id)
+    person, box = _scene_person(ctx, selection, change.key)
+    if why_opponent(person, selection, frame) is None:
+        raise _conflict(f"{change.key} is not an opponent of the attacking team: set their team, or make them a "
+                        "defender, first.")
+    return selection_api._save(store, ctx, second_last=SecondLastCorrection(key=change.key, box=box,
+                                                                            direction=frame.direction))
+
+
+@router.delete("/api/incidents/{incident_id}/offside/second-last")
+def reset_second_last(incident_id: str, request: Request) -> SelectionStatus:
+    store = request.app.state.incident_store
+    return selection_api._save(store, selection_api._ready(store, incident_id), second_last=None)
+
+
+@router.put("/api/incidents/{incident_id}/offside/bodies")
+def set_bodies(incident_id: str, change: BodiesChange, request: Request) -> SelectionStatus:
+    store = request.app.state.incident_store
+    ctx = selection_api._ready(store, incident_id)
+    if change.bodies != "none" and change.bodies not in current_approaches(store, incident_id, ctx):
+        raise _conflict(f"There are no current {change.bodies} bodies: reconstruct them first (3D bodies).")
+    return selection_api._save(store, ctx, bodies=change.bodies)
+
+
+@router.delete("/api/incidents/{incident_id}/offside/bodies")
+def reset_bodies(incident_id: str, request: Request) -> SelectionStatus:
+    store = request.app.state.incident_store
+    return selection_api._save(store, selection_api._ready(store, incident_id), bodies=None)
+
+
+@router.put("/api/incidents/{incident_id}/offside/parts/{key}")
+def set_part(incident_id: str, key: str, change: PartChange, request: Request) -> SelectionStatus:
+    store, ctx, selection, frame = _open(request, incident_id)
+    person, box = _scene_person(ctx, selection, key)
+    if change.image is not None:
+        u, v = change.image
+        if not (0 <= u <= ctx.width and 0 <= v <= ctx.height):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "That point is outside the frame.")
+        camera = ctx.projector.camera
+        if camera is None:
+            raise _conflict("The calibration has no full camera: a point above the pitch cannot be placed.")
+        x, z = person.pitch_m
+        point = marked_point(camera, change.image, (x, 0.0, z))
+        if point is None or not on_the_body(point, person.pitch_m):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"That point is too far from {key} to be on "
+                                                                       "their body.")
+    parts = [c for c in ctx.record.parts if c.key != key]
+    return selection_api._save(store, ctx, parts=[*parts, PartCorrection(key=key, box=box, part=change.part,
+                                                                         image=change.image, direction=frame.direction)])
+
+
+@router.delete("/api/incidents/{incident_id}/offside/parts/{key}")
+def reset_part(incident_id: str, key: str, request: Request) -> SelectionStatus:
+    store = request.app.state.incident_store
+    ctx = selection_api._ready(store, incident_id)
+    return selection_api._save(store, ctx, parts=[c for c in ctx.record.parts if c.key != key])
+
+
+@router.put("/api/incidents/{incident_id}/offside/boundary")
+def set_boundary(incident_id: str, change: BoundaryChange, request: Request) -> SelectionStatus:
+    store, ctx, _, frame = _open(request, incident_id)
+    x = change.x_m
+    if change.image is not None:
+        selection_api._in_frame(ctx, change.image)
+        x = selection_api._pitch(ctx.projector, change.image)[0]
+    if not 0 <= x <= frame.length_m:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The boundary must be on the pitch.")
+    return selection_api._save(store, ctx, boundary=BoundaryCorrection(
+        x_m=round(x, 4), direction=frame.direction, calibration_updated_at=ctx.calibration.updated_at))
+
+
+@router.delete("/api/incidents/{incident_id}/offside/boundary")
+def reset_boundary(incident_id: str, request: Request) -> SelectionStatus:
+    store = request.app.state.incident_store
+    return selection_api._save(store, selection_api._ready(store, incident_id), boundary=None)

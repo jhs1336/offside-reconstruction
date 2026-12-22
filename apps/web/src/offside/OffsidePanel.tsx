@@ -9,6 +9,7 @@ const APPROACH_TEXT = { hybrid: 'hybrid', appearance: 'appearance', geometric: '
 const fromGoal = (m: number) => `${m.toFixed(2)} m from the goal line`;
 
 function measuredAt(o: OpponentPosition): string {
+  if (o.goal_side.origin === 'marked') return `${o.goal_side.part}, where you marked it`;
   if (o.geometry === 'ground') return 'where they stand (no body)';
   return `${o.goal_side.part}, ${o.goal_side.world_m[1].toFixed(2)} m up`;
 }

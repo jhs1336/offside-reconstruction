@@ -12,6 +12,7 @@ from ..selection.suggest import ELIGIBLE_CLASSES
 from ..world.models import WorldScene
 from .attack import attack_warnings, resolve_attack
 from .ball import ball_position
+from .corrections import OffsideCorrections
 from .models import ContactMoment, OffsideInputs
 from .opponents import goal_side_in_view, hidden_opponents, off_pitch, rank_opponents, second_last_opponent
 
@@ -26,7 +27,8 @@ def _percent(share: float) -> str:
 
 
 def offside_inputs(selection: OffsideSelection, scene: WorldScene, moment: ContactMoment,
-                   meshes: Mapping[str, np.ndarray] | None = None) -> OffsideInputs:
+                   meshes: Mapping[str, np.ndarray] | None = None,
+                   corrections: OffsideCorrections = OffsideCorrections()) -> OffsideInputs:
     """``scene``: the world scene built from ``selection``. ``meshes``: its
     bodies' stored vertices by mesh name (without them, the landmarks)."""
     base = dict(moment=moment, approach=scene.approach, align=scene.align)
@@ -42,11 +44,15 @@ def offside_inputs(selection: OffsideSelection, scene: WorldScene, moment: Conta
                         f"{attack.direction} goal line assume a pitch of {attack.length_m:.0f} m. The order of the "
                         "players does not depend on it.")
 
-    opponents = rank_opponents(selection, scene, frame, meshes or {}, attack.goal_line_known)
+    opponents = rank_opponents(selection, scene, frame, meshes or {}, attack.goal_line_known, corrections)
     outside = off_pitch(selection, frame, attack.goal_line_known)
     hidden = hidden_opponents(selection, scene, frame, opponents)
-    second = second_last_opponent(opponents, hidden)
-    if hidden.goal_in_view and not any(o.goalkeeper for o in opponents) and hidden.source == "automatic":
+    second = second_last_opponent(opponents, hidden, corrections.second_last)
+    named = second.status == "chosen"
+    if corrections.second_last is not None and not named:
+        warnings.append(f"The second-last opponent you chose, {corrections.second_last}, is not an opponent in view "
+                        "now: the calculated one is used.")
+    if not named and hidden.goal_in_view and not any(o.goalkeeper for o in opponents) and hidden.source == "automatic":
         warnings.append("The goal is in the frame but no opponent is a goalkeeper: check the roles (Player "
                         "detection), or say how many opponents are out of view.")
     if second.status == "assumed":
@@ -57,10 +63,10 @@ def offside_inputs(selection: OffsideSelection, scene: WorldScene, moment: Conta
                         "second-last opponent.")
 
     share = goal_side_in_view(scene, frame, second.attack_x_m) if second.attack_x_m is not None else None
-    if share is not None and share < MIN_IN_VIEW and hidden.count == 0:
+    if share is not None and share < MIN_IN_VIEW and hidden.count == 0 and not named:
         warnings.append(f"The frame shows {_percent(share)} of the pitch between {second.key} and the goal line: an "
                         "opponent in the rest would change the second-last.")
-    if second.attack_x_m is not None:
+    if second.attack_x_m is not None and not named:
         for p in selection.people:
             if p.key in outside and frame.attack_x(p.pitch_m[0]) > second.attack_x_m:
                 warnings.append(f"{p.key} is left out: they stand {outside[p.key]:.1f} m outside the pitch, like an "

@@ -17,6 +17,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.vision.detection import BoundingBox
+from backend.vision.offside import EligiblePart
+from backend.vision.reconstruction.models import Approach
 from backend.vision.selection import AttackDirection, OffsideRole, OffsideSelection
 from backend.vision.teams import TeamId
 
@@ -66,6 +68,40 @@ class BallCorrection(_Model):
     under_image: ImagePoint | None = None
 
 
+class SecondLastCorrection(_Model):
+    """The opponent the user names as the second-last. Like every correction
+    of the calculation, it is for one direction of attack."""
+
+    key: str
+    box: BoundingBox | None = None
+    direction: AttackDirection
+
+
+class PartCorrection(_Model):
+    """The body part a person is measured at."""
+
+    key: str
+    box: BoundingBox | None = None
+    part: EligiblePart
+    #: Its most forward point, marked on the frame (``None``: where the
+    #: reconstruction has the part).
+    image: ImagePoint | None = None
+    direction: AttackDirection
+
+
+class BoundaryCorrection(_Model):
+    """The offside boundary put somewhere by hand: a pitch position, so it
+    is only good for the calibration it was made with."""
+
+    x_m: Finite
+    direction: AttackDirection
+    calibration_updated_at: datetime
+
+
+#: The bodies the offside calculation measures (``none``: where people stand).
+MeasuredBodies = Approach | Literal["none"]
+
+
 class SelectionRecord(_Model):
     schema_version: Literal[1] = SELECTION_SCHEMA_VERSION
     incident_id: str
@@ -80,6 +116,11 @@ class SelectionRecord(_Model):
     placements: list[PlacementCorrection] = []
     ball: BallCorrection | None = None
     people: list[AddedPerson] = []
+    #: Corrections of the offside calculation (``api.offside``).
+    second_last: SecondLastCorrection | None = None
+    bodies: MeasuredBodies | None = None
+    parts: list[PartCorrection] = []
+    boundary: BoundaryCorrection | None = None
 
 
 class SelectionInputs(_Model):

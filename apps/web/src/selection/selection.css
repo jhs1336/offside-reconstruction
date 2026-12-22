@@ -184,6 +184,18 @@
   border: 1px solid transparent;
 }
 
+.scene-label--plane {
+  color: #ffeb3b;
+}
+
+/* Above its dimension line, not over it. */
+.scene-label--distance {
+  transform: translateY(-16px);
+  padding: 1px 5px;
+  background: rgba(10, 12, 20, 0.88);
+  font-variant-numeric: tabular-nums;
+}
+
 .selection__panel {
   display: grid;
   gap: 10px;
@@ -398,7 +410,7 @@
   display: grid;
   gap: 6px;
   padding: 10px;
-  border-left: 4px solid #ffd54f;
+  border-left: 4px solid #ffb74d;
   border-radius: 4px;
   background: rgb(255 255 255 / 5%);
 }
@@ -451,6 +463,58 @@
   padding-left: 8px;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.offside__comparison {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.offside__comparison thead th {
+  color: #9ca3af;
+  text-align: right;
+}
+
+.offside__corrections {
+  margin: 0;
+  padding-left: 18px;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+
+/* Folded away: correcting by hand is the exception. */
+.offside__correct {
+  font-size: 13px;
+}
+
+.offside__correct:not([open]) {
+  display: block;
+}
+
+.offside__correct > * + * {
+  margin-top: 6px;
+}
+
+.offside__correct select {
+  max-width: 100%;
+}
+
+.offside__correct summary {
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.offside__correction {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.offside__boundary {
+  display: grid;
+  gap: 6px;
 }
 
 .offside__tag {

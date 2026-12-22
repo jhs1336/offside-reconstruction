@@ -252,7 +252,7 @@ def _incidents(args: argparse.Namespace) -> int:
             continue
         line = status.result.line
         print(f"{incident[:8]} {status.inputs.approach or 'no bodies':10s} line {line.goal_distance_m:6.2f} m out, by "
-              f"{line.key or 'the ball'}{'' if line.complete else ' (incomplete)'}")
+              f"{line.key or ('you' if line.set_by == 'user' else 'the ball')}{'' if line.complete else ' (incomplete)'}")
         for a in status.result.attackers:
             if a.selected or a.classification != "onside_position":
                 parts = ", ".join(f"{c.source} {100 * c.sigma_m:.0f}" for c in a.uncertainty.components if c.sigma_m >= 0.005)

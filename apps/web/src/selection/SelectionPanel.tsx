@@ -43,8 +43,12 @@ import {
 } from './selection';
 import type { SelectionState } from './use-selection';
 
-/** A placement tool: where the next click on the frame goes (`under`: the pitch point under the ball). */
-export type Tool = 'select' | 'ball' | 'add' | 'place' | 'under';
+/**
+ * A placement tool: where the next click on the frame goes (`under`: the pitch
+ * point under the ball; `mark`: a body part's most forward point; `boundary`:
+ * a pitch point the offside boundary goes through).
+ */
+export type Tool = 'select' | 'ball' | 'add' | 'place' | 'under' | 'mark' | 'boundary';
 
 function Corrected({ show }: { readonly show: boolean }) {
   return show ? (

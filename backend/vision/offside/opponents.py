@@ -36,6 +36,7 @@ from ..teams.models import TEAM_LABELS
 from ..world.models import WorldCamera, WorldObject, WorldScene
 from .attack import AttackFrame
 from .body_parts import EligibleBody, eligible_body, part_of
+from .corrections import OffsideCorrections, choice_note, corrected_point
 from .models import EligiblePoint, HiddenOpponents, OpponentPosition, SecondLastOpponent
 from .uncertainty import pose_sigma, position_sigma
 
@@ -115,6 +116,8 @@ def goal_side_point(body: EligibleBody, person: WorldObject, frame: AttackFrame)
 def body_notes(body: EligibleBody, point: EligiblePoint, placed: WorldObject) -> list[str]:
     """What makes a person's measured position doubtful."""
     notes = []
+    if point.origin == "marked":
+        return notes
     if body.source == "ground":
         notes.append("No reconstructed body: measured where they stand, not at the body part nearest the goal.")
     else:
@@ -129,11 +132,16 @@ def body_notes(body: EligibleBody, point: EligiblePoint, placed: WorldObject) ->
 
 
 def _position(person: ScenePerson, placed: WorldObject, reason: str, frame: AttackFrame, vertices: np.ndarray | None,
-              goal_line_known: bool, camera: WorldCamera | None) -> OpponentPosition:
+              goal_line_known: bool, camera: WorldCamera | None, corrections: OffsideCorrections) -> OpponentPosition:
     body = eligible_body(placed, vertices)
     point = goal_side_point(body, placed, frame)
+    chosen = []
+    if (wanted := corrections.parts.get(person.key)) is not None:
+        corrected, problem = corrected_point(placed, body, frame, wanted, corrections.camera)
+        chosen = [problem if corrected is None else choice_note(corrected, point)]
+        point = corrected or point
     where, pose = position_sigma(person, placed), pose_sigma(placed, body.source, point, camera)
-    notes = body_notes(body, point, placed)
+    notes = [*chosen, *body_notes(body, point, placed)]
     beyond = goal_line_known and point.attack_x_m > frame.length_m
     if beyond:
         notes.append("Beyond the goal line: counted as on it.")
@@ -147,7 +155,8 @@ def _position(person: ScenePerson, placed: WorldObject, reason: str, frame: Atta
 
 
 def rank_opponents(selection: OffsideSelection, scene: WorldScene, frame: AttackFrame,
-                   meshes: Mapping[str, np.ndarray], goal_line_known: bool = True) -> list[OpponentPosition]:
+                   meshes: Mapping[str, np.ndarray], goal_line_known: bool = True,
+                   corrections: OffsideCorrections = OffsideCorrections()) -> list[OpponentPosition]:
     """Every opponent in view and on the pitch, nearest the attacked goal
     line first.
     ``meshes``: the stored bodies' vertices by mesh name."""
@@ -160,7 +169,7 @@ def rank_opponents(selection: OffsideSelection, scene: WorldScene, frame: Attack
         if reason is None or placed is None:
             continue
         vertices = meshes.get(placed.body.mesh) if placed.body is not None else None
-        found.append(_position(person, placed, reason, frame, vertices, goal_line_known, scene.camera))
+        found.append(_position(person, placed, reason, frame, vertices, goal_line_known, scene.camera, corrections))
     # Level on the goal line: the one whose body reaches further first.
     found.sort(key=lambda o: (-o.attack_x_m, -o.goal_side.attack_x_m, o.key))
     return [o.model_copy(update={"rank": i}) for i, o in enumerate(found, start=1)]
@@ -230,9 +239,22 @@ def hidden_opponents(selection: OffsideSelection, scene: WorldScene, frame: Atta
 # --- the second-last opponent ---------------------------------------------------
 
 
-def second_last_opponent(opponents: list[OpponentPosition], hidden: HiddenOpponents) -> SecondLastOpponent:
+def second_last_opponent(opponents: list[OpponentPosition], hidden: HiddenOpponents,
+                         chosen: str | None = None) -> SecondLastOpponent:
     """The second-last opponent, counting ``hidden`` ones behind everyone in
-    view. ``opponents``: ranked (``rank_opponents``)."""
+    view. ``opponents``: ranked (``rank_opponents``). ``chosen``: the one the
+    user named, if they are an opponent in view."""
+    ranked = _by_order(opponents, hidden)
+    named = next((o for o in opponents if o.key == chosen), None)
+    if named is None:
+        return ranked
+    order = f"the order gives {ranked.key}" if ranked.key is not None else "the order gives none"
+    return SecondLastOpponent(
+        status="chosen", key=named.key, attack_x_m=named.attack_x_m, goal_distance_m=named.goal_distance_m,
+        sigma_m=named.sigma_m, reason=f"Chosen by you ({'as the order gives' if ranked.key == named.key else order}).")
+
+
+def _by_order(opponents: list[OpponentPosition], hidden: HiddenOpponents) -> SecondLastOpponent:
     index = 1 - hidden.count
     if index < 0:
         return SecondLastOpponent(status="missing", reason="The last two opponents are both out of view.")

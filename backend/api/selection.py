@@ -34,6 +34,10 @@ Corrections (stored in ``selection.json``; each route returns the new
   ``DELETE .../people/{key}``;
 - ``DELETE .../selection`` drops every correction.
 
+The corrections of the offside calculation itself (the second-last
+opponent, the bodies and body parts measured, the boundary) are stored with
+these; their routes are in ``api.offside``.
+
 A person's team is corrected through the teams routes
 (``PUT .../teams/members/{detection_id}``), which the selection follows.
 
@@ -234,13 +238,21 @@ def _context(store: IncidentStore, incident_id: str) -> Context | str:
     added = {p.key for p in record.people}
     roles += [c for c in record.roles if c.box is None and c.key in added]
     placements, lost_placements = _carry(list(record.placements), people)
-    record = record.model_copy(update={"roles": roles, "placements": placements})
+    parts, lost_parts = _carry([c for c in record.parts if c.box is not None], people)
+    parts += [c for c in record.parts if c.box is None and c.key in added]
+    second, lost_second = record.second_last, 0
+    if second is not None and second.box is not None:
+        found, lost_second = _carry([second], people)
+        second = found[0] if found else None
+    elif second is not None and second.key not in added:
+        second = None
+    record = record.model_copy(update={"roles": roles, "placements": placements, "parts": parts, "second_last": second})
     teams = _get(store.get_frame_teams, incident_id)
     ground = _get(store.get_ground_positions, incident_id)
     ctx = Context(incident_id=incident_id, detections=detections, calibration=calibration,
                   projector=projector_of(calibration), teams=teams if _teams_current(teams, detections) else None,
                   ground=ground if _ground_usable(ground, detections, calibration) else None, record=record,
-                  stored=stored is not None, lost=lost_roles + lost_placements, people=people, balls=balls)
+                  stored=stored is not None, lost=lost_roles + lost_placements + lost_parts + lost_second, people=people, balls=balls)
     _add_tracks(store, ctx)
     return ctx
 
@@ -734,5 +746,8 @@ def remove_person(incident_id: str, key: str, request: Request) -> SelectionStat
     ctx = _ready(store, incident_id)
     if not any(p.key == key for p in ctx.record.people):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No person {key} added by hand.")
+    second = ctx.record.second_last
     return _save(store, ctx, people=[p for p in ctx.record.people if p.key != key],
-                 roles=[c for c in ctx.record.roles if c.key != key])
+                 roles=[c for c in ctx.record.roles if c.key != key],
+                 parts=[c for c in ctx.record.parts if c.key != key],
+                 second_last=None if second is not None and second.key == key else second)

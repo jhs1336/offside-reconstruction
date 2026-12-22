@@ -55,6 +55,10 @@ def test_final_scene(client: TestClient) -> None:  # noqa: F811
     assert components["camera"]["state"] == "ok" and components["goals"]["state"] == "ok"
     assert components["bodies"]["state"] == "missing" and components["tracking"]["state"] == "missing"
     assert isinstance(scene["checks"], list)
+    # The offside estimate of what the scene shows, the ball being the user's.
+    assert scene["offside"] == client.get(f"{base}/offside").json()
+    line = scene["offside"]["result"]["line"]
+    assert f"{line['goal_distance_m']:.2f} m from the left goal line" in components["offside_reference"]["detail"]
 
     # With bodies, auto takes them; their meshes are at the bodies' URL.
     app.state.bodies = BodyService(factory=BoxModel)

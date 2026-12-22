@@ -6,8 +6,10 @@ viewer loads (``scene_models.FinalScene``).
   made from, the bodies' meshes, what each part came from
   (``components``) and what does not fit (``checks``,
   ``backend.vision.world.coherence``). ``approach=auto`` (the default)
-  takes the first current reconstruction of hybrid, appearance and
-  geometric; ``none`` draws no bodies.
+  takes the reconstruction the user measures offside on, else the first
+  current one of hybrid, appearance and geometric; ``none`` draws no
+  bodies. ``offside`` is the boundary and the margins measured on what the
+  scene shows (``api.offside``).
 - ``POST`` on the same path builds and stores it (``scene.json``) with a
   copy of its meshes (``scene_bodies.glb``), so the stored scene stays as
   it was when the bodies are made again; ``GET .../scene/stored`` and
@@ -28,17 +30,18 @@ from backend.vision.world.coherence import check_scene
 from backend.vision.world.models import AlignMode, WorldScene
 
 from . import selection as selection_api
-from .bodies import _stale_reason
 from .incident_models import IncidentRecord
 from .incident_store import (
     BALL_TRACK_NAME, BODIES_NAME, CALIBRATION_NAME, CAMERA_TRACK_NAME, DETECTIONS_NAME, PLAYER_TRACKS_NAME,
     SCENE_NAME, IncidentNotFoundError, IncidentStore, now_utc,
 )
+from .offside import report as offside_report
+from .offside_models import OffsideStatus
 from .scene_models import (
-    AUTO_APPROACHES, FinalScene, FinalSceneRecord, FinalSceneStatus, SceneApproach, SceneBodies, SceneComponent,
+    FinalScene, FinalSceneRecord, FinalSceneStatus, SceneApproach, SceneBodies, SceneComponent,
     SceneIncident, SceneListEntry,
 )
-from .world import assemble
+from .world import assemble, choose_approach
 
 router = APIRouter(tags=["scene"])
 
@@ -52,7 +55,7 @@ COMPONENT_LABEL = {
     "bodies": "Body models",
     "ball": "Ball",
     "goals": "Goals",
-    "offside_reference": "Offside reference",
+    "offside_reference": "Offside boundary",
 }
 
 
@@ -72,20 +75,6 @@ def _incident(store: IncidentStore, incident_id: str) -> IncidentRecord:
         return store.get(incident_id)
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
-
-
-def _approach(store: IncidentStore, incident_id: str, ctx, requested: SceneApproach) -> Approach | None:
-    """The reconstruction to draw: the one asked for, or with ``auto`` the
-    first current one (``None``: none)."""
-    if requested == "none":
-        return None
-    if requested != "auto":
-        return requested
-    for approach in AUTO_APPROACHES:
-        record = _get(store.get_bodies, incident_id, approach)
-        if record is not None and _stale_reason(record, ctx) is None:
-            return approach
-    return None
 
 
 def _component(name: str, state: str, detail: str) -> SceneComponent:
@@ -109,7 +98,7 @@ BALL_METHOD = {
 
 
 def _components(incident: IncidentRecord, ctx, selection, world: WorldScene, requested: SceneApproach,
-                approach: Approach | None) -> list[SceneComponent]:
+                approach: Approach | None, offside: OffsideStatus) -> list[SceneComponent]:
     out = []
     t = incident.timing
     how = ("chosen from a touch the pass scan found" if incident.selection_method == "automatic_candidate_confirmed"
@@ -174,16 +163,16 @@ def _components(incident: IncidentRecord, ctx, selection, world: WorldScene, req
                               f"{where}: read from {BALL_METHOD.get(method, method)}{path}."))
     out.append(_component("goals", "ok" if len(world.goals) == 2 else "missing",
                           "Both goals, from the pitch's dimensions." if len(world.goals) == 2 else "No goals."))
-    line, attack = selection.line, selection.attack
-    if line is None:
+    line = offside.result.line if offside.result is not None else None
+    if offside.result is None:
         out.append(_component("offside_reference", "missing", "Choose the attacking team and direction (Offside "
-                                                              "selection) for a reference line."))
+                                                              "selection)."))
+    elif line is None:
+        out.append(_component("offside_reference", "missing", "Neither the ball nor a second-last opponent is known."))
     else:
-        by = {"ball": "the ball", "only_opponent": f"the only opponent in view ({line.key}), by their feet",
-              "second_last_opponent": f"the second-last opponent ({line.key}), by their feet"}[line.by]
-        out.append(_component("offside_reference", "ok", f"At x {line.x_m:.2f} m: {by}; attacking "
-                                                         f"the {attack.direction} goal. A reference, not the "
-                                                         "offside decision."))
+        out.append(_component("offside_reference", "ok" if line.complete else "partial",
+                              f"{line.goal_distance_m:.2f} m from the {selection.attack.direction} goal line. "
+                              f"{line.reason} An estimate, not a decision."))
     return out
 
 
@@ -192,7 +181,7 @@ def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, ali
     ctx = selection_api._context(store, incident_id)
     if isinstance(ctx, str):
         return FinalSceneStatus(state="unavailable", reason=ctx, requested=requested)
-    approach = _approach(store, incident_id, ctx, requested)
+    approach = choose_approach(store, incident_id, ctx, requested)
     world, sel, record = assemble(store, incident_id, ctx, approach, align)
     scene = world.scene
     bodies = None
@@ -201,6 +190,7 @@ def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, ali
         bodies = SceneBodies(approach=scene.approach, created_at=record.created_at,
                              mesh_url=f"/api/incidents/{incident_id}/bodies/{scene.approach}.glb?v={version}",
                              count=sum(1 for o in scene.objects if o.body is not None))
+    offside = offside_report(store, incident, ctx, scene, sel.selection, requested, align)
     t, frame = incident.timing, incident.frame_image
     final = FinalScene(
         incident=SceneIncident(id=incident_id, video_file_name=incident.video.file_name, frame_index=t.frame_index,
@@ -208,8 +198,8 @@ def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, ali
                                selection_method=incident.selection_method),
         frame_url=f"/api/incidents/{incident_id}/frame", inputs=world.inputs, selection=sel.selection, world=scene,
         reprojection=world.reprojection, bodies=bodies,
-        components=_components(incident, ctx, sel.selection, scene, requested, approach),
-        checks=check_scene(scene, world.reprojection))
+        components=_components(incident, ctx, sel.selection, scene, requested, approach, offside),
+        checks=check_scene(scene, world.reprojection), offside=offside)
     stored = _get(store.get_final_scene, incident_id)
     return FinalSceneStatus(state="ready", requested=requested, scene=final,
                             stored_at=stored.created_at if stored is not None else None,

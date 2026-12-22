@@ -1,6 +1,6 @@
 import { personColour } from '../selection/selection';
 import type { ScenePerson } from '../selection/selection-api';
-import type { AttackerMargin } from './offside-api';
+import type { AttackerMargin, OffsideResult, OffsideStatus } from './offside-api';
 import { chanceText, CLASSIFICATION_LABEL, plusMinusCm, shownAttacker, signedCm, SOURCE_LABEL } from './margins';
 import type { OffsideState } from './use-offside';
 
@@ -29,8 +29,10 @@ function Shown({ attacker: a }: { readonly attacker: AttackerMargin }) {
       <p className="selection__note">{a.explanation}</p>
       <p className="selection__note">
         {a.geometry === 'ground'
-          ? 'Measured where they stand: they have no 3D body.'
-          : `Most forward: ${a.leading.point.part}, ${a.leading.point.world_m[1].toFixed(2)} m up.`}
+          ? a.leading.point.origin === 'marked'
+            ? `Measured at the ${a.leading.point.part}: they have no 3D body.`
+            : 'Measured where they stand: they have no 3D body.'
+          : `${a.leading.point.origin === 'chosen' || a.leading.point.origin === 'marked' ? 'Measured at' : 'Most forward'}: ${a.leading.point.part}, ${a.leading.point.world_m[1].toFixed(2)} m up.`}
         {a.arm_beyond_m !== null ? ` An arm reaches ${signedCm(a.arm_beyond_m).slice(1)} further, and does not count.` : ''}
       </p>
       {a.parts.length > 1 ? (
@@ -79,6 +81,57 @@ function Shown({ attacker: a }: { readonly attacker: AttackerMargin }) {
   );
 }
 
+const marginText = (a: AttackerMargin | undefined) =>
+  a === undefined
+    ? 'not an attacker'
+    : `${signedCm(a.margin_m)} ${plusMinusCm(a.uncertainty.range_m)}, ${CLASSIFICATION_LABEL[a.classification].toLowerCase()}`;
+const lineText = (r: OffsideResult | null) =>
+  r === null || r.line === null ? 'none' : `${r.line.goal_distance_m.toFixed(2)} m from the goal line`;
+
+/** The system's own estimate beside the one with the user's corrections, and what those are. */
+function Comparison({ status, shown }: { readonly status: OffsideStatus; readonly shown: AttackerMargin | null }) {
+  const { automatic } = status;
+  if (automatic === null) return null;
+  const theirs = automatic.result?.attackers.find((a) => a.key === shown?.key);
+  return (
+    <div className="offside__comparison" role="group" aria-label="The system’s estimate and yours">
+      <table className="offside__table">
+        <thead>
+          <tr>
+            <td />
+            <th scope="col">System’s own</th>
+            <th scope="col">With your corrections</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown !== null ? (
+            <tr>
+              <th scope="row">{shown.key}</th>
+              <td>{marginText(theirs)}</td>
+              <td>{marginText(shown)}</td>
+            </tr>
+          ) : null}
+          <tr>
+            <th scope="row">Boundary</th>
+            <td>{lineText(automatic.result)}</td>
+            <td>{lineText(status.result)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <ul className="offside__corrections" aria-label="Your corrections">
+        {status.corrections.map((c) => (
+          <li key={`${c.kind}-${c.key ?? ''}`}>{c.text}</li>
+        ))}
+      </ul>
+      {automatic.notes.map((n) => (
+        <p key={n} className="selection__note">
+          {n}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 /**
  * The offside boundary and every attacker's margin to it, with its
  * uncertainty. Shows the backend's calculation; works nothing out itself.
@@ -94,7 +147,7 @@ export function MarginPanel({
   readonly selectedKey: string | null;
   readonly onSelect: (key: string) => void;
 }) {
-  const { result, stale } = offside;
+  const { result, status, stale } = offside;
   if (result === null) return null;
   const shown = shownAttacker(result, selectedKey);
   return (
@@ -113,6 +166,7 @@ export function MarginPanel({
           </p>
         ))}
       {shown !== null ? <Shown attacker={shown} /> : null}
+      {status !== null ? <Comparison status={status} shown={shown} /> : null}
       {result.line !== null && shown === null ? <p className="selection__note">No attacker to measure.</p> : null}
       {result.attackers.length > 0 ? (
         <ol className="selection__list" aria-label="Attackers, most forward first">

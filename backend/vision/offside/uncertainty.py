@@ -120,6 +120,10 @@ POSE_SHARE = {"high": 0.023, "medium": 0.036, "low": 0.050}
 #: The same along the view, which one camera hardly sees, against the error
 #: across it. Assumed: nothing here measures depth.
 POSE_DEPTH_FACTOR = 2.0
+#: The confidence a point marked on the frame counts as, and the stature
+#: (m) of someone marked without a body. Assumed.
+MARKED_LEVEL = "medium"
+MARKED_STATURE_M = 1.8
 #: Landmarks are inside the body; its surface is about this much further (m).
 SURFACE_SIGMA_M = 0.08
 
@@ -150,6 +154,8 @@ BALL_PATH_RMS_PX = 5.0
 #: Half-width of the 95% range, in sigmas.
 RANGE_SIGMAS = 1.96
 BALL_KEY = "ball"
+#: The boundary itself, where the user put it with nothing to compare it with.
+LINE_KEY = "line"
 
 
 @dataclass(frozen=True)
@@ -208,15 +214,17 @@ def pose_sigma(placed: WorldObject, geometry: GeometrySource, point: EligiblePoi
     """One sigma (m), along the pitch, of a body part's place from where the
     person stands. The error across the view was measured; along the view it
     is larger, so it counts more the more the camera looks along the pitch."""
-    if geometry == "ground" or placed.body is None:
+    marked = point.origin == "marked"
+    if not marked and (geometry == "ground" or placed.body is None):
         return REACH_SIGMA_M
-    across = POSE_SHARE[point.confidence or "medium"] * placed.body.stature_m
+    level = MARKED_LEVEL if marked else point.confidence or "medium"
+    across = POSE_SHARE[level] * (placed.body.stature_m if placed.body is not None else MARKED_STATURE_M)
     along_view = 1.0
     if camera is not None:
         dx, dz = point.world_m[0] - camera.position_m[0], point.world_m[2] - camera.position_m[2]
         along_view = abs(dx) / max(math.hypot(dx, dz), 1e-9)
     sigma = across * math.sqrt(1 - along_view ** 2 + (POSE_DEPTH_FACTOR * along_view) ** 2)
-    return math.hypot(sigma, SURFACE_SIGMA_M) if geometry == "joints" else sigma
+    return math.hypot(sigma, SURFACE_SIGMA_M) if geometry == "joints" and not marked else sigma
 
 
 def contact_sigma_frames(suggested: bool) -> float:

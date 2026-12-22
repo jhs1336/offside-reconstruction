@@ -5,6 +5,7 @@ import { sceneBodies } from '../bodies/scene-bodies';
 import { useBodies } from '../bodies/use-bodies';
 import type { BodyApproach } from '../bodies/bodies-api';
 import { useLoadedImage } from '../calibration/use-loaded-image';
+import { FramePlaneOverlay } from '../scene/FramePlaneOverlay';
 import { IncidentScene } from '../scene/IncidentScene';
 import { teamLetter, type TeamId } from '../teams/teams-api';
 import { FrameViewport } from '../video/FrameViewport';
@@ -15,7 +16,9 @@ import { BALL_KEY, membersByKey, peopleByKey, pickAt, ROLE_KEYS } from './select
 import { SelectionOverlay } from './SelectionOverlay';
 import { AttackSection, BallInspector, PersonInspector, RoleLists, type Tool } from './SelectionPanel';
 import { useSelection } from './use-selection';
+import { CorrectionsPanel, type PartToMark } from '../offside/CorrectionsPanel';
 import { MarginPanel } from '../offside/MarginPanel';
+import { setBoundary, setMeasuredPart } from '../offside/offside-api';
 import { OffsidePanel } from '../offside/OffsidePanel';
 import { useOffside } from '../offside/use-offside';
 import { useWorldScene } from '../world/use-world';
@@ -35,6 +38,8 @@ const TOOL_HINT: Record<Tool, string> = {
   ball: 'Click the centre of the ball on the frame. Esc to cancel.',
   add: 'Click where the missed person’s feet meet the pitch. Esc to cancel.',
   place: 'Click where the selected person’s feet meet the pitch. Esc to cancel.',
+  mark: 'Click the body part’s point nearest the goal line. Esc to cancel.',
+  boundary: 'Click a spot on the pitch: the offside boundary goes through it. Esc to cancel.',
   under: 'Click the spot on the pitch straight under the ball (its height follows). Esc to cancel.',
 };
 
@@ -52,6 +57,8 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
   const [chosen, setSelectedKey] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [addTeam, setAddTeam] = useState<TeamId | null>(null);
+  const [toMark, setToMark] = useState<PartToMark | null>(null);
+  const [correcting, setCorrecting] = useState(false);
   const src = useLoadedImage(incidentFrameUrl(incident.id));
   const { width, height } = incident.frame_image;
   const unit = Math.max(width, height) / 1280;
@@ -74,6 +81,9 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
   const worldVersion = useMemo(() => ({ selection, bodyRecord }), [selection, bodyRecord]);
   const world = useWorldScene(incident.id, { approach: worldApproach }, worldVersion);
   const offside = useOffside(incident.id, selection !== null, worldVersion);
+  const boundaryX = offside.result?.line?.world_x_m ?? null;
+  const camera = world.scene?.camera ?? null;
+  const marks = offside.status?.choices.parts.flatMap((p) => (p.image !== null ? [{ key: p.key, image: p.image }] : [])) ?? [];
   // A chosen object that is gone (removed, detected again) is not selected.
   const selectedKey =
     chosen !== null && selection !== null && (chosen === BALL_KEY ? selection.ball !== null : people.has(chosen))
@@ -130,6 +140,12 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
         .then((ok) => ok && choose(added));
     } else if (tool === 'under') {
       void state.change(() => setBall(incident.id, { under_image: image })).then((ok) => ok && setTool('select'));
+    } else if (tool === 'mark' && toMark !== null) {
+      void state
+        .change(() => setMeasuredPart(incident.id, toMark.key, { part: toMark.part, image }))
+        .then((ok) => ok && setTool('select'));
+    } else if (tool === 'boundary') {
+      void state.change(() => setBoundary(incident.id, { image })).then((ok) => ok && setTool('select'));
     } else if (tool === 'place' && selectedPerson !== null) {
       void state.change(() => setPlacement(incident.id, selectedPerson.key, image)).then((ok) => ok && setTool('select'));
     } else {
@@ -203,7 +219,16 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
             overlay={
               selection !== null ? (
                 <>
-                  <SelectionOverlay width={width} height={height} selection={selection} selectedKey={selectedKey} />
+                  <SelectionOverlay width={width} height={height} selection={selection} selectedKey={selectedKey} marks={marks} />
+                  {correcting && camera !== null && boundaryX !== null ? (
+                    <FramePlaneOverlay
+                      camera={camera}
+                      x={boundaryX}
+                      pitchWidth={selection.dimensions.width}
+                      width={width}
+                      height={height}
+                    />
+                  ) : null}
                   {showReprojection && world.reprojection !== null ? (
                     <ReprojectionOverlay
                       reprojection={world.reprojection}
@@ -304,6 +329,22 @@ export function SelectionEditor({ incident, active = true }: { readonly incident
               selectedKey={selectedKey}
               onSelect={choose}
               state={state}
+            />
+            <CorrectionsPanel
+              incidentId={incident.id}
+              status={offside.status}
+              selectedKey={selectedKey}
+              state={state}
+              tool={tool}
+              onTool={setTool}
+              onSelect={choose}
+              onMark={(target) => {
+                setToMark(target);
+                setTool('mark');
+              }}
+              onBodies={(bodies) => bodies !== 'none' && setBodyApproach(bodies)}
+              open={correcting}
+              onOpen={setCorrecting}
             />
             <RoleLists selection={selection} selectedKey={selectedKey} onSelect={choose} />
             {selection.line !== null ? (

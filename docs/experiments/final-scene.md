@@ -21,13 +21,14 @@
 | `incident` | video, frame index, time, frame size, how the frame was chosen |
 | `frame_url` | the incident frame, for the comparison |
 | `selection` | the people (class, team, kit) and roles, the ball, the attack, the reference line |
+| `offside` | the offside analysis of this scene: boundary, margins, uncertainty, and the system's own beside the user's ([`offside-analysis.md`](./offside-analysis.md)) |
 | `world` | every object's final world position, the bodies' placements and joints, the goals, the recording camera |
 | `bodies` | the reconstruction drawn and the URL of its meshes (one GLB, a mesh per person) |
 | `reprojection` | the scene drawn back into the frame |
 | `components` | each part of the scene (below): `ok`, `partial` or `missing`, with why |
 | `checks` | what does not fit (below), warnings first |
 
-`approach=auto` (the default) draws the first current reconstruction of hybrid, appearance and geometric. Hybrid comes first: it fits the appearance meshes to the frame and the ground positions, which halves their ground offset (see [body-hybrid](./body-hybrid.md)). `approach=none` draws simple figures. A reconstruction made before the detections or the calibration last changed is never used.
+`approach=auto` (the default) draws the reconstruction the user measures offside on, else the first current one of hybrid, appearance and geometric. Hybrid comes first: it fits the appearance meshes to the frame and the ground positions, which halves their ground offset (see [body-hybrid](./body-hybrid.md)). `approach=none` draws simple figures. A reconstruction made before the detections or the calibration last changed is never used.
 
 `POST` stores the scene as `scene.json` with a copy of its meshes (`scene_bodies.glb`), so reconstructing the bodies again later does not change a stored scene. `GET .../scene` reports whether the stored scene was made from the same inputs (`stored_current`). `GET /api/scenes` lists every incident with the files it has towards a scene; the viewer's list uses it.
 
@@ -43,9 +44,9 @@
 | Body models | every person with a role has a body | some role holders without one | none current |
 | Ball | on the ground or in the air | height unclear | not in the frame |
 | Goals | both | | |
-| Offside reference | the selection's line (second-last opponent's feet, or the ball) | | attack not chosen |
+| Offside boundary | the calculated line | a lower limit: the ball or the second-last opponent is not known | attack not chosen, or neither is known |
 
-The offside reference is the selection's suggestion line, not an offside decision. It is labelled that way everywhere it appears.
+The offside boundary is an estimate from the offside analysis, not a decision. It replaced the selection's feet-based reference line.
 
 ### Coherence checks
 
@@ -88,7 +89,7 @@ The **3D viewer** tab replaces the hand-made mock scene. It lists the incidents 
 - every detected person at their world position, with their reconstructed body (or a simple figure) in their team's colour, a ring in their role's colour, and a dashed line to the pitch when they are in the air;
 - the ball, with its fitted path and a line down to the pitch when raised;
 - both goals, the pitch markings, the recording camera with its frustum;
-- the offside plane at the selection's reference line. A slider moves it and **Reference** puts it back.
+- the offside plane at the calculated boundary, with each attacker's distance to it. A slider moves it and **To the boundary** puts it back.
 
 **Bodies** chooses the reconstruction (best available, hybrid, appearance, geometric, none). **Scene** switches between the live scene and the stored one. **Store this scene** and **Scene JSON** store or download it. Clicking a person or the ball, in 3D or on the footage, opens the inspector: class, team, role, feet and pitch position, how it was placed, facing, uncertainty, the body's stature and quality, how far the body stands from the feet seen, the reprojection verdict, and the checks that concern it. Clicking a check selects its object.
 
@@ -117,7 +118,7 @@ Headless Chrome against a private backend, with the screenshots read by eye:
 
 ## Not done
 
-- The stored scene is not used by later steps yet. Phase 10 (the offside decision) should read the stored `scene.json` rather than rebuild it.
+- The stored scene keeps the offside analysis made when it was stored. The Offside selection view always calculates from the saved inputs as they are now, not from a stored scene.
 - A body's depth along its camera ray is only checked by `body_offset` (its distance from the feet seen), which is not measured against ground truth. No saved incident has 3D ground truth.
-- The offside plane is the selection's feet-based reference, not a decision line from body parts.
+- The offside plane is as good as the analysis behind it: see the limits in [`offside-analysis.md`](./offside-analysis.md).
 - One frame only: the scene is the incident frame. The tracks are used for who is in the air and the ball's path; the viewer does not play the surrounding frames.

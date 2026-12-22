@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLoadedImage } from '../calibration/use-loaded-image';
-import { BALL_KEY, pickAt } from '../selection/selection';
+import { MarginPanel } from '../offside/MarginPanel';
+import type { OffsideStatus } from '../offside/offside-api';
+import { offsideState } from '../offside/use-offside';
+import { BALL_KEY, peopleByKey, pickAt } from '../selection/selection';
 import { SelectionOverlay } from '../selection/SelectionOverlay';
 import { FrameViewport } from '../video/FrameViewport';
 import { formatClock } from '../video/timeline';
@@ -13,9 +16,20 @@ import {
   type SceneApproach,
   type SceneListEntry,
 } from '../world/scene-api';
-import { checksOf, objectFacts, planeInFrame, STATE_LABEL, STATE_MARK } from './final-scene';
-import { IncidentScene } from './IncidentScene';
+import { checksOf, objectFacts, STATE_LABEL, STATE_MARK } from './final-scene';
+import { FramePlaneOverlay } from './FramePlaneOverlay';
+import { IncidentScene, type ScenePlane } from './IncidentScene';
 import { worldBodies } from './incident-scene';
+import {
+  bandOf,
+  boundaryFacts,
+  MOVED_PLANE_COLOUR,
+  PLANE_COLOUR,
+  PLANE_KEY,
+  planeDistances,
+  planeLabel,
+  systemBoundary,
+} from './offside-scene';
 import { useFinalScene, type SceneSource } from './use-final-scene';
 import '../world/reprojection.css';
 import '../selection/selection.css';
@@ -34,9 +48,6 @@ function ExpandIcon({ expanded }: { readonly expanded: boolean }) {
     </svg>
   );
 }
-
-/** Height of the offside plane drawn (m): above any header. */
-const PLANE_HEIGHT_M = 4.88;
 
 const APPROACH_OPTIONS: readonly { value: SceneApproach; label: string }[] = [
   { value: 'auto', label: 'Best available' },
@@ -117,24 +128,20 @@ function SceneList({
 function FootageOverlay({
   scene,
   plane,
+  planeColour,
   showPeople,
   showReprojection,
   selectedKey,
 }: {
   readonly scene: FinalScene;
   readonly plane: number | null;
+  readonly planeColour: string;
   readonly showPeople: boolean;
   readonly showReprojection: boolean;
   readonly selectedKey: string | null;
 }) {
   const { frame_width: width, frame_height: height } = scene.incident;
   const camera = scene.world.camera;
-  const drawn = useMemo(
-    () => (camera !== null && plane !== null ? planeInFrame(camera, plane, scene.world.dimensions.width, PLANE_HEIGHT_M) : null),
-    [camera, plane, scene.world.dimensions.width],
-  );
-  const unit = Math.max(width, height) / 1280;
-  const path = (points: readonly (readonly [number, number])[]) => points.map((p) => p.join(',')).join(' ');
   return (
     <>
       {showPeople ? (
@@ -143,11 +150,15 @@ function FootageOverlay({
       {showReprojection && scene.reprojection !== null ? (
         <ReprojectionOverlay reprojection={scene.reprojection} width={width} height={height} selectedKey={selectedKey} />
       ) : null}
-      {drawn !== null ? (
-        <svg className="selection-overlay" viewBox={`0 0 ${width} ${height}`} aria-label="Offside plane in the frame">
-          <polygon points={path(drawn.outline)} fill="#ffeb3b" fillOpacity={0.16} stroke="none" />
-          <polyline points={path(drawn.ground)} fill="none" stroke="#ffeb3b" strokeWidth={2 * unit} />
-        </svg>
+      {camera !== null && plane !== null ? (
+        <FramePlaneOverlay
+          camera={camera}
+          x={plane}
+          pitchWidth={scene.world.dimensions.width}
+          width={width}
+          height={height}
+          colour={planeColour}
+        />
       ) : null}
     </>
   );
@@ -181,6 +192,31 @@ function Inspector({ scene, selectedKey, onClear }: { readonly scene: FinalScene
   );
 }
 
+/** The offside boundary, selected: what sets it, where it is, and the system's own beside a corrected one. */
+function PlaneInspector({ status, onClear }: { readonly status: OffsideStatus; readonly onClear: () => void }) {
+  return (
+    <section className="viewer-page__section" aria-label="Selected object">
+      <div className="frame-panel__row">
+        <h3>Offside boundary</h3>
+        <button type="button" onClick={onClear}>
+          Clear
+        </button>
+      </div>
+      <dl className="frame-panel__facts">
+        {boundaryFacts(status).map(([label, value]) => (
+          <div key={label} className="viewer-page__fact">
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="frame-panel__note">
+        {status.result?.line?.reason} To correct it, use Offside selection.
+      </p>
+    </section>
+  );
+}
+
 /** One incident's final scene: the 3D scene next to the footage, and the panel. */
 function SceneViewer({ incidentId, active }: { readonly incidentId: string; readonly active: boolean }) {
   const [approach, setApproach] = useState<SceneApproach>('auto');
@@ -189,7 +225,11 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
   const { scene, status } = state;
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [showPlane, setShowPlane] = useState(true);
+  /** The plane slid somewhere to look along it (null: at the boundary). */
   const [planeX, setPlaneX] = useState<number | null>(null);
+  const [showDistances, setShowDistances] = useState(true);
+  const [everyone, setEveryone] = useState(false);
+  const [showBand, setShowBand] = useState(true);
   const [allLabels, setAllLabels] = useState(false);
   const [sideBySide, setSideBySide] = useState(true);
   const [footagePlane, setFootagePlane] = useState(true);
@@ -208,10 +248,37 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
   const frameSrc = useLoadedImage(scene?.frame_url ?? `/api/incidents/${encodeURIComponent(incidentId)}/frame`);
   const bodies = useMemo(() => worldBodies(scene?.world ?? null, state.meshes), [scene, state.meshes]);
 
-  const reference = scene?.selection.line?.x_m ?? null;
+  // Corrected in another tab since: the live scene is built again on coming back to this one.
+  const { reload } = state;
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current) reload();
+    wasActive.current = active;
+  }, [active, reload]);
+
+  const offside = scene?.offside ?? null;
+  const people = useMemo(() => peopleByKey(scene?.selection ?? null), [scene]);
+  const line = offside?.result?.line ?? null;
+  const boundary = line?.world_x_m ?? null;
   const length = scene?.world.dimensions.length ?? 105;
-  const plane = showPlane ? (planeX ?? reference ?? length / 2) : null;
-  const exists = selectedKey !== null && scene?.world.objects.some((o) => o.key === selectedKey) === true;
+  const moved = planeX !== null && planeX !== boundary;
+  const plane = showPlane ? (planeX ?? boundary) : null;
+  const planeColour = moved ? MOVED_PLANE_COLOUR : PLANE_COLOUR;
+  const band = bandOf(offside?.result ?? null, selectedKey);
+  const drawn: ScenePlane = {
+    label: moved ? `Plane at x ${planeX.toFixed(2)} m, not the boundary` : line !== null ? planeLabel(line, offside?.inputs ?? null) : '',
+    colour: planeColour,
+    labelZ: line?.point_m[2] ?? (scene?.world.dimensions.width ?? 68) / 2,
+    band: showBand && !moved ? (band?.range ?? null) : null,
+    // Always given, hidden or not: their labels stay mounted.
+    distances: planeDistances(offside?.inputs ?? null, offside?.result ?? null, selectedKey, everyone).map((d) =>
+      showDistances && showPlane && !moved ? d : { ...d, shown: false },
+    ),
+    systemX: moved ? null : systemBoundary(offside),
+  };
+  const exists =
+    selectedKey !== null &&
+    (selectedKey === PLANE_KEY ? plane !== null && line !== null : scene?.world.objects.some((o) => o.key === selectedKey) === true);
   const picked = exists ? selectedKey : null;
 
   if (status?.state === 'unavailable') {
@@ -305,6 +372,7 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
               reprojection={scene.reprojection}
               frameSrc={frameSrc}
               plane={plane}
+              offside={drawn}
               labels={allLabels ? 'all' : 'roles'}
               fitHeight={expanded ? 'calc(100vh - 72px)' : '68vh'}
               corner={
@@ -334,6 +402,7 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
                   <FootageOverlay
                     scene={scene}
                     plane={footagePlane ? plane : null}
+                    planeColour={planeColour}
                     showPeople={footagePeople}
                     showReprojection={footageReprojection}
                     selectedKey={picked}
@@ -370,12 +439,21 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
         <p className="frame-panel__note">
           World metres: x along the pitch from the left goal line, y up, z across from the far touchline. Video camera
           looks through the recording camera (fade the video in to compare); Free 3D moves anywhere; Top-down and
-          Side-on have no perspective, so positions and the plane are to scale. Click a person or the ball in either
-          view to inspect it.
+          Side-on have no perspective, so positions and the plane are to scale. Click a person, the ball or the
+          offside plane to inspect it.
         </p>
       </div>
 
       <aside className="frame-panel viewer-page__panel" aria-label="Scene details">
+        {offside !== null && offside.result !== null ? (
+          <MarginPanel offside={offsideState(offside, state.busy)} people={people} selectedKey={picked} onSelect={setSelectedKey} />
+        ) : (
+          <p className="frame-panel__note" role="note">
+            {offside === null
+              ? 'This scene was stored before the offside estimate was kept in it. Store it again to include it.'
+              : 'No offside estimate: choose the attacking team and direction in Offside selection.'}
+          </p>
+        )}
         <section className="viewer-page__section" aria-label="Display">
           <h3>Display</h3>
           <label className="viewer-page__toggle">
@@ -390,6 +468,22 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
             <input type="checkbox" checked={showPlane} onChange={(e) => setShowPlane(e.target.checked)} />
             Offside plane
           </label>
+          {showPlane && line !== null ? (
+            <>
+              <label className="viewer-page__toggle">
+                <input type="checkbox" checked={showDistances} onChange={(e) => setShowDistances(e.target.checked)} />
+                Distances to the plane
+              </label>
+              <label className="viewer-page__toggle">
+                <input type="checkbox" checked={everyone} disabled={!showDistances} onChange={(e) => setEveryone(e.target.checked)} />
+                Every attacker’s distance (else the chosen ones)
+              </label>
+              <label className="viewer-page__toggle">
+                <input type="checkbox" checked={showBand} onChange={(e) => setShowBand(e.target.checked)} />
+                Uncertainty on the ground{band !== null ? ` (${band.key})` : ''}
+              </label>
+            </>
+          ) : null}
           {showPlane ? (
             <div className="viewer-page__plane">
               <input
@@ -397,24 +491,29 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
                 min={0}
                 max={length}
                 step={0.01}
-                value={plane ?? 0}
+                value={plane ?? length / 2}
                 aria-label="Offside plane x"
                 onChange={(e) => setPlaneX(Number(e.target.value))}
               />
-              <output>x {plane?.toFixed(2)} m</output>
-              <button type="button" disabled={reference === null || planeX === null} onClick={() => setPlaneX(null)}>
-                Reference
+              <output>{plane !== null ? `x ${plane.toFixed(2)} m` : ''}</output>
+              <button type="button" disabled={planeX === null} onClick={() => setPlaneX(null)}>
+                To the boundary
               </button>
             </div>
           ) : null}
           <p className="frame-panel__note">
-            {reference !== null
-              ? `The reference is the selection's: ${scene.components.find((c) => c.name === 'offside_reference')?.detail ?? ''}`
-              : 'No reference line: choose the attack in Offside selection.'}
+            {line !== null
+              ? `Sliding the plane only looks elsewhere: the boundary and the margins stay.${
+                  drawn.systemX !== null ? ' The white dashes are the system’s own boundary, before your corrections.' : ''
+                }`
+              : 'There is no boundary to draw yet.'}
           </p>
         </section>
 
-        {picked !== null ? <Inspector scene={scene} selectedKey={picked} onClear={() => setSelectedKey(null)} /> : null}
+        {picked === PLANE_KEY && offside !== null ? (
+          <PlaneInspector status={offside} onClear={() => setSelectedKey(null)} />
+        ) : null}
+        {picked !== null && picked !== PLANE_KEY ? <Inspector scene={scene} selectedKey={picked} onClear={() => setSelectedKey(null)} /> : null}
 
         <section className="viewer-page__section" aria-label="What the scene is made of">
           <h3>What the scene is made of</h3>
@@ -479,7 +578,7 @@ export function Viewer({ active = true }: { readonly active?: boolean }) {
         <h1>3D viewer</h1>
         <p className="frame-tool__hint">
           The incident’s reconstruction as one scene: players, their bodies, the ball, the goals, the pitch and the
-          recording camera, in world metres. Compare it with the footage through the recording camera, from above,
+          recording camera, in world metres, with the offside boundary and each attacker’s distance to it. Compare it with the footage through the recording camera, from above,
           from the side along the offside plane, or from anywhere.
         </p>
       </header>

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Html, Line, OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei';
 import type { OrthographicCamera as OrthographicCameraImpl } from 'three';
-import { OffsidePlane } from './OffsidePlane';
+import { DistanceToPlane, OffsidePlane, SystemBoundary } from './OffsidePlane';
+import { PLANE_KEY, type PlaneDistance } from './offside-scene';
 import { Pitch } from './Pitch';
 import { Goal } from './Goal';
 import { WorldGoals } from './WorldGoals';
@@ -33,10 +34,23 @@ import type { SceneReprojection, WorldScene } from '../world/world-api';
 import { ReprojectionLegend, ReprojectionOverlay } from '../world/ReprojectionOverlay';
 import { BALL_COLOUR, BALL_KEY, ROLE_TAG } from '../selection/selection';
 
+/** What is drawn with the offside plane, which can then be selected (`PLANE_KEY`). */
+export interface ScenePlane {
+  readonly label: string;
+  readonly colour: string;
+  /** Where along the plane its label is (world z): at what sets it. */
+  readonly labelZ: number;
+  /** Half-width of the uncertainty band on the ground (m). */
+  readonly band: number | null;
+  readonly distances: readonly PlaneDistance[];
+  /** The system's own boundary, when the user's corrections moved it (world x). */
+  readonly systemX: number | null;
+}
+
 interface IncidentSceneProps {
   readonly selection: OffsideSelection;
   readonly selectedKey: string | null;
-  /** A person's key, or `ball`. */
+  /** A person's key, `ball`, or `PLANE_KEY`. */
   readonly onPick: (key: string) => void;
   /** Width over height of the video frame: the scene is drawn the same shape. */
   readonly aspect: number;
@@ -54,6 +68,8 @@ interface IncidentSceneProps {
   readonly reprojection?: SceneReprojection | null;
   /** World x of an offside plane to draw (null: none). The side-on and along-the-line views stand on it. */
   readonly plane?: number | null;
+  /** The plane's name, distances and uncertainty (omit: a bare plane that cannot be selected). */
+  readonly offside?: ScenePlane;
   /** Name every person, or only those with a role (and the selected and hovered one). */
   readonly labels?: 'roles' | 'all';
   /** The view to open in (default: the video camera when there is one, else free). */
@@ -69,6 +85,8 @@ type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
 const CLICK_SLOP_PX = 4;
 const DEFAULT_FOV = 45;
 const DOUBLE_SIDE = 2;
+/** People and the ball are picked through the offside plane in front of them. */
+const PICKABLE = { pickable: true };
 
 /** A double-clicked point: the orbit turns about it from then on. */
 interface Focus {
@@ -232,6 +250,7 @@ function Figure({
   const tag = highlight && figure.quality !== null ? `${name} · quality ${Math.round(figure.quality * 100)}%` : name;
   return (
     <group
+      userData={PICKABLE}
       onClick={click}
       onPointerOver={(e) => {
         e.stopPropagation();
@@ -321,6 +340,7 @@ export function IncidentScene({
   frameSrc = null,
   reprojection = null,
   plane = null,
+  offside,
   labels = 'roles',
   initialView,
   fitHeight = '68vh',
@@ -428,6 +448,7 @@ export function IncidentScene({
         ))}
         {ball !== null ? (
           <group
+            userData={PICKABLE}
             onClick={(e) => {
               e.stopPropagation();
               if (e.delta <= CLICK_SLOP_PX) onPick(BALL_KEY);
@@ -476,7 +497,27 @@ export function IncidentScene({
           </group>
         ) : null}
         </group>
-        {plane !== null ? <OffsidePlane dimensions={pitch} x={plane} /> : null}
+        {offside === undefined ? (
+          <OffsidePlane dimensions={pitch} x={plane} />
+        ) : (
+          <>
+            <OffsidePlane
+              dimensions={pitch}
+              x={plane}
+              color={offside.colour}
+              label={offside.label}
+              labelZ={offside.labelZ}
+              band={offside.band}
+              selected={selectedKey === PLANE_KEY}
+              onPick={() => onPick(PLANE_KEY)}
+              onHover={(over) => setHovered((prev) => (over ? PLANE_KEY : prev === PLANE_KEY ? null : prev))}
+            />
+            {plane !== null && offside.systemX !== null ? <SystemBoundary x={offside.systemX} width={pitch.width} /> : null}
+            {offside.distances.map((d) => (
+              <DistanceToPlane key={d.key} distance={d} />
+            ))}
+          </>
+        )}
         <IncidentCameraRig
           pitch={pitch}
           view={view.view}

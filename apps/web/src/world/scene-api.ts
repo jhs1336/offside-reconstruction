@@ -5,11 +5,12 @@
  * shows), what each part came from, and what does not fit.
  */
 import type { BodyApproach } from '../bodies/bodies-api';
+import type { OffsideStatus } from '../offside/offside-api';
 import type { OffsideSelection } from '../selection/selection-api';
 import { requestJson } from '../video/api';
 import type { SceneReprojection, WorldScene } from './world-api';
 
-/** `auto`: the first current reconstruction of hybrid, appearance and geometric; `none`: no bodies. */
+/** `auto`: the bodies the user measures offside on, else the first current of hybrid, appearance and geometric; `none`: no bodies. */
 export type SceneApproach = 'auto' | 'none' | BodyApproach;
 
 export type ComponentName =
@@ -85,6 +86,8 @@ export interface FinalScene {
   readonly components: readonly SceneComponent[];
   /** Warnings first. */
   readonly checks: readonly SceneCheck[];
+  /** The offside estimate of what the scene shows; missing in scenes stored before it was kept. */
+  readonly offside?: OffsideStatus | null;
 }
 
 export interface FinalSceneStatus {

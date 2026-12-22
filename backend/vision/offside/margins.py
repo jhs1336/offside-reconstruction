@@ -15,6 +15,10 @@ an offside position in their own half. With a boundary that may be further
 on (``OffsideLine.complete``), being behind it still counts, and being
 beyond it does not.
 
+The user can choose the part someone is measured at, or put the boundary
+elsewhere (``corrections``); the margins are then those, with no less
+uncertainty.
+
 This is an estimate of a position. Whether the player then committed an
 offence is not looked at.
 """
@@ -33,6 +37,7 @@ from ..world.models import WorldObject, WorldScene
 from .attack import AttackFrame, resolve_attack
 from .body_parts import EligibleBody, arm_points, eligible_body, parts_of
 from .boundary import offside_line
+from .corrections import OffsideCorrections, choice_note, corrected_point
 from .models import (
     AttackerMargin,
     Classification,
@@ -50,6 +55,8 @@ from .opponents import body_notes, off_the_pitch
 from .uncertainty import (
     BALL_KEY,
     BALL_PATH_RMS_PX,
+    DEFAULT_SIGMA_M,
+    LINE_KEY,
     RANGE_SIGMAS,
     ErrorInputs,
     Perturbation,
@@ -99,20 +106,32 @@ def part_margins(placed: WorldObject, body: EligibleBody, frame: AttackFrame, li
     return list(out.values())
 
 
-def margin_function(key: str, lead_x: float, inputs: OffsideInputs, length_m: float):
+def with_choice(parts: list[PartMargin], point: EligiblePoint, line_x: float) -> list[PartMargin]:
+    """The parts with the user's point of one of them leading."""
+    mine = PartMargin(point=point, margin_m=round(point.attack_x_m - line_x, 4))
+    return [mine, *(p for p in parts if p.point.part not in (point.part, "ground position"))]
+
+
+def margin_function(key: str, lead_x: float, inputs: OffsideInputs, length_m: float, boundary: OffsideLine):
     """The margin when people and the ball are moved along the attack
     (``uncertainty.propagate``): the opponents ranked again, the boundary
-    chosen again."""
+    chosen again. A second-last opponent the user named stays the one, and
+    a boundary the user moved stays that far from the calculated one."""
     opponents = [(o.key, o.goal_side.attack_x_m) for o in inputs.opponents]
     index = 1 - (inputs.hidden.count if inputs.hidden is not None else 0)
     ball = inputs.ball.attack_x_m if inputs.ball is not None else None
+    second = inputs.second_last
+    named = second.key if second is not None and second.status == "chosen" else None
 
     def margin(shifts: Mapping[str, float]) -> float:
-        ranked = sorted((min(x + shifts.get(k, 0.0), length_m) for k, x in opponents), reverse=True)
-        line = [ranked[index]] if 0 <= index < len(ranked) else []
+        if boundary.set_by == "user" and boundary.moved_m is None:
+            return lead_x + shifts.get(key, 0.0) - boundary.attack_x_m - shifts.get(LINE_KEY, 0.0)
+        at = {k: min(x + shifts.get(k, 0.0), length_m) for k, x in opponents}
+        ranked = sorted(at.values(), reverse=True)
+        line = [at[named]] if named is not None else [ranked[index]] if 0 <= index < len(ranked) else []
         if ball is not None:
             line.append(ball + shifts.get(BALL_KEY, 0.0))
-        return lead_x + shifts.get(key, 0.0) - max(line)
+        return lead_x + shifts.get(key, 0.0) - max(line) - (boundary.moved_m or 0.0)
 
     return margin
 
@@ -184,15 +203,16 @@ def _rate(key: str, line: OffsideLine, errors: ErrorInputs, sign: int) -> float 
 
 def offside_result(inputs: OffsideInputs, selection: OffsideSelection, scene: WorldScene,
                    meshes: Mapping[str, np.ndarray] | None = None,
-                   errors: ErrorInputs = ErrorInputs()) -> OffsideResult | None:
+                   errors: ErrorInputs = ErrorInputs(),
+                   corrections: OffsideCorrections = OffsideCorrections()) -> OffsideResult | None:
     """The boundary and every attacker's margin, from the inputs
-    (``inputs.offside_inputs``, with the same scene and meshes). ``None``
-    while the attack is not chosen."""
+    (``inputs.offside_inputs``, with the same scene, meshes and
+    corrections). ``None`` while the attack is not chosen."""
     resolved = resolve_attack(selection)
     if resolved is None or inputs.attack is None:
         return None
     attack, frame = resolved
-    line = offside_line(inputs, frame)
+    line = offside_line(inputs, frame, corrections.boundary_x_m)
     cautions = _cautions(inputs, line)
     if line is None:
         return OffsideResult(line=None, cautions=cautions)
@@ -207,12 +227,16 @@ def offside_result(inputs: OffsideInputs, selection: OffsideSelection, scene: Wo
             continue
         vertices = (meshes or {}).get(placed.body.mesh) if placed.body is not None else None
         body = eligible_body(placed, vertices)
-        measured.append((person, placed, reason, body, part_margins(placed, body, frame, line.attack_x_m),
-                         arm_points(placed, vertices)))
+        parts, chosen = part_margins(placed, body, frame, line.attack_x_m), []
+        if (wanted := corrections.parts.get(person.key)) is not None:
+            point, problem = corrected_point(placed, body, frame, wanted, corrections.camera)
+            chosen = [problem if point is None else choice_note(point, parts[0].point)]
+            parts = parts if point is None else with_choice(parts, point, line.attack_x_m)
+        measured.append((person, placed, reason, body, parts, arm_points(placed, vertices), chosen))
 
     # One error moves the attackers and the opponents alike, so they are perturbed together.
     points = {o.key: o.goal_side.world_m for o in inputs.opponents}
-    points |= {person.key: parts[0].point.world_m for person, _, _, _, parts, _ in measured}
+    points |= {person.key: parts[0].point.world_m for person, _, _, _, parts, *_ in measured}
     people = list(points)
     ball_speed = None
     shared: list[Perturbation] = []
@@ -226,16 +250,19 @@ def offside_result(inputs: OffsideInputs, selection: OffsideSelection, scene: Wo
     shared += calibration_errors(points, errors, frame.sign)
     shared += [p for p in contact_errors(people, ball_speed, errors, frame.sign)
                if inputs.ball is not None or BALL_KEY not in p.shifts]
+    if line.set_by == "user" and line.moved_m is None:
+        shared.append(Perturbation("player_localization", {LINE_KEY: DEFAULT_SIGMA_M}))
     for o in inputs.opponents:
         shared.append(Perturbation("player_localization", {o.key: o.sigma_position_m}))
         shared.append(Perturbation("pose_estimation", {o.key: o.sigma_pose_m}))
 
     attackers = []
-    for person, placed, reason, body, parts, arms in measured:
+    for person, placed, reason, body, parts, arms, chosen in measured:
         lead = parts[0]
         where, pose = position_sigma(person, placed), pose_sigma(placed, body.source, lead.point, scene.camera)
         own = [Perturbation("player_localization", {person.key: where}), Perturbation("pose_estimation", {person.key: pose})]
-        sigmas = propagate(margin_function(person.key, lead.point.attack_x_m, inputs, frame.length_m), [*shared, *own])
+        sigmas = propagate(margin_function(person.key, lead.point.attack_x_m, inputs, frame.length_m, line),
+                           [*shared, *own])
         sigma = math.sqrt(sum(v ** 2 for v in sigmas.values()))
         spread = RANGE_SIGMAS * sigma
         half = _half(lead.point.attack_x_m, spread, selection, frame)
@@ -253,7 +280,8 @@ def offside_result(inputs: OffsideInputs, selection: OffsideSelection, scene: Wo
                                           rate_m_s=_rate(person.key, line, errors, frame.sign)),
             chance_beyond=round(0.5 * (1 + math.erf(lead.margin_m / (sigma * math.sqrt(2)))), 4)
             if line.complete and sigma > 0 else None,
-            classification=classification, explanation=explanation, notes=body_notes(body, lead.point, placed)))
+            classification=classification, explanation=explanation,
+            notes=[*chosen, *body_notes(body, lead.point, placed)]))
     attackers.sort(key=lambda a: (-a.margin_m, a.key))
     return OffsideResult(line=line, attackers=attackers, off_pitch=outside, cautions=cautions)
 
@@ -265,8 +293,12 @@ def _cautions(inputs: OffsideInputs, line: OffsideLine | None) -> list[str]:
         out.append("Neither the ball nor a second-last opponent is known: there is no boundary to measure from.")
     elif not line.complete:
         out.append(line.reason)
+    elif line.set_by == "user":
+        out.append("You put the boundary there. " + (
+            "The uncertainty is still that of the calculated one: a line drawn by eye is not more certain."
+            if line.moved_m is not None else "Its own error is taken to be half a metre."))
     second = inputs.second_last
-    if second is not None and second.status == "assumed":
+    if second is not None and second.status == "assumed" and (line is None or line.set_by != "user"):
         out.append(f"The boundary assumes one more opponent out of view, nearer the goal line than {second.key}.")
     if inputs.ball is not None and inputs.ball.state == "unknown" and line is not None and line.set_by == "ball":
         out.append("The ball sets the boundary, and nothing says whether it was on the ground or in the air.")

@@ -40,6 +40,7 @@ from backend.vision.world.scene import build_scene
 
 from . import selection as selection_api
 from .bodies import _stale_reason
+from .scene_models import AUTO_APPROACHES, SceneApproach
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .pose_landmarks import is_current as landmarks_current
 from .world_models import WorldInputs, WorldRecord, WorldStatus
@@ -87,6 +88,29 @@ def assemble(store: IncidentStore, incident_id: str, ctx: selection_api.Context,
     return WorldStatus(state="ready", inputs=inputs, scene=scene, reprojection=reprojection,
                        stored_at=stored.created_at if stored is not None else None,
                        stored_current=None if stored is None else stored.inputs == inputs), sel, record
+
+
+def current_approaches(store: IncidentStore, incident_id: str, ctx: selection_api.Context) -> list[Approach]:
+    """The reconstructions of the current detections and calibration, the
+    one the system would take first."""
+    records = {a: _get(store.get_bodies, incident_id, a) for a in AUTO_APPROACHES}
+    return [a for a, r in records.items() if r is not None and _stale_reason(r, ctx) is None]
+
+
+def choose_approach(store: IncidentStore, incident_id: str, ctx: selection_api.Context,
+                    requested: SceneApproach) -> Approach | None:
+    """The reconstruction to use: the one asked for; with ``auto`` the one
+    the user measures offside on, while it is current, else the first
+    current one (``None``: none)."""
+    if requested == "none":
+        return None
+    if requested != "auto":
+        return requested
+    chosen = ctx.record.bodies
+    if chosen == "none":
+        return None
+    current = current_approaches(store, incident_id, ctx)
+    return chosen if chosen in current else next(iter(current), None)
 
 
 def place(store: IncidentStore, incident_id: str, ctx: selection_api.Context, approach: Approach | None,

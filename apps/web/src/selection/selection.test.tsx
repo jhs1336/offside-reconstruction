@@ -4,11 +4,12 @@ import type { IncidentRecord } from '../video/incidents-api';
 import { sceneBall, sceneFigures, scenePitch, sourceCameraView, yawOfFacing, yawTowards } from '../scene/incident-scene';
 import type { OffsideSelection, ScenePerson, SelectionMember, SelectionStatus } from './selection-api';
 import type { BallReconstruction, WorldObject, WorldScene } from '../world/world-api';
-import type { AttackerMargin, OffsideInputs, OffsideResult, OpponentPosition } from '../offside/offside-api';
+import type { OffsideStatus } from '../offside/offside-api';
 import { BALL_KEY, byRole, pickAt, ROLE_COLOUR } from './selection';
 import { chanceText, plusMinusCm, signedCm } from '../offside/margins';
 import { SelectionOverlay } from './SelectionOverlay';
 import { SelectionEditor } from './SelectionView';
+import { correctedStatus, offsideInputs, offsideStatus } from '../test/offside';
 
 // WebGL is not available in jsdom: the 3D scene is a list of its objects,
 // each a button that picks it, as a click in the scene would.
@@ -314,80 +315,15 @@ describe('selection overlay', () => {
   });
 });
 
-const opponent = (key: string, rank: number, goalDistance: number, over: Partial<OpponentPosition> = {}): OpponentPosition => ({
-  key, team: 1, goalkeeper: false, reason: 'in Team B, the defending team', geometry: 'mesh', points: 12139,
-  goal_side: { world_m: [105 - goalDistance, 0.4, 30], attack_x_m: 105 - goalDistance, part: 'left foot', confidence: 'high' },
-  attack_x_m: 105 - goalDistance, goal_distance_m: goalDistance, beyond_goal_line: false,
-  feet_attack_x_m: 104.7 - goalDistance, sigma_m: 0.2, sigma_position_m: 0.16, sigma_pose_m: 0.12, rank, notes: [], ...over,
-});
-
-/** The backend's answer for `count` opponents out of view (`corrected`: the user said so). */
-function offsideInputs(count: number, corrected: boolean): OffsideInputs {
-  const second = count === 1 ? 'det_002' : 'det_003';
-  const distance = count === 1 ? 16.6 : 19.7;
-  return {
-    schema_version: 1, moment: { frame_index: 30, time_s: 1.2 }, approach: 'hybrid', align: 'image',
-    attack: {
-      team: 0, team_source: 'automatic', direction: 'right', direction_source: 'automatic', goal_line_x_m: 105, sign: 1,
-      length_m: 105, goal_line_known: true,
-    },
-    opponents: [opponent('det_002', 1, 16.6), opponent('det_003', 2, 19.7)],
-    off_pitch: [],
-    hidden: {
-      count, source: corrected ? 'corrected' : 'automatic', automatic_count: 1,
-      reason: 'no goalkeeper is in view and the goal is out of the frame', goal_in_view: false,
-    },
-    second_last: {
-      status: corrected ? 'identified' : 'assumed', key: second, attack_x_m: 105 - distance, goal_distance_m: distance,
-      sigma_m: 0.2, close: [], reason: 'why',
-    },
-    ball: {
-      world_m: [61, 1.92, 30], height_m: 1.92, height_sigma_m: 0.2, radius_m: 0.11, state: 'airborne', method: 'trajectory',
-      source: 'automatic', centre_attack_x_m: 61, attack_x_m: 61.11, sigma_m: 0.2, goal_distance_m: 43.89,
-      on_ground_attack_x_m: 64.8, ahead_of_second_last_m: 61.11 - (105 - distance), notes: ['In the air, 1.92 m up.'],
-    },
-    goal_side_in_view: 0.3, warnings: [],
-  };
-}
-
-const attackerMargin = (key: string, margin: number, over: Partial<AttackerMargin> = {}): AttackerMargin => {
-  const at = (part: string, m: number, up: number) =>
-    ({ margin_m: m, point: { world_m: [88.4 + m, up, 30], attack_x_m: 88.4 + m, part, confidence: 'high' } }) as const;
-  return {
-    key, team: 0, goalkeeper: false, reason: 'in Team A, the attacking team', selected: false, geometry: 'mesh', points: 12139,
-    margin_m: margin, leading: at('head', margin, 1.7), parts: [at('head', margin, 1.7), at('left foot', margin - 0.2, 0.1)],
-    arm_beyond_m: 0.31, feet_margin_m: margin - 0.3, sigma_position_m: 0.05, sigma_pose_m: 0.05,
-    uncertainty: {
-      sigma_m: 0.0765, range_m: 0.15, rate_m_s: 5,
-      components: [
-        { source: 'pose_estimation', sigma_m: 0.06, basis: 'partly', detail: 'why pose' },
-        { source: 'pitch_calibration', sigma_m: 0.047, basis: 'measured', detail: 'why calibration' },
-      ],
-    },
-    chance_beyond: 0.85, classification: 'indeterminate', explanation: 'It could be on either side.', notes: [], ...over,
-  };
-};
-
-const RESULT: OffsideResult = {
-  schema_version: 1,
-  line: {
-    attack_x_m: 88.4, world_x_m: 88.4, goal_distance_m: 16.6, set_by: 'second_last_opponent', key: 'det_002',
-    point_m: [88.4, 0.4, 30], ball_attack_x_m: 61.11, second_last_attack_x_m: 88.4, complete: true, reason: 'At det_002.',
-  },
-  attackers: [
-    attackerMargin('det_001', 0.08),
-    attackerMargin('det_000', -28.4, { classification: 'onside_position', chance_beyond: 0, arm_beyond_m: null }),
-  ],
-  off_pitch: [],
-  cautions: ['The boundary assumes one more opponent out of view.'],
-};
-
 let calls: string[] = [];
 let bodies: unknown[] = [];
+/** The offside answer once something of the calculation is corrected. */
+let corrected: OffsideStatus | null = null;
 
 function mockApi(initial: SelectionStatus) {
   calls = [];
   bodies = [];
+  corrected = null;
   let current = initial;
   const reply = (body: unknown, code = 200) => ({ ok: code < 400, status: code, statusText: '', json: async () => body });
   vi.stubGlobal(
@@ -407,6 +343,11 @@ function mockApi(initial: SelectionStatus) {
         });
         return reply(current);
       }
+      if (/^(PUT|DELETE) \/api\/incidents\/[^/]+\/offside\//.test(key)) {
+        corrected = key.startsWith('PUT') ? correctedStatus() : null;
+        current = ready({ ...current.selection! });
+        return reply(current);
+      }
       switch (key) {
         case `GET /api/incidents/${ID}/teams`:
           return reply({ state: 'current', record: null });
@@ -414,7 +355,7 @@ function mockApi(initial: SelectionStatus) {
           return reply(current);
         case `GET /api/incidents/${ID}/offside`: {
           const said = current.selection?.opponents_out_of_view ?? null;
-          return reply({ state: 'ready', reason: null, inputs: offsideInputs(said ?? 1, said !== null), result: RESULT });
+          return reply(corrected ?? offsideStatus({ inputs: offsideInputs(said ?? 1, said !== null) }));
         }
         case `PUT /api/incidents/${ID}/selection/opponents-out-of-view`:
           current = ready({
@@ -509,6 +450,60 @@ describe('selection editor', () => {
     // Another attacker's margin, by picking them.
     fireEvent.click(within(panel).getByRole('button', { name: /det_000.*−28\.4 m ±15 cm · Onside position/ }));
     expect(within(panel).getByRole('group', { name: 'Margin of det_000' })).toHaveTextContent('under 1%');
+  });
+
+  it('corrects the calculation in a folded section, and keeps the system’s estimate beside it', async () => {
+    mockApi(ready(selection()));
+    render(<SelectionEditor incident={INCIDENT} />);
+    const summary = await screen.findByText('Correct the calculation by hand');
+    expect(summary.closest('details')).not.toHaveAttribute('open');
+    expect(screen.queryByRole('group', { name: 'The system’s estimate and yours' })).toBeNull();
+    fireEvent.click(summary);
+    // 16.6 m from the right goal line, 40 cm nearer to it.
+    const distance = screen.getByLabelText('Boundary, metres from the goal line');
+    expect(distance).toHaveValue(16.6);
+    fireEvent.change(distance, { target: { value: '16.2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set' }));
+    await waitFor(() => expect(bodies).toContainEqual({ x_m: 88.8 }));
+    const both = await screen.findByRole('group', { name: 'The system’s estimate and yours' });
+    expect(within(both).getByRole('row', { name: /^det_001/ })).toHaveTextContent(
+      /\+8 cm ±15 cm, indeterminate.*−32 cm ±15 cm, onside position/,
+    );
+    expect(within(both).getByRole('row', { name: /^Boundary/ })).toHaveTextContent(/16\.60 m.*16\.20 m/);
+    expect(within(both).getByText('The boundary is at x 88.80 m.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the calculated boundary' }));
+    await waitFor(() => expect(calls).toContain(`DELETE /api/incidents/${ID}/offside/boundary`));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'The system’s estimate and yours' })).toBeNull());
+  });
+
+  it('names the second-last opponent, the bodies and the part measured', async () => {
+    mockApi(ready(selection()));
+    render(<SelectionEditor incident={INCIDENT} />);
+    fireEvent.click(await screen.findByText('Correct the calculation by hand'));
+    fireEvent.change(screen.getByLabelText('Second-last opponent'), { target: { value: 'det_003' } });
+    await waitFor(() => expect(bodies).toContainEqual({ key: 'det_003' }));
+    const on = screen.getByLabelText('Everyone measured on');
+    expect(within(on).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'Automatic', 'Hybrid bodies', 'Appearance bodies', 'No bodies: where they stand',
+    ]);
+    await waitFor(() => expect(on).toBeEnabled());
+    fireEvent.change(on, { target: { value: 'appearance' } });
+    await waitFor(() => expect(bodies).toContainEqual({ bodies: 'appearance' }));
+    // The attacker shown, until someone measured is picked.
+    const part = screen.getByLabelText('det_001 measured at');
+    await waitFor(() => expect(part).toBeEnabled());
+    fireEvent.change(part, { target: { value: 'left foot' } });
+    await waitFor(() => expect(calls).toContain(`PUT /api/incidents/${ID}/offside/parts/det_001`));
+    expect(bodies).toContainEqual({ part: 'left foot' });
+    fireEvent.click(screen.getByRole('button', { name: '3D det_003' }));
+    expect(screen.getByLabelText('det_003 measured at')).toBeInTheDocument();
+    // Marking waits for a click on the frame, and Escape leaves it.
+    const mark = screen.getByRole('button', { name: 'Mark the left foot on the frame' });
+    await waitFor(() => expect(mark).toBeEnabled());
+    fireEvent.click(mark);
+    expect(screen.getByRole('button', { name: /Click it on the frame/ })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Mark the left foot on the frame' })).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('writes margins in centimetres with their sign', () => {

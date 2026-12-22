@@ -22,6 +22,7 @@ one on ``x = length``), ``y`` up, ``z`` across from the top touchline.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -172,7 +173,14 @@ def build_goal(dims: PitchDimensions, side: str, spec: GoalSpec = DEFAULT_GOAL_S
 
 def build_goals(dims: PitchDimensions, spec: GoalSpec = DEFAULT_GOAL_SPEC) -> list[WorldGoal]:
     """Both goals: the left one on ``x = 0``, the right one on ``x = length``."""
-    return [build_goal(dims, side, spec) for side in SIDES]
+    return list(_goals(dims, spec))
+
+
+@lru_cache(maxsize=8)
+def _goals(dims: PitchDimensions, spec: GoalSpec) -> tuple[WorldGoal, ...]:
+    """The nets' strings take most of a scene's time, and are the same for
+    every scene on a pitch of this size."""
+    return tuple(build_goal(dims, side, spec) for side in SIDES)
 
 
 __all__ = ["DEFAULT_GOAL_SPEC", "GoalSpec", "build_goal", "build_goals"]

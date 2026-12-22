@@ -1,13 +1,20 @@
 import { requestJson } from '../video/api';
-import type { AttackDirection, Source, Vector3 } from '../selection/selection-api';
+import type { AttackDirection, Point2, SelectionStatus, Source, Vector3 } from '../selection/selection-api';
 import type { TeamId } from '../teams/teams-api';
 import type { BodyApproach } from '../bodies/bodies-api';
 
 /**
  * The offside boundary, what it is worked out from and the attackers'
  * margins to it, as the backend calculates them (`backend.vision.offside`). Positions along the pitch are `attack_x_m`:
- * metres growing towards the goal attacked, whichever end that is.
+ * metres growing towards the goal attacked, whichever end that is. With the
+ * user's corrections in it, the system's own estimate comes beside it.
  */
+
+/** The parts of a body that count, from the head down. */
+export const ELIGIBLE_PARTS = [
+  'head', 'neck', 'shoulder', 'torso', 'hip', 'left thigh', 'right thigh', 'left shin', 'right shin', 'left foot', 'right foot',
+] as const;
+export type EligiblePart = (typeof ELIGIBLE_PARTS)[number];
 
 export interface OffsideAttack {
   readonly team: TeamId;
@@ -25,6 +32,8 @@ export interface EligiblePoint {
   readonly attack_x_m: number;
   readonly part: string;
   readonly confidence: 'high' | 'medium' | 'low' | null;
+  /** `chosen`: the scene's point of a part the user chose; `marked`: put on the frame by the user. */
+  readonly origin?: 'reconstructed' | 'chosen' | 'marked';
 }
 
 export interface OpponentPosition {
@@ -56,7 +65,8 @@ export interface HiddenOpponents {
 }
 
 export interface SecondLastOpponent {
-  readonly status: 'identified' | 'assumed' | 'missing';
+  /** `chosen`: named by the user. */
+  readonly status: 'identified' | 'assumed' | 'missing' | 'chosen';
   readonly key: string | null;
   readonly attack_x_m: number | null;
   readonly goal_distance_m: number | null;
@@ -106,7 +116,7 @@ export interface OffsideLine {
   /** Where the plane is along the pitch in the world frame. */
   readonly world_x_m: number;
   readonly goal_distance_m: number;
-  readonly set_by: 'ball' | 'second_last_opponent';
+  readonly set_by: 'ball' | 'second_last_opponent' | 'user';
   readonly key: string | null;
   readonly point_m: Vector3;
   readonly ball_attack_x_m: number | null;
@@ -114,6 +124,8 @@ export interface OffsideLine {
   /** False: one of the two is not known, and the boundary may be nearer the goal line. */
   readonly complete: boolean;
   readonly reason: string;
+  /** How far the user moved it from the calculated one, towards the goal line (m). */
+  readonly moved_m?: number | null;
 }
 
 export type ErrorSource =
@@ -183,15 +195,87 @@ export interface OffsideResult {
   readonly cautions: readonly string[];
 }
 
+/** Something the user set that the estimate rests on, in words. */
+export interface AppliedCorrection {
+  readonly kind: string;
+  /** The person it is about, or `ball`. */
+  readonly key: string | null;
+  readonly text: string;
+}
+
+/** What everyone is measured on: a reconstruction, or where they stand. */
+export type MeasuredBodies = BodyApproach | 'none';
+
+/** The user's corrections of the calculation itself. */
+export interface OffsideChoices {
+  readonly second_last: string | null;
+  readonly bodies: MeasuredBodies | null;
+  readonly parts: readonly { readonly key: string; readonly part: EligiblePart; readonly image: Point2 | null }[];
+  readonly boundary_x_m: number | null;
+}
+
+export interface OffsideEstimate {
+  readonly inputs: OffsideInputs;
+  readonly result: OffsideResult | null;
+  /** What it took from the user because the system could not tell. */
+  readonly notes: readonly string[];
+}
+
 export interface OffsideStatus {
   readonly state: 'ready' | 'unavailable';
   readonly reason: string | null;
+  /** The estimate in effect, with the user's corrections. */
   readonly inputs: OffsideInputs | null;
   /** Null while the attack is not chosen. */
   readonly result: OffsideResult | null;
+  /** The corrections in it; none: it is the system's own. */
+  readonly corrections: readonly AppliedCorrection[];
+  readonly choices: OffsideChoices;
+  /** The system's own estimate, without any of them; null when there are none. */
+  readonly automatic: OffsideEstimate | null;
+  /** The current reconstructions people can be measured on. */
+  readonly available_bodies: readonly BodyApproach[];
 }
 
-/** Measured on the best current bodies (hybrid, then appearance, then geometric). */
+/** Measured on the bodies the user chose for it, else the best current ones (hybrid, then appearance, then geometric). */
 export function getOffside(incidentId: string, signal?: AbortSignal): Promise<OffsideStatus> {
   return requestJson<OffsideStatus>(`/api/incidents/${encodeURIComponent(incidentId)}/offside`, { signal });
+}
+
+// --- correcting the calculation: each answers with the new selection -------------
+
+const correction = (incidentId: string, what: string) => `/api/incidents/${encodeURIComponent(incidentId)}/offside/${what}`;
+const put = (body: unknown): RequestInit => ({
+  method: 'PUT',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+const remove: RequestInit = { method: 'DELETE' };
+
+/** Name the second-last opponent (null: back to the calculated one). */
+export function setSecondLast(incidentId: string, key: string | null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(correction(incidentId, 'second-last'), key === null ? remove : put({ key }));
+}
+
+/** What everyone is measured on (null: the system's choice). */
+export function setMeasuredBodies(incidentId: string, bodies: MeasuredBodies | null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(correction(incidentId, 'bodies'), bodies === null ? remove : put({ bodies }));
+}
+
+/** The body part a person is measured at, and its most forward point when marked on the frame (null: automatic). */
+export function setMeasuredPart(
+  incidentId: string,
+  key: string,
+  choice: { readonly part: EligiblePart; readonly image?: Point2 } | null,
+): Promise<SelectionStatus> {
+  const url = correction(incidentId, `parts/${encodeURIComponent(key)}`);
+  return requestJson<SelectionStatus>(url, choice === null ? remove : put(choice));
+}
+
+/** Where the boundary is: a world x, or a point of the pitch in the image it goes through (null: as calculated). */
+export function setBoundary(
+  incidentId: string,
+  place: { readonly x_m: number } | { readonly image: Point2 } | null,
+): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(correction(incidentId, 'boundary'), place === null ? remove : put(place));
 }
