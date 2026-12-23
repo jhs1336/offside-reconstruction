@@ -112,6 +112,25 @@ People are batched. A person who stops keeps the estimate from that point; other
 - **Prompts** (against RTMPose-l itself, so partly circular): `none` 1.2-2.3 px, `worst` similar, `all` 0.6-1.2 px on all landmarks, but about the same on the landmarks not clicked. Only the hand labels can say which places the body better.
 - **Masks:** removing the mask prompt changed little on this frame.
 
+## How the bodies are drawn
+
+*Added 2026-12-22.* The body model returns an unclothed body in one colour. In the app's 3D it looked heavy, with an odd face. What was found, on the stored hybrid (C) bodies, which keep this model's shape:
+
+- **Heavy, yes.** Rest-pose volume over height squared (a body mass index at the density of water) has a median of 25.2 over 270 stored bodies (A and C, some of the same frames); professional footballers are about 23. The model's own average body is 29. Heights are ordinary (median 1.76 m).
+- **The masks do not show that a leaner body is more accurate.** Over 71 players with a clear view (box 80 px or taller), the bodies already cover less than the masks (area 0.88 of them), because a mask includes the loose kit. Making them leaner by half a unit of the model's weight axis lowers the overlap from 0.709 to 0.694 (95% interval of the change -0.016 to -0.013).
+- **The face is made up.** A head is about 10 px tall in these frames.
+
+So the reconstruction is left as it is, and only the drawing changes (`apps/web/src/bodies/dress.ts`, `kit-material.ts`):
+
+- half a unit leaner along the weight axis (index 22.4), which moves no keypoint by more than about 2 mm;
+- the front of the shirt hangs over the chest as one smooth surface (`body_look.drape`). Leaner alone, the bare chest's two mounds and the dip below them looked like breasts under a shirt; no shape parameter of the model takes them away;
+- light softened as over cloth, so that skin folds do not show;
+- shirt in the team's colour. Shorts, socks, boots, skin, hair and eyes are the same rule for everyone and say nothing about the real player.
+
+Everything measured still uses the reconstructed mesh. Over 165 bodies, the foremost point that counts for offside is drawn 0.6 mm (median), 4.7 mm (90%) and at most 13.3 mm from where it is measured, and never more than 0.1 mm beyond it. The chest itself is drawn up to 36 mm further in, so a player leading with the chest could stand that far off the plane; none of the 165 did. "Players in kit" off, or "How sure each part is" on, draws the reconstructed mesh itself. Approach B's mannequin is never dressed.
+
+`apps/web/public/body-look.bin` holds each vertex's place on the rest body and its move from the reconstructed body to the drawn one. `python -m backend.vision.evaluation body-look` makes it again, and `--check` compares it.
+
 ## Not measured yet, next steps
 
 1. **Once 30+ players are labelled:** `body report` (the runs of `none`, `worst` and `all` on all 100 are already cached). That chooses the prompt mode and the confidence gate, and compares DINOv3 with ViT-H.

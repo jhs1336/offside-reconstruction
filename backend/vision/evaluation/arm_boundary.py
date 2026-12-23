@@ -21,8 +21,9 @@ SKINNING = "character_torch.linear_blend_skinning."
 ARM_JOINTS = {"right": range(39, 75), "left": range(75, 111)}
 
 
-def _rest_body():
-    """The rest body's vertices (m), 70 keypoints, faces and skin weights."""
+def _rest_body(shape: tuple[float, ...] = ()):
+    """The rest body's vertices (m), 70 keypoints, faces and skin weights.
+    ``shape``: its first shape parameters, the others zero."""
     import torch
     from huggingface_hub import snapshot_download
 
@@ -38,8 +39,10 @@ def _rest_body():
     scale, mapping, faces = get("scale_mean").float(), get("keypoint_mapping").float(), get("faces").numpy()
     del checkpoint, state
     model = torch.jit.load(f"{folder}/assets/mhr_model.pt", map_location="cpu")
+    identity = torch.zeros(1, 45)
+    identity[0, :len(shape)] = torch.tensor(shape)
     with torch.no_grad():
-        v, skeleton = model(torch.zeros(1, 45), torch.cat([torch.zeros(1, 136), scale[None]], 1), torch.zeros(1, 72))
+        v, skeleton = model(identity, torch.cat([torch.zeros(1, 136), scale[None]], 1), torch.zeros(1, 72))
     v, joints = v[0] / 100, skeleton[0, :, :3] / 100
     keypoints = (mapping @ torch.cat([v, joints]))[:70].numpy()
     tensors = {k: t.numpy() for k, t in [*model.named_buffers(), *model.named_parameters()] if "skin" in k}

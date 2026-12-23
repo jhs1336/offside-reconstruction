@@ -54,6 +54,7 @@ function ShowMenu({ work }: WorkProps) {
       ) : null}
       <Check label="Player numbers" on={d.numbers} onChange={(numbers) => show({ numbers })} />
       <Check label="Grass" on={d.grass} onChange={(grass) => show({ grass })} />
+      <Check label="Players in kit" on={d.kit} onChange={(kit) => show({ kit })} />
       <Check label="How sure each part is" on={d.unsure} onChange={(unsure) => show({ unsure })} />
       {d.unsure ? <p className="key"><i style={{ background: '#cbd5e1' }} />Sure<i style={{ background: '#fbb315' }} />Less<i style={{ background: '#dc3c3d' }} />Guessed</p> : null}
       {offside ? (

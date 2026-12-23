@@ -136,6 +136,13 @@ pnpm preview    # Serve the built bundle locally
 pnpm lint       # Oxlint
 ```
 
+The web app has two pages:
+
+- **The app**, <http://localhost:5173/>: an incident from the video to the answer in six steps (Moment, Pitch, Players, Teams, Bodies, Offside), with the footage and the 3D side by side. Code in `apps/web/src/app/`.
+- **The workbench**, <http://localhost:5173/workbench.html>: the earlier interface, with every tool, setting and measurement, and the labelling tools. The sections below that name a tab or a view mean this page.
+
+[`docs/app-contents.md`](./docs/app-contents.md) lists everything there is, whether it is in the app, and the order the app makes it in.
+
 **Note**: Run the backend and frontend in two terminals during development. The frontend's API base URL will be configured via a `VITE_API_URL` env var once the backend is wired up.
 
 ## Automatic pitch-marking detection (classical, experimental)

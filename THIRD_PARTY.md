@@ -8,6 +8,7 @@ The project itself is licensed under the AGPL-3.0 ([LICENSE](LICENSE)). It inclu
 |---|---|---|---|
 | T-DEED (inference code for the ball-action spotter) | `third_party/tdeed/` | GPL-3.0; parts derived from E2E-Spot are BSD-3-Clause (both licence texts are in that folder) | [arturxe2/T-DEED](https://github.com/arturxe2/T-DEED) at commit `d953b4de8a2ad941c565e1683c5b07255cbe644e`, changed to run on any device (each change is marked in the file) |
 | SAM 3D Body (inference code for the appearance-first body reconstruction) | `third_party/sam_3d_body/` | SAM License (in that folder; covers the code and the checkpoints) | [facebookresearch/sam-3d-body](https://github.com/facebookresearch/sam-3d-body) at commit `b5c765a0d89d789985e186d396315e7590887b94`, changed to run on any device and without PyTorch Lightning (each change is marked in the file) |
+| Vertex positions of the MHR body model's rest body, and how they move to the drawn body (derived from the SAM 3D Body checkpoint) | `apps/web/public/body-look.bin` | SAM License (text in `third_party/sam_3d_body/`) | Made by `python -m backend.vision.evaluation body-look` |
 
 T-DEED is optional: without it, or without its checkpoint, the pass scan runs on the ball path and the players' keypoints alone.
 

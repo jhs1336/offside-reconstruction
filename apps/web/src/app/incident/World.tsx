@@ -1,5 +1,5 @@
 /** The 3D: the pitch under floodlights, everyone's body with their number, and the offside plane from touchline to touchline. */
-import { memo, useEffect, useImperativeHandle, useMemo, useRef, type ComponentRef, type Ref, type RefObject } from 'react';
+import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref, type RefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Line, OrbitControls, Outlines } from '@react-three/drei';
 import {
@@ -8,6 +8,8 @@ import {
 } from 'three';
 import { geometryKey, type BodyGeometry } from '../../bodies/glb';
 import { vertexColours, type Thresholds } from '../../bodies/confidence';
+import { canDress, dress, loadLook, type BodyLook } from '../../bodies/dress';
+import { kitMaterial, kitOf } from '../../bodies/kit-material';
 import type { AttackerMargin } from '../../offside/offside-api';
 import { cameraSide, sceneBall, sceneFigures, scenePitch, worldBodies, type SceneFigure } from '../../scene/incident-scene';
 import type { PitchDimensions } from '../../scene/pitch-dimensions';
@@ -220,7 +222,19 @@ function Plane({ x, width, colour, range }: { readonly x: number; readonly width
   );
 }
 
-function Body({ geometry, offset, colour, lit, unsure }: {
+/** What the bodies are dressed with, once it is wanted and loaded. Without it they are drawn plain. */
+function useLook(wanted: boolean): BodyLook | null {
+  const [look, setLook] = useState<BodyLook | null>(null);
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    loadLook().then((l) => { if (live) setLook(l); }, () => {});
+    return () => { live = false; };
+  }, [wanted]);
+  return wanted ? look : null;
+}
+
+function Body({ geometry, offset, colour, lit, unsure, look }: {
   readonly geometry: BodyGeometry;
   readonly offset: readonly [number, number, number];
   readonly colour: string;
@@ -228,8 +242,27 @@ function Body({ geometry, offset, colour, lit, unsure }: {
   readonly lit: number;
   /** Show how sure each part is instead of the team's colour. */
   readonly unsure: Thresholds | null;
+  /** Dress them as a footballer with this (null: the body exactly as reconstructed, in one colour). */
+  readonly look: BodyLook | null;
 }) {
   const colours = useMemo(() => (unsure !== null && geometry.confidence !== null ? vertexColours(geometry.confidence, unsure) : null), [unsure, geometry]);
+  const dressed = look !== null && colours === null && canDress(geometry, look) ? dress(geometry, look) : null;
+  const inKit = dressed !== null;
+  const kit = useMemo(() => (inKit ? kitMaterial(kitOf(colour)) : null), [inKit, colour]);
+  useEffect(() => () => kit?.dispose(), [kit]);
+  if (look !== null && dressed !== null && kit !== null) {
+    return (
+      <mesh key={`${geometryKey(geometry)}-kit`} position={[...offset]} material={kit} castShadow>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[dressed.positions, 3]} />
+          <bufferAttribute attach="attributes-normal" args={[dressed.normals, 3]} />
+          <bufferAttribute attach="attributes-rest" args={[look.rest, 3]} />
+          <bufferAttribute attach="index" args={[geometry.indices, 1]} />
+        </bufferGeometry>
+        {lit > 0 ? <Outlines thickness={lit} color="#ffffff" /> : null}
+      </mesh>
+    );
+  }
   return (
     <mesh key={`${geometryKey(geometry)}-${colours !== null}`} position={[...offset]} castShadow>
       <bufferGeometry>
@@ -262,6 +295,8 @@ export interface WorldDisplay {
   readonly lineColour: string;
   /** Colour the bodies by how sure each part is. */
   readonly unsure: boolean;
+  /** Draw them as footballers, rather than as the bare reconstructed bodies. */
+  readonly kit: boolean;
 }
 export interface WorldHandle {
   /** The 3D as it is on screen, with its numbers. */
@@ -326,6 +361,8 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
   const showPlane = line !== null && display.plane;
   const showDistance = showPlane && display.distance && from !== null;
   const unsure = useMemo<Thresholds | null>(() => (display.unsure ? { high: 0.6, medium: 0.25 } : null), [display.unsure]);
+
+  const bodyLook = useLook(display.kit);
 
   const anchors = useMemo(() => {
     const at = new Map(figures.map((f) => [f.key, headOf(f)] as const));
@@ -406,7 +443,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
               onPointerOut={() => onHover(null)}
             >
               {f.body !== null
-                ? <Body geometry={f.body} offset={f.bodyOffset} colour={paint.fill} lit={lit * dpr} unsure={unsure} />
+                ? <Body geometry={f.body} offset={f.bodyOffset} colour={paint.fill} lit={lit * dpr} unsure={unsure} look={bodyLook} />
                 : <Player position={[...f.position]} rotation={[...f.rotation]} teamColor={paint.fill} />}
               {f.body === null && lit > 0 ? (
                 <mesh position={[f.position[0], 0.03, f.position[2]]} rotation={[-Math.PI / 2, 0, 0]}>

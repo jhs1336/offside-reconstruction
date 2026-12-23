@@ -36,6 +36,8 @@ export interface Display {
   readonly grass: boolean;
   readonly lineColour: string;
   readonly unsure: boolean;
+  /** Players drawn in kit, rather than as the bare reconstructed bodies. */
+  readonly kit: boolean;
   /** The 3D view buttons without their names. */
   readonly smallViews: boolean;
   /** Bodies over the footage, rather than skeletons. */
@@ -44,7 +46,7 @@ export interface Display {
   readonly right: boolean;
 }
 export const FIRST_DISPLAY: Display = {
-  plane: true, distance: true, numbers: true, grass: true, lineColour: LINE_COLOURS[0][1], unsure: false, smallViews: false, bodies: true, left: true, right: true,
+  plane: true, distance: true, numbers: true, grass: true, lineColour: LINE_COLOURS[0][1], unsure: false, kit: true, smallViews: false, bodies: true, left: true, right: true,
 };
 /** What the next click (or drag) on the footage does. */
 export type Tool =

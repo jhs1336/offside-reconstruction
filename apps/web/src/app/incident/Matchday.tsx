@@ -24,7 +24,7 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
   const world = useRef<WorldHandle | null>(null);
   const root = useRef<HTMLDivElement>(null);
   // Its own colours, whatever the app's are set to.
-  const work = { ...given, display: { ...given.display, plane: true, distance: true, numbers: true, grass: true, unsure: false, lineColour: PINK } };
+  const work = { ...given, display: { ...given.display, plane: true, distance: true, numbers: true, grass: true, unsure: false, kit: true, lineColour: PINK } };
   const { selection, result, attacker: a, scene3d, teams } = work;
   useEffect(() => {
     root.current?.focus();
