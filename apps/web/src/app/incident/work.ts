@@ -22,16 +22,22 @@ import type { PictureHandle } from './Picture';
 import { useSilhouettes, planeOf, type PlacedBody } from './silhouettes';
 import { better, stageIn, type Better } from './plan';
 import { openUpTo, stateOf, stepIndex, STEPS } from './steps';
+import { othersOf } from './distances';
+import type { FlightKind } from './flight-path';
+import { useFlight } from './use-flight';
 import { useFollow } from './use-follow';
 import { useIncident } from './use-incident';
 import { usePitch } from './use-pitch';
 import { useReferees } from './use-referees';
 import { VIEWS, type View } from './views';
+import type { Line3d } from './World';
 
 export const LINE_COLOURS = [['Amber', '#ffb224'], ['Red', '#ff5c4d'], ['Cyan', '#3dd3e8'], ['White', '#ffffff']] as const;
 export interface Display {
   readonly plane: boolean;
   readonly distance: boolean;
+  /** The distances of the other attackers near the line too. */
+  readonly others: boolean;
   readonly numbers: boolean;
   readonly grass: boolean;
   readonly lineColour: string;
@@ -46,7 +52,7 @@ export interface Display {
   readonly right: boolean;
 }
 export const FIRST_DISPLAY: Display = {
-  plane: true, distance: true, numbers: true, grass: true, lineColour: LINE_COLOURS[0][1], unsure: false, kit: true, smallViews: false, bodies: true, left: true, right: true,
+  plane: true, distance: true, others: true, numbers: true, grass: true, lineColour: LINE_COLOURS[0][1], unsure: false, kit: true, smallViews: false, bodies: true, left: true, right: true,
 };
 /** What the next click (or drag) on the footage does. */
 export type Tool =
@@ -63,7 +69,7 @@ export function useWork(id: string, routeStep: StepId | null) {
   const inputs = data.scene.scene?.offside?.inputs ?? null;
 
   // --- how far it has got ---------------------------------------------------
-  const [kept, keepProgress] = useKept(`progress.${id}`, { confirmed: 1, skippedBodies: false, momentKept: false, referees: [] as readonly string[] });
+  const [kept, keepProgress] = useKept(`progress.${id}`, { confirmed: 1, skippedBodies: false, momentKept: false, referees: [] as readonly string[], flights: [] as readonly FlightKind[] });
   const loaded = calibration !== undefined && data.detections !== undefined && data.people.status !== null && data.bodies.loaded;
   const progress = {
     calibrated: !!calibration,
@@ -180,6 +186,7 @@ export function useWork(id: string, routeStep: StepId | null) {
   // --- display ------------------------------------------------------------------
   const [display, keepDisplay] = useKept<Display>('display', FIRST_DISPLAY);
   const show = useCallback((part: Partial<Display>) => keepDisplay((d) => ({ ...d, ...part })), [keepDisplay]);
+  const others = useMemo(() => (display.others ? othersOf(result?.attackers ?? [], attacker, hover) : []), [display.others, result, attacker, hover]);
   const [layout, keepLayout] = useKept<Layout>('layout', FIRST_LAYOUT);
   const setLayout = useCallback((part: Partial<Layout>) => keepLayout((l) => ({ ...l, ...part })), [keepLayout]);
   const [view, setViewOnly] = useState<{ readonly id: View; readonly turn: number }>({ id: 'behind', turn: 0 });
@@ -191,25 +198,40 @@ export function useWork(id: string, routeStep: StepId | null) {
   const due = queued !== null && follow.settled && !referees.pending && data.job === null && !data.people.busy ? queued : null;
   const { build } = data;
   const bodiesState = stageIn(plan, 'bodies')?.state;
+  const anyMade = progress.bodies;
   useEffect(() => {
     if (due === null) return;
     setQueued(null);
     if (due.ifNeeded && bodiesState === 'done') return;
-    keepProgress((k) => ({ ...k, skippedBodies: false }));
+    // The first bodies of this incident are flown into when they are there, and so is its line.
+    keepProgress((k) => ({ ...k, skippedBodies: false, flights: anyMade ? k.flights : ['bodies', 'offside'] }));
     const count = due.who === 'all' ? (selection?.people.filter((p) => p.origin === 'detection').length ?? 0) : (selection?.members.filter((m) => m.role !== null).length ?? 0);
     void build(due.approach, due.who, count, due.approach === 'hybrid' ? due.frames : 0);
-  }, [due, bodiesState, build, selection, keepProgress]);
+  }, [due, bodiesState, anyMade, build, selection, keepProgress]);
   const has3d = data.scene.scene !== null && (progress.bodies || kept.skippedBodies) && at >= stepIndex('teams') && !(building && data.bodies.made.length === 0);
-  const shown: Layout['show'] = has3d ? layout.show : 'footage';
 
   // --- the bodies and the plane, as the camera sees them ----------------------------
   const scene = data.scene.scene;
   const world = scene?.world ?? null;
   const meshes = data.scene.meshes;
   const line = result?.line ?? null;
+  const flights = useFlight({
+    step: step.id,
+    due: kept.flights,
+    ready: has3d && !building && !data.scene.busy && !data.people.busy && data.bodies.stale === null && world?.camera != null
+      && (scene?.bodies === null ? kept.skippedBodies : meshes !== null) && (step.id !== 'offside' || (attacker !== null && line !== null)),
+    flown: useCallback((kind: FlightKind) => keepProgress((k) => ({ ...k, flights: k.flights.filter((f) => f !== kind && kind !== 'offside') })), [keepProgress]),
+  });
+  /** The first bodies are shown by flying to them: until then the footage stays as it was. */
+  const heldBack = flights.awaited && world?.camera != null && data.bodies.stale === null;
+  const shown: Layout['show'] = !has3d || (heldBack && step.id === 'bodies') ? 'footage' : layout.show;
   const ownLine = systemBoundary(scene?.offside ?? null);
   /** The same object while the line is the same, so that the 3D does not redraw for nothing. */
-  const line3d = useMemo(() => (line === null ? null : { x: line.world_x_m, own: ownLine }), [line, ownLine]);
+  const line3d = useMemo<Line3d | null>(() => {
+    if (line === null) return null;
+    const [x, y, z] = line.point_m;
+    return { x: line.world_x_m, own: ownLine, at: line.set_by === 'user' ? null : [x, line.set_by === 'ball' ? y + 0.2 : 1.9, z] };
+  }, [line, ownLine]);
   const placed = useMemo<readonly PlacedBody[] | null>(() => {
     if (scene === null || meshes === null) return null;
     const who = new Map(scene.selection.people.map((p) => [p.key, p]));
@@ -265,12 +287,12 @@ export function useWork(id: string, routeStep: StepId | null) {
     goTo, goOn,
     pitch, map, seen, side, dimensions, width, height,
     skipBodies: (skip: boolean) => {
-      keepProgress((k) => ({ ...k, confirmed: skip ? 5 : k.confirmed, skippedBodies: skip }));
+      keepProgress((k) => ({ ...k, confirmed: skip ? 5 : k.confirmed, skippedBodies: skip, flights: skip && k.confirmed < 5 ? ['offside'] : k.flights }));
       if (skip) goTo(5);
     },
     names, rename, nameOf, teams, paint, byKey, sides, opponents, margins,
     teamName: (team: TeamId | null) => (team === null ? 'Nobody' : teams.nameOf(team)),
-    current, person: current === null ? null : (byKey.get(current) ?? null), attacker, pick, hover, setHover, lit, setLit,
+    current, person: current === null ? null : (byKey.get(current) ?? null), attacker, others, pick, hover, setHover, lit, setLit,
     tool, setTool,
     /** A line or corner of the pitch in the hand: the next drag or click on the footage places it. */
     take: ({ kind, id: is }: Target) => {
@@ -278,6 +300,12 @@ export function useWork(id: string, routeStep: StepId | null) {
       setTool({ id: kind === 'line' ? 'line' : 'corner', is });
     },
     display, show, layout, setLayout, view, setView, views: VIEWS, has3d, shown, building, hasBodies,
+    ...flights, heldBack,
+    /** Into the 3D once more. It ends in the view that is open, or beside the pitch if that is where it starts. */
+    fly: () => {
+      setView(view.id === 'camera' ? 'behind' : view.id);
+      flights.fly();
+    },
     scene3d: scene, meshes, offside: scene?.offside ?? null, inputs, result, line, line3d, silhouettes, plane, mapPeople,
     /** Rebuild the bodies, as soon as nothing they rest on is still being made. */
     rebuild: (approach: BodyApproach, who: BodyPeople = 'all') => setQueued({ approach, who, frames: bodyFrames, ifNeeded: false }),

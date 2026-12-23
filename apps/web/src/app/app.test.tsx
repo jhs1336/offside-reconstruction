@@ -1,20 +1,28 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OffsideStatus } from '../offside/offside-api';
-import { correctedStatus, offsideStatus } from '../test/offside';
+import { attackerMargin, correctedStatus, offsideStatus, RESULT } from '../test/offside';
 import { App } from './App';
 
 // No WebGL and no canvas in jsdom: the 3D is a list of who is in it.
 vi.mock('./incident/World', () => ({
   PLANE_HEIGHT: 2.44,
-  World: ({ scene, onPick }: { scene: { selection: { people: { key: string }[] } }; onPick: (key: string) => void }) => (
+  World: ({ scene, onPick, fly }: { scene: { selection: { people: { key: string }[] } }; onPick: (key: string) => void; fly?: { onReady: () => void; onEnd: () => void } }) => fly ? (
+    <div><button type="button" onClick={fly.onReady}>Take off</button><button type="button" onClick={fly.onEnd}>Land</button></div>
+  ) : (
     <div aria-label="3D reconstruction">{scene.selection.people.map((p) => <button key={p.key} type="button" onClick={() => onPick(p.key)}>3D {p.key}</button>)}</div>
   ),
 }));
+vi.mock('./incident/photo', () => ({ photoOf: async () => ({ frame: { dispose() {} }, empty: { dispose() {} } }) }));
 vi.mock('./incident/silhouettes', () => ({ useSilhouettes: () => null, planeOf: () => null }));
 
 const ID = `inc_${'a'.repeat(32)}`;
 const DIMENSIONS = { length: 105, width: 68, penalty_area_depth: 16.5, penalty_area_width: 40.32, goal_area_depth: 5.5, goal_area_width: 18.32, goal_width: 7.32, penalty_spot_distance: 11, centre_circle_radius: 9.15 };
+/** High beside the pitch, looking straight across it. */
+const CAMERA = {
+  position_m: [50, 13, 98], rotation_world_to_camera: [[1, 0, 0], [0, -1, 0], [0, 0, -1]], forward: [0, 0, -1], up: [0, 1, 0], right: [1, 0, 0], target_m: null,
+  focal_px: 1500, image_width: 1280, image_height: 720, lens_k: 0, fov_deg: [46, 27],
+};
 const H = [[10, 0, 0], [0, 10, 0], [0, 0, 1]];
 const person = (key: string, team: 0 | 1, x: number, more = {}) => ({
   key, origin: 'detection', class_name: 'player', score: 0.9, team, team_source: 'automatic', automatic_team: team, team_uncertain: false,
@@ -26,6 +34,8 @@ let have: {
   calibration: boolean; detections: boolean; placement: string; bodies: 'none' | 'current' | 'stale'; built: number; offside: OffsideStatus;
   /** The video opens, and what has been made from it so far. */
   video: boolean; made: string[];
+  /** The recording camera is known: the 3D can be flown into. */
+  camera: boolean;
   /** Stages that are not simply there or missing. */
   stages: Partial<Record<string, { state: string; reason: string }>>;
   /** det_003 is a referee to those who follow them, though this frame has a player. */
@@ -77,7 +87,7 @@ const TEMPLATE = {
 const scene = () => ({
   incident: { id: ID, video_file_name: 'match.mkv', frame_index: 312, time_s: 12.48, frame_width: 1280, frame_height: 720, selection_method: 'manual_frame_selection' },
   frame_url: '', selection: selection(), reprojection: null, components: [], checks: [], bodies: null, offside: have.offside,
-  world: { dimensions: DIMENSIONS, camera: null, goals: [], approach: null, objects: [], warnings: [] },
+  world: { dimensions: DIMENSIONS, camera: have.camera ? CAMERA : null, goals: [], approach: null, objects: [], warnings: [] },
 });
 
 function answer(method: string, url: string): [number, unknown] {
@@ -134,7 +144,7 @@ function answer(method: string, url: string): [number, unknown] {
 }
 
 beforeEach(() => {
-  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, suggested: null, referee: false };
+  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, camera: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, suggested: null, referee: false };
   role = { class_name: 'player', source: 'automatic' };
   calls = [];
   localStorage.clear();
@@ -267,6 +277,80 @@ describe('everything we can find out', () => {
     expect(screen.getByRole('button', { name: 'Moment, worth a look' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Mine is right' }));
     await waitFor(() => expect(screen.queryByText(/3 frames earlier/)).not.toBeInTheDocument());
+  });
+});
+
+it('draws the distance of everyone it could be about on the footage, until told not to', async () => {
+  vi.stubGlobal('ResizeObserver', class {
+    tell: (entries: object[]) => void;
+    constructor(tell: (entries: object[]) => void) { this.tell = tell; }
+    observe() { this.tell([{ contentRect: { width: 1000, height: 700 } }]); }
+    disconnect() {}
+  });
+  const other = attackerMargin('det_000', -4.2, { classification: 'onside_position' });
+  const { point } = other.leading;
+  // Standing elsewhere across the pitch.
+  const moved = { ...other, leading: { ...other.leading, point: { ...point, world_m: [point.world_m[0], 1.7, 10] as const } } };
+  have = { ...have, camera: true, offside: offsideStatus({ result: { ...RESULT, attackers: [RESULT.attackers[0], moved] } }) };
+  localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 5, skippedBodies: true }));
+  localStorage.setItem('offside.layout', JSON.stringify({ show: 'both' }));
+  const page = open(`#/incident/${ID}/offside`);
+  await within(right()).findByText('Too close to tell');
+  const drawn = () => [...page.container.querySelectorAll('.distance')].map((e) => e.textContent);
+  await waitFor(() => expect(drawn()).toEqual(['8 cm', '4.2 m']));
+  fireEvent.click(screen.getAllByRole('button', { name: 'What to show' })[0]);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Other attackers’ distances' }));
+  expect(drawn()).toEqual(['8 cm']);
+});
+
+describe('the flight from the footage into the 3D', () => {
+  const flying = () => screen.queryByRole('region', { name: 'Flying into the 3D' });
+  const flights = () => JSON.parse(localStorage.getItem(`offside.progress.${ID}`)!).flights;
+  it('comes by itself for the first line, and once skipped does not come again', async () => {
+    have = { ...have, bodies: 'none', camera: true };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/bodies`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Go on without them' }));
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/offside`));
+    act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+    fireEvent.click(await screen.findByRole('button', { name: 'Take off' }));
+    expect(flights()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(flying()).not.toBeInTheDocument());
+  });
+  it('is still to come when the first bodies are made, and so is the one for the line', async () => {
+    have = { ...have, bodies: 'none', camera: true, video: true };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/bodies`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
+    await waitFor(() => expect(have.bodies).toBe('current'));
+    expect(flights()).toEqual(['bodies', 'offside']);
+  });
+  it('can be asked for with only the footage on screen, and then shows the 3D it lands in', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      tell: (entries: object[]) => void;
+      constructor(tell: (entries: object[]) => void) { this.tell = tell; }
+      observe() { this.tell([{ contentRect: { width: 1000, height: 700 } }]); }
+      disconnect() {}
+    });
+    have = { ...have, camera: true };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 5, skippedBodies: true }));
+    open(`#/incident/${ID}/offside`);
+    const button = await screen.findByRole('button', { name: 'Fly in from the footage' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole('button', { name: 'Take off' }));
+    expect(JSON.parse(localStorage.getItem('offside.layout')!).show).toBe('both');
+    fireEvent.click(screen.getByRole('button', { name: 'Land' }));
+    await waitFor(() => expect(flying()).not.toBeInTheDocument());
+    // Now in the 3D's own title bar, and only there.
+    expect(screen.getAllByRole('button', { name: 'Fly in from the footage' })).toHaveLength(1);
+  });
+  it('does not come over an incident that was finished before', async () => {
+    have = { ...have, camera: true };
+    open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('Too close to tell');
+    expect(flying()).not.toBeInTheDocument();
   });
 });
 

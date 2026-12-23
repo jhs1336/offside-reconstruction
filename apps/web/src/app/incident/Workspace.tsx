@@ -11,6 +11,7 @@ import { Icon } from '../ui/Icon';
 import { ActivityBar } from './ActivityBar';
 import { BodiesDetails, BodiesList } from './BodiesPanels';
 import { footagePicture, saveData, savePicture } from './export';
+import { Flight, FlyButton } from './Flight';
 import { Footage } from './Footage';
 import { Matchday } from './Matchday';
 import { OffsideDetails, OffsideList } from './OffsidePanels';
@@ -50,6 +51,7 @@ function ShowMenu({ work }: WorkProps) {
         <>
           <Check label="Offside plane" on={d.plane} onChange={(plane) => show({ plane })} />
           <Check label="Distance" on={d.distance} onChange={(on) => show({ distance: on })} />
+          {d.plane && d.distance ? <Check label="Other attackers’ distances" on={d.others} onChange={(others) => show({ others })} /> : null}
         </>
       ) : null}
       <Check label="Player numbers" on={d.numbers} onChange={(numbers) => show({ numbers })} />
@@ -81,6 +83,7 @@ function Views({ work }: WorkProps) {
       </div>
       <footer>
         <ShowMenu work={work} />
+        <FlyButton work={work} />
         <IconButton icon={small ? 'wide' : 'narrow'} label={small ? 'Show the names' : 'Only show the icons'} onClick={() => work.show({ smallViews: !small })} />
       </footer>
     </div>
@@ -242,8 +245,9 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
       teams={work.teams}
       view={work.view.id}
       turn={work.view.turn}
-      line={offsideStep ? work.line3d : null}
+      line={offsideStep && !work.heldBack ? work.line3d : null}
       attacker={offsideStep ? work.attacker : null}
+      others={offsideStep ? work.others : undefined}
       current={work.current}
       hover={work.hover}
       display={display}
@@ -288,10 +292,12 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
               <>
                 <Select kind="view" label="3D view" value={work.view.id} onChange={(v) => work.setView(v as View)} options={VIEWS.map((v) => [v.id, v.name] as const)} />
                 <ShowMenu work={work} />
+                <FlyButton work={work} />
               </>
             }
             bars={<Views work={work} />}
           />
+          {work.flight !== null ? <Flight key={work.flight.kind} work={work} world={world} /> : null}
           <Notice work={work} />
           {error !== null ? <div className="stale" role="alert"><p>{error}</p><button type="button" onClick={() => setError(null)}>Close</button></div> : null}
         </div>

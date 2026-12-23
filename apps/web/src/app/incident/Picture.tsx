@@ -23,6 +23,8 @@ export interface FrameBox {
 }
 export interface PictureHandle {
   readonly zoomTo: (box: FrameBox) => void;
+  /** Where the whole frame lies on screen (in the window's pixels), however it is zoomed. */
+  readonly place: () => { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
 }
 /** Something on the picture taken hold of: it follows the pointer from where it was. */
 export interface Grab {
@@ -117,7 +119,11 @@ export function Picture({ src, label, width: W, height: H, draw, tags, tool = nu
   }, [w, h, fit, clamped]);
   useImperativeHandle(ref, () => ({
     zoomTo: (b) => setLook({ zoom: Math.min(MOST, (h * 0.42) / (b.h * fit)), x: b.x + b.w / 2, y: b.y + b.h / 2 }),
-  }), [h, fit]);
+    place: () => {
+      const r = root.current?.getBoundingClientRect();
+      return !r || w === 0 ? null : { x: r.x + w / 2 - cx * s, y: r.y + h / 2 - cy * s, width: W * s, height: H * s };
+    },
+  }), [w, h, fit, cx, cy, s, W, H]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === '0' && !e.ctrlKey && !e.metaKey && !(e.target as Element).closest?.('input, select, textarea')) setLook({ zoom: 1, x: W / 2, y: H / 2 });

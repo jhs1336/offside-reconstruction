@@ -3,9 +3,8 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { incidentFrameUrl } from '../../video/incidents-api';
 import { finalSceneUrl } from '../../world/scene-api';
-import { distance } from '../format';
 import { badgeOf } from '../people';
-import { boxOf, distanceAt, Layers, numbered } from './Footage';
+import { boxOf, distancesOn, Layers, numbered } from './Footage';
 import { drawTag } from './tags';
 import type { Work } from './work';
 
@@ -87,8 +86,7 @@ export async function footagePicture(work: Work): Promise<HTMLCanvasElement> {
       if (b) drawTag(ctx, b.x + b.w / 2, b.y - 5 * k, badgeOf(p), work.paint(p), k, p.key === work.current);
     }
   }
-  const at = work.step.id === 'offside' && work.display.plane && work.display.distance ? distanceAt(work, (x, y) => [x, y], [width, height]) : null;
-  if (at && work.attacker) drawTag(ctx, at[0], at[1] + 20 * k, distance(work.attacker.margin_m), { fill: work.display.lineColour, ink: '#17130a' }, 1.25 * k);
+  for (const d of distancesOn(work, (x, y) => [x, y], [width, height], k)) drawTag(ctx, d.x, d.bottom, d.text, d.paint, (d.main ? 1.25 : 1) * k);
   return canvas;
 }
 

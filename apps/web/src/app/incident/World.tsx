@@ -4,7 +4,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Line, OrbitControls, Outlines } from '@react-three/drei';
 import {
   BufferGeometry, CanvasTexture, Color, Float32BufferAttribute, Object3D, PerspectiveCamera, SRGBColorSpace, Vector3,
-  type Scene, type WebGLRenderer,
+  type Group, type Scene, type WebGLRenderer,
 } from 'three';
 import { geometryKey, type BodyGeometry } from '../../bodies/glb';
 import { vertexColours, type Thresholds } from '../../bodies/confidence';
@@ -21,6 +21,8 @@ import type { WorldCamera } from '../../world/world-api';
 import { distance } from '../format';
 import { badgeOf, paintOf, type Teams } from '../people';
 import { markingsOf, type P2 } from '../pitch';
+import { laidOut, paintOfDistance, tagBox, type Box } from './distances';
+import { FlyRig, type Flying } from './FlyRig';
 import { drawTag } from './tags';
 import { fovOn, poseOf, type Pose, type Stage, type View } from './views';
 
@@ -32,6 +34,14 @@ export interface WorldLook {
   readonly sky: string;
   readonly grass: string;
   readonly plain: string;
+}
+export interface Line3d {
+  /** The offside line, along the pitch. */
+  readonly x: number;
+  /** The system's own, when the user moved it. */
+  readonly own: number | null;
+  /** What it stands at, up to its top (null: where the user put it). */
+  readonly at: readonly [number, number, number] | null;
 }
 export const FLOODLIT: WorldLook = { sky: '#131416', grass: '#3a6444', plain: '#35383e' };
 
@@ -160,35 +170,65 @@ interface Spot {
   y: number;
   shown: boolean;
 }
+/** A distance to the line: from the part of the body that is furthest forward. */
+interface Measured {
+  readonly key: string;
+  readonly text: string;
+  readonly main: boolean;
+  readonly pointed: boolean;
+  readonly from: readonly [number, number, number];
+}
 /** Keeps what is written over the 3D (outside the canvas) where it belongs. */
-function Anchors({ at, spots, elements, below }: {
+function Anchors({ at, spots, elements, measured, lineX, written }: {
+  /** The top of everyone's head, for their number. */
   readonly at: ReadonlyMap<string, readonly [number, number, number]>;
   readonly spots: RefObject<Map<string, Spot>>;
   readonly elements: RefObject<Map<string, HTMLElement>>;
-  /** Drawn under its point rather than over it. */
-  readonly below: string;
+  readonly measured: readonly Measured[];
+  readonly lineX: number;
+  /** Where the distances were written last. */
+  readonly written: RefObject<ReadonlyMap<string, Box>>;
 }) {
   const invalidate = useThree((s) => s.invalidate);
-  useEffect(() => invalidate(), [at, invalidate]);
+  useEffect(() => invalidate(), [at, measured, lineX, invalidate]);
   useFrame(({ camera, size }) => {
     camera.updateMatrixWorld();
     spots.current.clear();
-    for (const [key, p3] of at) {
+    const seen = (p3: readonly [number, number, number]): Spot => {
       const p = new Vector3(...p3).project(camera);
-      const spot = {
+      return {
         x: ((p.x + 1) / 2) * size.width,
         y: ((1 - p.y) / 2) * size.height,
         shown: p.z < 1 && Math.abs(p.x) < 1.05 && Math.abs(p.y) < 1.05,
       };
+    };
+    const put = (el: HTMLElement | undefined, transform: string | null) => {
+      if (!el) return;
+      if (transform !== null) el.style.transform = transform;
+      el.style.visibility = transform !== null ? 'inherit' : 'hidden';
+    };
+    const tags: Box[] = [];
+    for (const [key, p3] of at) {
+      const spot = seen(p3);
       spots.current.set(key, spot);
       const el = elements.current.get(key);
-      if (!el) continue;
-      el.style.transform = `translate(${spot.x}px, ${spot.y}px) translate(-50%, ${key === below ? '45%' : '-130%'})`;
-      el.style.visibility = spot.shown ? 'inherit' : 'hidden';
+      if (el && spot.shown) tags.push(tagBox(spot.x, spot.y - 5));
+      put(el, spot.shown ? `translate(${spot.x}px, ${spot.y}px) translate(-50%, -130%)` : null);
+    }
+    written.current = laidOut(measured.flatMap(({ key, text, main, pointed, from: [x, y, z] }) => {
+      const spot = seen([(x + lineX) / 2, y, z]);
+      return spot.shown ? [{ key, text, main, pointed, x: spot.x, y: spot.y }] : [];
+    }), tags);
+    for (const { key } of measured) {
+      const box = written.current.get(key);
+      put(elements.current.get(toLine(key)), box ? `translate(${box.x + box.width / 2}px, ${box.y}px) translateX(-50%)` : null);
     }
   });
   return null;
 }
+
+/** The element with somebody's distance, beside the one with their number. */
+const toLine = (key: string) => `${key} to the line`;
 
 function Keep({ into }: { readonly into: RefObject<{ gl: WebGLRenderer; scene: Scene; camera: PerspectiveCamera } | null> }) {
   const { gl, scene, camera } = useThree();
@@ -222,13 +262,13 @@ function Plane({ x, width, colour, range }: { readonly x: number; readonly width
   );
 }
 
-/** What the bodies are dressed with, once it is wanted and loaded. Without it they are drawn plain. */
-function useLook(wanted: boolean): BodyLook | null {
-  const [look, setLook] = useState<BodyLook | null>(null);
+/** What the bodies are dressed with, once it is wanted and loaded (undefined: still loading). Without it they are drawn plain. */
+function useLook(wanted: boolean): BodyLook | null | undefined {
+  const [look, setLook] = useState<BodyLook | null | undefined>(undefined);
   useEffect(() => {
     if (!wanted) return;
     let live = true;
-    loadLook().then((l) => { if (live) setLook(l); }, () => {});
+    loadLook().then((l) => { if (live) setLook(l); }, () => { if (live) setLook(null); });
     return () => { live = false; };
   }, [wanted]);
   return wanted ? look : null;
@@ -301,28 +341,33 @@ export interface WorldDisplay {
 export interface WorldHandle {
   /** The 3D as it is on screen, with its numbers. */
   readonly picture: () => HTMLCanvasElement | null;
+  /** Where it is on screen. */
+  readonly place: () => DOMRect | null;
 }
 
 const NOBODY = new Map<string, BodyGeometry>();
-const DISTANCE = 'distance';
+const NONE: readonly AttackerMargin[] = [];
 
-export const World = memo(function World({ scene, meshes, teams, view, turn = 0, line, attacker, current, hover, display, look = FLOODLIT, shift = NO_SHIFT, onPick, onHover, ref }: {
+export const World = memo(function World({ scene, meshes, teams, view, turn = 0, line, attacker, others = NONE, current, hover, display, look = FLOODLIT, shift = NO_SHIFT, fly = null, onPick, onHover, ref }: {
   readonly scene: FinalScene;
   readonly meshes: ReadonlyMap<string, BodyGeometry> | null;
   readonly teams: Teams;
   readonly view: View;
   /** Changes when the same view is asked for again: back to its place. */
   readonly turn?: number;
-  /** The offside line (null: not that far yet), and the system's own when the user moved it. */
-  readonly line: { readonly x: number; readonly own: number | null } | null;
-  /** Whose distance to the line is drawn. */
+  /** Null: not that far yet. */
+  readonly line: Line3d | null;
+  /** Whose distance to the line is drawn, and whose are drawn with it, more quietly. */
   readonly attacker: AttackerMargin | null;
+  readonly others?: readonly AttackerMargin[];
   readonly current: string | null;
   readonly hover: string | null;
   readonly display: WorldDisplay;
   readonly look?: WorldLook;
   /** Slide the picture, as a share of the canvas, to leave room for what lies over it. */
   readonly shift?: readonly [number, number];
+  /** Fly in from the footage, instead of being there. */
+  readonly fly?: Flying | null;
   readonly onPick: (key: string) => void;
   readonly onHover: (key: string | null) => void;
   readonly ref?: Ref<WorldHandle>;
@@ -345,11 +390,11 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
   const focus: P2 = line !== null && from !== null ? [from[0], from[2]] : standing !== null ? [standing[0], standing[2]] : middle;
   // To half a metre: a view keeps still while the numbers settle.
   const half = (v: number) => Math.round(v * 2) / 2;
-  const stageKey = JSON.stringify([half(focus[0]), half(focus[1]), line === null ? half(focus[0]) : Math.round(line.x * 20) / 20]);
-  const pose = useMemo(() => {
-    const [fx, fz, lineX] = JSON.parse(stageKey) as [number, number, number];
-    const stage: Stage = { camera: world.camera, side, upfield, focus: [fx, fz], lineX, people: figures.map((f) => [f.position[0], f.position[2]]) };
-    return poseOf(view, stage);
+  const stageKey = JSON.stringify([half(focus[0]), half(focus[1]), line === null ? half(focus[0]) : Math.round(line.x * 20) / 20, line?.at?.map(half) ?? null]);
+  const { pose, stage } = useMemo(() => {
+    const [fx, fz, lineX, decider] = JSON.parse(stageKey) as [number, number, number, P3 | null];
+    const at: Stage = { camera: world.camera, side, upfield, focus: [fx, fz], lineX, decider, people: figures.map((f) => [f.position[0], f.position[2]]) };
+    return { pose: poseOf(view, at), stage: at };
     // `figures` only frames the view from above; people moving must not move the camera. `turn` asks again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, turn, stageKey, side, upfield, world.camera]);
@@ -359,16 +404,25 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
   const target = useMemo(() => new Object3D(), []);
   const dpr = Math.min(2, Math.max(1, window.devicePixelRatio));
   const showPlane = line !== null && display.plane;
-  const showDistance = showPlane && display.distance && from !== null;
+  const [flownTo, setFlownTo] = useState(false);
+  const showDistance = showPlane && display.distance && from !== null && (fly === null || flownTo);
   const unsure = useMemo<Thresholds | null>(() => (display.unsure ? { high: 0.6, medium: 0.25 } : null), [display.unsure]);
 
-  const bodyLook = useLook(display.kit);
+  const loadedLook = useLook(display.kit);
+  const bodyLook = loadedLook ?? null;
+  const solids = useRef<Group | null>(null);
+  const plane = useRef<Group | null>(null);
+  const obstacles = useMemo(() => [
+    ...figures.map((f): P2 => [f.position[0], f.position[2]]),
+    ...(world.goals ?? []).flatMap((g) => g.members.flatMap(({ a_m: a, b_m: b }): P2[] => [0, 0.5, 1].map((t) => [a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t]))),
+  ], [figures, world.goals]);
 
-  const anchors = useMemo(() => {
-    const at = new Map(figures.map((f) => [f.key, headOf(f)] as const));
-    if (from !== null && line !== null) at.set(DISTANCE, [(from[0] + line.x) / 2, from[1], from[2]]);
-    return at;
-  }, [figures, from, line]);
+  const anchors = useMemo(() => new Map(figures.map((f) => [f.key, headOf(f)] as const)), [figures]);
+  const measured = useMemo<readonly Measured[]>(
+    () => (showDistance && attacker !== null ? [attacker, ...others] : []).map((a) => ({ key: a.key, text: distance(a.margin_m), main: a === attacker, pointed: a.key === hover, from: a.leading.point.world_m })),
+    [showDistance, attacker, others, hover],
+  );
+  const written = useRef<ReadonlyMap<string, Box>>(new Map());
   const elements = useRef(new Map<string, HTMLElement>());
   const spots = useRef(new Map<string, Spot>());
   const three = useRef<{ gl: WebGLRenderer; scene: Scene; camera: PerspectiveCamera } | null>(null);
@@ -378,6 +432,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
   };
 
   useImperativeHandle(ref, () => ({
+    place: () => three.current?.gl.domElement.getBoundingClientRect() ?? null,
     picture: () => {
       const t = three.current;
       if (t === null) return null;
@@ -399,17 +454,24 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
           if (s?.shown) drawTag(ctx, s.x * k, (s.y - 6) * k, badgeOf(p), paintOf(p, teams), k, p.key === current);
         }
       }
-      const s = spots.current.get(DISTANCE);
-      if (showDistance && s?.shown && attacker) drawTag(ctx, s.x * k, (s.y + 32) * k, distance(attacker.margin_m), { fill: display.lineColour, ink: '#17130a' }, 1.25 * k);
+      for (const { key, text, main } of measured) {
+        const box = written.current.get(key);
+        if (box) drawTag(ctx, (box.x + box.width / 2) * k, (box.y + box.height) * k, text, paintOfDistance(main, display.lineColour), (main ? 1.25 : 1) * k);
+      }
       return out;
     },
-  }), [selection, teams, display, current, showDistance, attacker]);
+  }), [selection, teams, display, current, measured]);
 
   return (
     <div className="world">
       <Canvas frameloop="demand" shadows="percentage" dpr={[1, 2]} flat camera={{ position: [...pose.position], fov: 26 }} aria-label="3D reconstruction">
         <color attach="background" args={[look.sky]} />
-        <Rig pose={pose} camera={view === 'camera' ? world.camera : null} shift={shift} />
+        {fly !== null && world.camera !== null ? (
+          <FlyRig
+            {...fly} ready={(!display.kit || loadedLook !== undefined) && (scene.bodies === null || meshes !== null)} camera={world.camera} pose={pose} stage={stage} pitch={pitch} sky={look.sky}
+            solids={solids} plane={plane} obstacles={obstacles} onLine={() => setFlownTo(true)}
+          />
+        ) : <Rig pose={pose} camera={view === 'camera' ? world.camera : null} shift={shift} />}
         <Keep into={three} />
         <hemisphereLight args={['#f4f7ff', '#2c4433', 1.25]} />
         <primitive object={target} position={[middle[0], 0, middle[1]]} />
@@ -432,49 +494,53 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
         {/* A hair line on top keeps the far ones from breaking up. */}
         {lines.lines.map((l) => <Line key={l.id} points={l.points} vertexColors={l.colours} lineWidth={1} transparent opacity={0.55} />)}
         <WorldGoals goals={world.goals ?? []} />
-        {figures.map((f) => {
-          const paint = paintOf(people.get(f.key)!, teams);
-          const lit = f.key === current ? 1.7 : f.key === hover ? 1.1 : 0;
-          return (
-            <group
-              key={f.key}
-              onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); onPick(f.key); } }}
-              onPointerOver={(e) => { e.stopPropagation(); onHover(f.key); }}
-              onPointerOut={() => onHover(null)}
-            >
-              {f.body !== null
-                ? <Body geometry={f.body} offset={f.bodyOffset} colour={paint.fill} lit={lit * dpr} unsure={unsure} look={bodyLook} />
-                : <Player position={[...f.position]} rotation={[...f.rotation]} teamColor={paint.fill} />}
-              {f.body === null && lit > 0 ? (
-                <mesh position={[f.position[0], 0.03, f.position[2]]} rotation={[-Math.PI / 2, 0, 0]}>
-                  <ringGeometry args={[0.55, 0.62, 40]} />
-                  <meshBasicMaterial color="#ffffff" />
-                </mesh>
-              ) : null}
-            </group>
-          );
-        })}
-        {ball !== null ? (
-          <>
-            <mesh position={[...ball.position]} castShadow onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); onPick('ball'); } }}>
-              <sphereGeometry args={[0.11, 24, 16]} />
-              <meshStandardMaterial color="#ffffff" roughness={0.5} />
-            </mesh>
-            {ball.raised ? <Line points={[[ball.position[0], 0.02, ball.position[2]], [...ball.position]]} color="#ffffff" lineWidth={1} dashed dashSize={0.15} gapSize={0.1} /> : null}
-          </>
-        ) : null}
-        {showPlane ? <Plane x={line.x} width={pitch.width} colour={display.lineColour} range={attacker?.uncertainty.range_m ?? 0} /> : null}
-        {showPlane && line.own !== null ? <Line points={[[line.own, 0.03, 0], [line.own, 0.03, pitch.width]]} color="#ffffff" lineWidth={1.5} dashed dashSize={0.6} gapSize={0.4} /> : null}
-        {showDistance ? (
-          <>
-            <Line points={[[...from], [line.x, from[1], from[2]]]} color={display.lineColour} lineWidth={3} depthTest={false} renderOrder={5} />
-            <mesh position={[...from]} renderOrder={6}>
-              <sphereGeometry args={[0.05, 12, 8]} />
+        <group ref={solids}>
+          {figures.map((f) => {
+            const paint = paintOf(people.get(f.key)!, teams);
+            const lit = fly !== null ? 0 : f.key === current ? 1.7 : f.key === hover ? 1.1 : 0;
+            return (
+              <group
+                key={f.key}
+                onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); onPick(f.key); } }}
+                onPointerOver={(e) => { e.stopPropagation(); onHover(f.key); }}
+                onPointerOut={() => onHover(null)}
+              >
+                {f.body !== null
+                  ? <Body geometry={f.body} offset={f.bodyOffset} colour={paint.fill} lit={lit * dpr} unsure={unsure} look={bodyLook} />
+                  : <Player position={[...f.position]} rotation={[...f.rotation]} teamColor={paint.fill} />}
+                {f.body === null && lit > 0 ? (
+                  <mesh position={[f.position[0], 0.03, f.position[2]]} rotation={[-Math.PI / 2, 0, 0]}>
+                    <ringGeometry args={[0.55, 0.62, 40]} />
+                    <meshBasicMaterial color="#ffffff" />
+                  </mesh>
+                ) : null}
+              </group>
+            );
+          })}
+          {ball !== null ? (
+            <>
+              <mesh position={[...ball.position]} castShadow onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); onPick('ball'); } }}>
+                <sphereGeometry args={[0.11, 24, 16]} />
+                <meshStandardMaterial color="#ffffff" roughness={0.5} />
+              </mesh>
+              {ball.raised ? <Line points={[[ball.position[0], 0.02, ball.position[2]], [...ball.position]]} color="#ffffff" lineWidth={1} dashed dashSize={0.15} gapSize={0.1} /> : null}
+            </>
+          ) : null}
+        </group>
+        <group ref={plane}>
+          {showPlane ? <Plane x={line.x} width={pitch.width} colour={display.lineColour} range={attacker?.uncertainty.range_m ?? 0} /> : null}
+          {showPlane && line.own !== null ? <Line points={[[line.own, 0.03, 0], [line.own, 0.03, pitch.width]]} color="#ffffff" lineWidth={1.5} dashed dashSize={0.6} gapSize={0.4} /> : null}
+        </group>
+        {line !== null ? measured.map(({ key, main, from: at }) => (
+          <group key={key}>
+            <Line points={[[...at], [line.x, at[1], at[2]]]} color={display.lineColour} lineWidth={main ? 3 : 1.5} transparent opacity={main ? 1 : 0.8} depthTest={false} renderOrder={main ? 5 : 3} />
+            <mesh position={[...at]} renderOrder={main ? 6 : 4}>
+              <sphereGeometry args={[main ? 0.05 : 0.035, 12, 8]} />
               <meshBasicMaterial color={display.lineColour} depthTest={false} transparent />
             </mesh>
-          </>
-        ) : null}
-        <Anchors at={anchors} spots={spots} elements={elements} below={DISTANCE} />
+          </group>
+        )) : null}
+        <Anchors at={anchors} spots={spots} elements={elements} measured={measured} lineX={line?.x ?? 0} written={written} />
       </Canvas>
       {display.numbers ? selection.people.map((p) => {
         const paint = paintOf(p, teams);
@@ -484,7 +550,10 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
           </span>
         );
       }) : null}
-      <span ref={hold(DISTANCE)} className="distance distance--world" style={{ background: display.lineColour }} hidden={!showDistance}>{attacker ? distance(attacker.margin_m) : ''}</span>
+      {measured.map(({ key, text, main }) => {
+        const paint = paintOfDistance(main, display.lineColour);
+        return <span key={key} ref={hold(toLine(key))} className="distance distance--world" data-other={!main || undefined} style={{ background: paint.fill, color: paint.ink }}>{text}</span>;
+      })}
     </div>
   );
 });

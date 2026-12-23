@@ -6,9 +6,11 @@ import { framePixel } from '../../scene/virtual-camera';
 import { badgeOf } from '../people';
 import type { P2 } from '../pitch';
 import { distance } from '../format';
+import { laidOut, paintOfDistance, tagBox, type Label } from './distances';
 import { incidentFrameUrl } from '../../video/incidents-api';
 import { IconButton, Segments } from '../ui/controls';
 import { Picture, type FrameBox, type Grab, type ToScreen } from './Picture';
+import { FlyButton } from './Flight';
 import { PitchLines } from './PitchLines';
 import { setPoint, usePoint } from './pointer';
 import { useTools } from './correct';
@@ -75,12 +77,13 @@ function Skeletons({ work, u, only }: WorkProps & { readonly u: number; readonly
   );
 }
 
+/** Whose distance is drawn: the one looked at first, then the others it could be about. */
+const measuredIn = ({ display, attacker, others }: Work) => (display.plane && display.distance && attacker !== null ? [attacker, ...others] : []);
+
 function OffsidePicture({ work, u, id }: WorkProps & { readonly u: number; readonly id: string }) {
-  const { plane, silhouettes, display, attacker, line, width, height } = work;
+  const { plane, silhouettes, display, line, width, height } = work;
   const camera = work.scene3d?.world.camera ?? null;
   if (plane === null || line === null || camera === null || !display.plane) return null;
-  const from = attacker?.leading.point.world_m ?? null;
-  const ends = from === null ? null : [framePixel(camera, from), framePixel(camera, [line.world_x_m, from[1], from[2]])];
   const colour = display.lineColour;
   return (
     <>
@@ -97,13 +100,20 @@ function OffsidePicture({ work, u, id }: WorkProps & { readonly u: number; reado
         <path d={plane.top} stroke={colour} strokeOpacity={0.55} strokeWidth={u} />
         <path d={plane.ground} stroke={colour} strokeWidth={2.5 * u} />
       </g>
-      {display.distance && ends?.[0] && ends[1] ? (
-        <g stroke={colour} strokeLinecap="round">
-          <line x1={ends[0][0]} y1={ends[0][1]} x2={ends[1][0]} y2={ends[1][1]} stroke="#000" strokeOpacity={0.5} strokeWidth={5 * u} />
-          <line x1={ends[0][0]} y1={ends[0][1]} x2={ends[1][0]} y2={ends[1][1]} strokeWidth={2.5 * u} />
-          <circle cx={ends[0][0]} cy={ends[0][1]} r={3 * u} fill={colour} stroke="none" />
-        </g>
-      ) : null}
+      {[...measuredIn(work)].reverse().map((a) => {
+        const main = a === work.attacker;
+        const from = a.leading.point.world_m;
+        const [p, q] = [framePixel(camera, from), framePixel(camera, [line.world_x_m, from[1], from[2]])];
+        if (p === null || q === null) return null;
+        const ends = { x1: p[0], y1: p[1], x2: q[0], y2: q[1] };
+        return (
+          <g key={a.key} stroke={colour} strokeLinecap="round">
+            <line {...ends} stroke="#000" strokeOpacity={main ? 0.5 : 0.35} strokeWidth={(main ? 5 : 3) * u} />
+            <line {...ends} strokeWidth={(main ? 2.5 : 1.25) * u} />
+            <circle cx={p[0]} cy={p[1]} r={(main ? 3 : 2) * u} fill={colour} stroke="none" />
+          </g>
+        );
+      })}
     </>
   );
 }
@@ -152,16 +162,32 @@ export function Layers({ work, u, id, boxes = true }: WorkProps & { readonly u: 
   }
 }
 
-/** Where the distance is written: at the middle of it, kept inside the picture. */
-export function distanceAt(work: Work, at: ToScreen, [w, h]: P2): P2 | null {
+/** What is written beside the distances, and where: at the middle of each, kept inside the picture. `u`: the size of it (1: as on screen). */
+export function distancesOn(work: Work, at: ToScreen, [w, h]: P2, u = 1) {
   const camera = work.scene3d?.world.camera ?? null;
-  const from = work.attacker?.leading.point.world_m;
-  if (camera === null || !from || work.line === null) return null;
-  const p = framePixel(camera, [(from[0] + work.line.world_x_m) / 2, from[1], from[2]]);
-  if (p === null) return null;
-  const [x, y] = at(p[0], p[1]);
-  const [left, right] = [Math.max(0, at(0, 0)[0]), Math.min(w, at(work.width, 0)[0])];
-  return [Math.min(right - 34, Math.max(left + 34, x)), Math.min(h - 30, Math.max(6, y + 14))];
+  const { line, attacker } = work;
+  if (camera === null || line === null || work.step.id !== 'offside') return [];
+  const [left, right] = [Math.max(0, at(0, 0)[0]) / u, Math.min(w, at(work.width, 0)[0]) / u];
+  const labels = measuredIn(work).flatMap((a): Label[] => {
+    const [x, y, z] = a.leading.point.world_m;
+    const p = framePixel(camera, [(x + line.world_x_m) / 2, y, z]);
+    if (p === null) return [];
+    const [sx, sy] = at(p[0], p[1]).map((v) => v / u);
+    const main = a === attacker;
+    // Whoever is outside the part of the picture on screen has nothing written at its edge.
+    if (!main && (sx < left || sx > right || sy < 0 || sy > h / u)) return [];
+    return [{ key: a.key, text: distance(a.margin_m), main, pointed: a.key === work.hover, x: Math.min(right - 34, Math.max(left + 34, sx)), y: Math.min(h / u - 40, Math.max(0, sy + 4)) }];
+  });
+  const tags = numbered(work).map((p) => {
+    const b = boxOf(work, p.key)!;
+    const [x, y] = at(b.x + b.w / 2, b.y);
+    return tagBox(x / u, y / u - 8);
+  });
+  const written = laidOut(labels, tags);
+  return labels.flatMap(({ key, text, main }) => {
+    const box = written.get(key);
+    return box ? [{ key, text, main, x: (box.x + box.width / 2) * u, top: box.y * u, bottom: (box.y + box.height) * u, paint: paintOfDistance(main, work.display.lineColour) }] : [];
+  });
 }
 /** Who gets a number in this step: in the last one, only whoever the answer rests on. */
 export function numbered(work: Work) {
@@ -302,10 +328,11 @@ export function Footage({ work, small }: WorkProps & { readonly small: boolean }
           {step.id === 'pitch' ? <IconButton icon="mark" label="Mark where two painted lines meet" on={tool?.id === 'corner'} onClick={() => handles.toggle('corner')}>Corner</IconButton> : null}
           {step.id === 'players' && crowd ? <IconButton icon="plus" label="Add someone who was missed" on={tool?.id === 'add'} onClick={() => setTool(tool?.id === 'add' ? null : { id: 'add' })}>Add someone</IconButton> : null}
           {step.id === 'bodies' && work.hasBodies ? <Segments label="Drawn on the footage" options={[['bodies', 'Bodies'], ['bones', 'Skeletons']]} value={display.bodies ? 'bodies' : 'bones'} onChange={(v) => show({ bodies: v === 'bodies' })} /> : null}
+          {/* With the 3D on screen, the button is there. */}
+          {work.has3d && work.shown === 'footage' && !work.heldBack ? <FlyButton work={work}>Fly in</FlyButton> : null}
         </>
       }
       tags={(at, size) => {
-        const label = step.id === 'offside' && display.plane && display.distance && !small ? distanceAt(work, at, size) : null;
         return (
           <>
             {crowd ? numbered(work).map((p) => {
@@ -320,7 +347,9 @@ export function Footage({ work, small }: WorkProps & { readonly small: boolean }
                 </button>
               );
             }) : null}
-            {label && work.attacker ? <span className="distance" style={{ left: label[0], top: label[1], background: display.lineColour }}>{distance(work.attacker.margin_m)}</span> : null}
+            {small ? null : distancesOn(work, at, size).map((d) => (
+              <span key={d.key} className="distance" data-other={!d.main || undefined} style={{ left: d.x, top: d.top, background: d.paint.fill, color: d.paint.ink }}>{d.text}</span>
+            ))}
             <Spot work={work} at={at} />
           </>
         );

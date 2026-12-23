@@ -2,9 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { incidentFrameUrl } from '../../video/incidents-api';
 import { clock, DISCLAIMER, distance, messageOf, sideOf, videoName, VERDICT } from '../format';
-import { framePixel } from '../../scene/virtual-camera';
 import { footagePicture, savePicture } from './export';
-import { distanceAt, Layers } from './Footage';
+import { distancesOn, Layers } from './Footage';
 import { Scale } from './OffsidePanels';
 import { Picture } from './Picture';
 import { VIEWS, type View } from './views';
@@ -23,8 +22,8 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
   const [error, setError] = useState<string | null>(null);
   const world = useRef<WorldHandle | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  // Its own colours, whatever the app's are set to.
-  const work = { ...given, display: { ...given.display, plane: true, distance: true, numbers: true, grass: true, unsure: false, kit: true, lineColour: PINK } };
+  // Its own colours, whatever the app's are set to, and one attacker at a time.
+  const work = { ...given, others: [], display: { ...given.display, plane: true, distance: true, numbers: true, grass: true, unsure: false, kit: true, lineColour: PINK } };
   const { selection, result, attacker: a, scene3d, teams } = work;
   useEffect(() => {
     root.current?.focus();
@@ -53,11 +52,7 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
     <Picture
       src={incidentFrameUrl(work.id)} width={work.width} height={work.height} small label="The frame"
       draw={(u) => <Layers work={work} u={u} id="matchday" />}
-      tags={(at, size) => {
-        const label = distanceAt(work, at, size);
-        const top = scene3d.world.camera ? framePixel(scene3d.world.camera, a.leading.point.world_m) : null;
-        return label && top && swapped ? <span className="distance" style={{ left: label[0], top: label[1] }}>{distance(a.margin_m)}</span> : null;
-      }}
+      tags={(at, size) => (swapped ? distancesOn(work, at, size).map((d) => <span key={d.key} className="distance" style={{ left: d.x, top: d.top }}>{d.text}</span>) : null)}
     />
   );
   const rebuilt = (

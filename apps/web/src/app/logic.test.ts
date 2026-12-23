@@ -138,7 +138,7 @@ describe('the pitch in the frame', () => {
 });
 
 describe('the 3D views', () => {
-  const stage: Stage = { camera: null, side: 1, upfield: 1, focus: [8.5, 41], lineX: 9.6, people: [[8.5, 41], [12, 36]] };
+  const stage: Stage = { camera: null, side: 1, upfield: 1, focus: [8.5, 41], lineX: 9.6, decider: null, people: [[8.5, 41], [12, 36]] };
   it('stand upfield of the line and on the camera’s side, for either goal and either side', () => {
     const left = poseOf('behind', stage);
     expect(left.position[0]).toBeGreaterThan(stage.lineX);
@@ -151,6 +151,19 @@ describe('the 3D views', () => {
     const pose = poseOf('line', stage);
     expect(fovOn(pose, { width: 1700, height: 1000 })).toBeCloseTo(pose.fov, 5);
     expect(fovOn(pose, { width: 500, height: 1000 })).toBeGreaterThan(pose.fov);
+  });
+  it('stay as they are when what the line stands at is in the picture, and stand further back when it is not', () => {
+    const alone = poseOf('behind', stage);
+    const near = poseOf('behind', { ...stage, decider: [9.6, 1.9, 38] });
+    near.position.forEach((v, i) => expect(v).toBeCloseTo(alone.position[i], 9));
+    near.target.forEach((v, i) => expect(v).toBeCloseTo(alone.target[i], 9));
+    for (const view of ['behind', 'line'] as const) {
+      const wide = poseOf(view, { ...stage, decider: [9.6, 0.6, 58] });
+      expect(wide.position[2]).toBeGreaterThan(poseOf(view, stage).position[2] + 1);
+      // Looking the same way along the pitch: whoever is looked at is still in front, and so is the ball.
+      expect(wide.target[2]).toBeLessThan(41);
+      expect(wide.position[2]).toBeGreaterThan(61);
+    }
   });
 });
 
