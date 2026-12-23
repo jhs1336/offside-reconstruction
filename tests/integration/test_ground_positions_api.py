@@ -113,3 +113,17 @@ def test_tracking_saves_keypoints_and_asks_for_the_camera(client: TestClient, po
     assert status["state"] == "unavailable" and "camera" in status["reason"]
     response = client.post(url)
     assert response.status_code == 409 and "camera" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("network", ["synthpose-b", "rtmpose-l-halpe26"])
+def test_pass_detection_keeps_the_network_its_model_was_fitted_on(monkeypatch, network) -> None:
+    from backend.api.main import app
+    from backend.vision.ground_positions.networks import SWITCH
+
+    monkeypatch.setenv(SWITCH, network)
+    with TestClient(app) as c:
+        state = c.app.state
+        assert state.poses.network.name == network
+        assert state.contact_poses.network.name == "synthpose-b"
+        # One loaded copy when they are the same.
+        assert (state.contact_poses is state.poses) == (network == "synthpose-b")

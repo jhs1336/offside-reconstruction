@@ -5,6 +5,7 @@
 **Code:**
 - [`backend/vision/ground_positions`](../../backend/vision/ground_positions), a separate component:
   - `pose.py`: 2D body keypoints on each person's box (SynthPose ViTPose-B, half precision on a GPU, DARK sub-pixel decoding);
+  - `networks.py`: which pose network is used, and each one's settings;
   - `skeleton.py`: which keypoints are feet, and their heights above the pitch when the foot is flat;
   - `projection.py`: image points to the pitch at a height, and the height of a point over a known pitch spot (full camera, or homography and image scale);
   - `contact.py`: one frame: feet, hips, mask and box estimates, their measured error models, the choice;
@@ -15,7 +16,7 @@
 - API: [`backend/api/ground_positions.py`](../../backend/api/ground_positions.py), `ground_position_models.py`; the tracking job (`player_tracking.py`) estimates the tracked people's keypoints.
 - UI: `apps/web/src/ground/`, used by the **Player detection** view (incident frame) and the **Frame sequence** view (tracks).
 
-**Status:** implemented and tested.
+**Status:** implemented and tested. Since 2026-12-22 the keypoints come from RTMPose-l instead of SynthPose-B ([Experiment 5](#experiment-5-rtmpose-l-instead-of-synthpose-b)); the figures below are SynthPose-B's.
 
 - **The box is systematically off.** On three unseen matches (GSR `test`, scored once), where both feet are seen, the box's bottom centre lands a median **0.51 m** from the feet, and **0.52 m nearer the camera on average**. Its bottom edge sits a median 5 px (5% of the person's height) below where the feet meet the pitch: the nearer foot's lowest pixel plus the box's slack.
 - **The feet are no noisier than the detector's boxes** frame to frame: median 0.065 against 0.062 m, 90th percentile 0.227 against 0.229 m, on `test`.
@@ -167,6 +168,54 @@ A missed small jump does limited harm. Its feet are still measured over the grou
 
 **Jumps in ordinary play (`valid`).** With the chosen rule, 4 jumps were flagged in the 26 clips: 2 are clear headers, and 2 are players turning on the spot (false).
 
+## Experiment 5: RTMPose-l instead of SynthPose-B
+
+**Date:** 2026-12-22. **Outcome:** RTMPose-l is now the default. Experiments 1-4 and the results on `test` below were measured with SynthPose-B.
+
+RTMPose-l already gave the 2D body landmarks, and did better on feet there ([pose-2d.md](pose-2d.md)). It has four points a foot (ankle, heel, big and small toe) against SynthPose's seven. The question here is narrower: does it put *people* in better places?
+
+**Against true feet.** The point that matters is midway between the feet. Each network's constant offset is removed, and 95% intervals come from resampling people (COCO) or shots (3DSP).
+
+| People | Measured | Median error (% of height), SynthPose → RTMPose | Off by over 5% | Difference in that share |
+|---|---|---|---|---|
+| 535 from COCO, shrunk to 100 px | feet | 1.20 → **0.93** | 4.9% → **1.7%** | −3.2 points [−4.9, −1.7] |
+| 535 from COCO, shrunk to 60 px | feet | 1.53 → **1.36** | 10.1% → **5.4%** | −4.7 [−7.5, −2.1] |
+| 4,000 real broadcast shooters (3DSP, 200 shots) | ankles | 2.67 → **2.32** | 33.6% → **23.3%** | −10.3 [−12.2, −8.4] |
+
+- COCO's foot points are defined as RTMPose learned them, which favours it. The ankle is the same point for both, and on ankles alone it still leads: over 5% off falls from 13.3% to 7.4% at 100 px.
+- **On this project's hand-labelled players the two are a tie:** only 17 have both feet fully labelled. Against SAM 3D Body run without either network's points, on 100 players, they also tie.
+
+**On SoccerNet tracks.** Same people and frames: nine `valid` clips to choose the settings, and nine `test` clips (the first three of each match) held out.
+
+| | `valid`: SynthPose | RTMPose | `test`: SynthPose | RTMPose |
+|---|---|---|---|---|
+| Both feet seen | 88.6% | **93.1%** | 90.4% | **93.5%** |
+| Frame noise on the same frames, median / RMS (m) | 0.079 / 0.152 | **0.076 / 0.140** | 0.057 / 0.162 | **0.053 / 0.147** |
+| Along tracks, positions straight from the feet | 94.2% | **96.2%** | 95.8% | **97.0%** |
+
+The hips, mask and box fallbacks land about as far from the feet with either network.
+
+**Settings that belong to RTMPose** (`networks.py`):
+
+- **Seen** at confidence 0.4 (SynthPose 0.5): more people with both feet, and no noisier.
+- **Foot heights:** ankle 10.5 cm, heel 4 cm, toes 3 cm. That is where annotators put these points, plus how much higher the network does.
+- **Hips** at 0.85 m, not 0.89 m, with their own error.
+- **Jumps** need a body rise of 0.27 m, not 0.3 m. At 0.3 m it missed two real headers on `valid` that SynthPose found. At 0.27 m it finds both, and it rejects the false jump that SynthPose flagged in a standing wall. In the nine `test` clips it flags four: two that SynthPose also flagged, one that looks like another player of the same jumping free-kick wall, and one false (a standing player half hidden at the frame's edge). This rests on a handful of jumps.
+- **Stray foot points are dropped.** RTMPose finds a point's column and row separately, so now and then one lands far away and still looks sure. In inc_bba5 a toe landed above a clearly visible player's head and moved him 0.9 m. A point over 0.2 of the person's height from the middle of its foot is now ignored. That is 0.4-0.5% of people; 99% of feet lie within 0.11.
+
+**On the saved incidents** (copies of 16, 221 people, appearance bodies):
+
+- Both feet are seen on 191 people instead of 168. 17 instead of 28 are placed without feet.
+- The body stands a median 7 cm from the feet along the pitch instead of 10.5 cm (difference −3.4 [−7.1, −0.8]). The bodies are fitted to RTMPose's landmarks too, so this shows consistency, not accuracy.
+- Ranges shrink where feet and body now agree: 9af1 ± 51 → ± 39 cm, c454 ± 59 → ± 42 cm, c9f6 ± 46 → ± 31 cm. One grew: 5e86, ± 61 → ± 78 cm. One borderline verdict changed: a bba5 attacker without a body, from +146 ± 136 (offside) to +131 ± 132 cm (indeterminate).
+- Of the 12 people moved furthest, looked at by eye, RTMPose is plainly closer on about four, where SynthPose used the player in front or one foot of two. It was plainly wrong on one, the stray toe above, since fixed. The rest are unclear, mostly hidden feet.
+
+**Cost.** About the same on an incident frame (0.23 against 0.24 s for 11 people). On tracks RTMPose handles 57 people a second against 74.
+
+**Not settled.** There is still no truth for where a broadcast player stands. The `test` clips were scored before the stray-point rule was added and again after it; the figures in the table did not change. Whole tracks were not run again on the saved incidents.
+
+**Going back.** Set `DEFAULT_NETWORK = "synthpose-b"` in `networks.py`, or `OFFSIDE_GROUND_POSE=synthpose-b` for one run of the backend. Saved records name their network and are read with its settings, so nothing needs converting either way. Saved incidents keep the positions they have until they are worked out again.
+
 ## Results on `test`
 
 Scored once, with the settings chosen on `valid`: 18 clips (every third of each match), 3,600 frames, 54,702 people.
@@ -214,6 +263,8 @@ Gaps filled along the track: median 0.024 m for one hidden frame, 0.081 m for 10
 ## Reproduce
 
 ```powershell
+# Experiment 5: run RTMPose-l on the cached people of a split, and score it like SynthPose
+uv run --no-sync python -m backend.vision.evaluation ground-positions --split valid --network rtmpose-l-halpe26 --build --clips SNGS-021,...
 # Cache keypoints and reference cameras (valid: the clips listed above; test: every third clip per match)
 uv run --no-sync python -m backend.vision.evaluation ground-positions --split valid --build --clips SNGS-021,... --frames 200 --mask-step 5
 # Choose on valid (keypoint settings, mask bands, error models)

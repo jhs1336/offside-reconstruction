@@ -17,7 +17,7 @@ from .contact_labels import router as contact_labels_router
 from .detection import router as detection_router
 from .detection_service import DetectionService
 from .field_settings import router as field_settings_router
-from .ground_positions import PoseService
+from .ground_positions import CONTACT_NETWORK, PoseService
 from .ground_positions import router as ground_positions_router
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
@@ -71,6 +71,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.detection = DetectionService()
     # Loads the pose network on the first ground positions or tracking job.
     app.state.poses = PoseService()
+    # Pass detection's touch model was fitted on SynthPose's keypoints, so it
+    # keeps that network whichever ground positions use (shared when the same).
+    app.state.contact_poses = (app.state.poses if app.state.poses.network.name == CONTACT_NETWORK
+                               else PoseService(network=CONTACT_NETWORK))
     # Loads each 2D landmark model on its first use.
     app.state.pose_landmarks = LandmarkService()
     # Loads each 3D body model on its first reconstruction.
@@ -86,7 +90,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # ball-action spotter is optional (used when it can load).
     app.state.pass_scans = PassScanService(ball_detector=app.state.ball_tracking.detector,
                                            player_detector=app.state.player_tracking.detector,
-                                           poses=app.state.poses, spotter=shared_spotter)
+                                           poses=app.state.contact_poses, spotter=shared_spotter)
     try:
         yield
     finally:

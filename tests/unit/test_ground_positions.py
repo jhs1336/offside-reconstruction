@@ -269,3 +269,94 @@ def test_track_positions_through_a_camera_track():
         feet = p.position.feet
         assert all(f.planted is False for f in feet)
         assert np.mean([f.world_m[1] for f in feet]) == pytest.approx(truth, abs=0.03)
+
+
+# --- the pose network behind the keypoints -------------------------------------------
+
+
+def test_the_network_is_chosen_by_name_environment_or_default(monkeypatch) -> None:
+    from backend.vision.ground_positions.networks import DEFAULT_NETWORK, SWITCH, pose_network
+
+    monkeypatch.delenv(SWITCH, raising=False)
+    assert pose_network().name == DEFAULT_NETWORK
+    for name in ("synthpose-b", "rtmpose-l-halpe26"):
+        monkeypatch.setenv(SWITCH, name)
+        assert pose_network().name == name
+    assert pose_network("synthpose-b").name == "synthpose-b"
+    with pytest.raises(ValueError, match="Unknown pose network"):
+        pose_network("no-such-network")
+
+
+def test_a_record_is_read_with_the_settings_of_the_network_that_made_it(monkeypatch) -> None:
+    from backend.vision.ground_positions.contact import DEFAULT_CONTACT
+    from backend.vision.ground_positions.models import PoseModelInfo
+    from backend.vision.ground_positions.networks import NETWORKS, SWITCH, contact_for, temporal_for
+    from backend.vision.ground_positions.temporal import DEFAULT_TEMPORAL
+
+    def info(architecture: str) -> PoseModelInfo:
+        return PoseModelInfo(architecture=architecture, weights="", trained_on="", input_size=(256, 192),
+                             device="cpu", half_precision=False, flip_test=False, keypoints=list(KEYPOINTS))
+
+    for used in NETWORKS:
+        monkeypatch.setenv(SWITCH, used)  # whichever is in use now
+        for network in NETWORKS.values():
+            assert contact_for(info(network.architecture)) is network.contact
+            assert temporal_for(info(network.architecture)) is network.temporal
+        assert contact_for(info("another")) is DEFAULT_CONTACT
+        assert temporal_for(info("another")) is DEFAULT_TEMPORAL
+
+
+def test_rtmpose_keypoints_in_synthposes_layout_give_the_landmarks_back() -> None:
+    from backend.vision.pose.landmarks import INDEX as LANDMARK, in_synthpose_layout, to_landmarks
+
+    landmarks = np.random.default_rng(0).uniform(1, 900, (3, 26, 3))
+    landmarks[1, LANDMARK["left_heel"]] = (np.nan, np.nan, 0.0)
+    slots = in_synthpose_layout(landmarks)
+    assert slots.shape == (3, len(KEYPOINTS), 3) and np.isfinite(slots).all()
+    back, _ = to_landmarks(slots, "synthpose52")
+    for name in ("left_ankle", "right_heel", "left_big_toe", "right_small_toe", "left_hip", "nose"):
+        assert np.allclose(back[0, LANDMARK[name]], landmarks[0, LANDMARK[name]])
+    # A landmark the network did not give is left unseen, not made up.
+    assert back[1, LANDMARK["left_heel"], 2] == 0
+    assert slots[0, INDEX["l_mankle"], 2] == 0
+
+
+def test_a_standing_person_is_placed_with_rtmposes_points_and_heights() -> None:
+    from backend.vision.ground_positions.networks import NETWORKS, RTMPOSE, RTMPOSE_FLAT_HEIGHT_M
+
+    cam = broadcast_camera()
+    centre = np.array([60.0, 30.0])
+    points = np.zeros((len(KEYPOINTS), 3))
+    for side, dz in (("l", -0.1), ("r", 0.1)):
+        for name in (f"{side.upper()}_Ankle", f"{side}_calc", f"{side}_big_toe", f"{side}_5meta"):
+            world = np.array([centre[0], RTMPOSE_FLAT_HEIGHT_M[name], centre[1] + dz])
+            points[INDEX[name]] = (*cam.project(world[None])[0][0], 0.45)
+    box = np.array([900.0, 400.0, 940.0, 500.0])
+    found = frame_position("a", points, box, GroundProjector.of_camera(cam), None, NETWORKS[RTMPOSE].contact)
+    assert found.method == "feet" and found.feet_count == 2
+    assert np.allclose(found.pitch_m, centre, atol=1e-3)
+    # SynthPose's settings do not count points this unsure as seen.
+    assert frame_position("a", points, box, GroundProjector.of_camera(cam)).method != "feet"
+
+
+def test_a_stray_foot_point_is_dropped_and_the_rest_of_the_foot_kept() -> None:
+    from backend.vision.ground_positions.networks import drop_stray_feet
+
+    box = np.array([[900.0, 400.0, 940.0, 500.0]])
+    points = np.zeros((1, len(KEYPOINTS), 3))
+    for name, uv in {"L_Ankle": (915, 488), "l_calc": (912, 491), "l_big_toe": (920, 398), "l_5meta": (919, 494),
+                     "R_Ankle": (930, 489), "r_big_toe": (936, 496)}.items():
+        points[0, INDEX[name]] = (*uv, 0.5)
+    points[0, INDEX["Nose"]] = (920, 410, 0.9)
+    before = points.copy()
+    out = drop_stray_feet(points, box)
+    assert (points == before).all()  # the input is left alone
+    assert out[0, INDEX["l_big_toe"], 2] == 0  # above the head
+    kept = [i for n, i in INDEX.items() if n != "l_big_toe"]
+    assert (out[0, kept] == before[0, kept]).all()
+    # Two points far apart: the surer one stays.
+    pair = np.zeros((1, len(KEYPOINTS), 3))
+    pair[0, INDEX["L_Ankle"]] = (915, 488, 0.8)
+    pair[0, INDEX["l_big_toe"]] = (920, 398, 0.5)
+    out = drop_stray_feet(pair, box)
+    assert out[0, INDEX["L_Ankle"], 2] == 0.8 and out[0, INDEX["l_big_toe"], 2] == 0

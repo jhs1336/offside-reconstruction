@@ -39,6 +39,7 @@ import numpy as np
 
 from ..detection.classes import DETECTION_CLASSES
 from ..ground_positions.contact import ContactSettings, MethodError, candidates, combine_feet, covariance
+from ..ground_positions.networks import NETWORKS
 from ..ground_positions.projection import GroundProjector
 from ..ground_positions.skeleton import INDEX
 from ..ground_positions.temporal import TemporalSettings
@@ -414,6 +415,8 @@ def add_arguments(parser) -> None:
     parser.add_argument("--clips", default=None, help="Comma-separated clip names (default: all cached).")
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--build", action="store_true", help="Run the pose network and fit cameras first.")
+    parser.add_argument("--network", default="synthpose-b", choices=sorted(NETWORKS),
+                        help="Whose keypoints to score, on the cached people (with --build: run it on them first).")
     parser.add_argument("--frames", type=int, default=200, help="With --build: frames per clip.")
     parser.add_argument("--mask-step", type=int, default=5, help="With --build: segment every Nth frame (0: none).")
     parser.add_argument("--detections", type=Path, default=REPO_ROOT / "data" / "reports" / "player-tracking-cache",
@@ -423,19 +426,24 @@ def add_arguments(parser) -> None:
 
 
 def main(args) -> int:
-    from .ground_position_cache import build
+    from .ground_position_cache import build, build_network, use_network
 
     clips_arg = args.clips.split(",") if args.clips else None
     if args.build:
         build(args.split, clips_arg, args.frames, args.cache, mask_step=args.mask_step)
+    network = NETWORKS[args.network]
     clips = load_split(args.cache, args.split, clips_arg)
+    if network.name != "synthpose-b":
+        if args.build:
+            build_network(network.name, args.split, clips_arg, args.cache)
+        clips = use_network(clips, network.name, args.split, args.cache)
     if not clips:
         print(f"No cached clips in {args.cache / args.split}; run with --build.", file=sys.stderr)
         return 1
     for c in clips:
         c["split"] = args.split
-    contact, temporal = ContactSettings(), TemporalSettings()
-    report: dict = {"split": args.split, "clips": [c["name"] for c in clips],
+    contact, temporal = network.contact, network.temporal
+    report: dict = {"network": network.name, "split": args.split, "clips": [c["name"] for c in clips],
                     "people": int(sum(len(_people(c)) for c in clips)),
                     "cameras": int(sum(c["cameras"][:, 0].sum() for c in clips)),
                     "frames": int(sum(len(c["cameras"]) for c in clips)),

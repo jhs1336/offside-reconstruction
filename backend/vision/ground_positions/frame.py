@@ -11,8 +11,9 @@ import numpy as np
 from ..detection.classes import PERSON_CLASSES
 from ..detection.masks import decode
 from ..detection.models import Detection
-from .contact import DEFAULT_CONTACT, ContactSettings, frame_position
+from .contact import ContactSettings, frame_position
 from .models import FrameGroundPositions, PersonPose
+from .networks import contact_for
 from .pose import PoseEstimator
 from .projection import GroundProjector
 
@@ -27,11 +28,13 @@ def pose_models(people: Sequence[Detection], points: np.ndarray) -> list[PersonP
 
 
 def locate_frame(image_rgb: np.ndarray, detections: Sequence[Detection], projector: GroundProjector,
-                 estimator: PoseEstimator, settings: ContactSettings = DEFAULT_CONTACT) -> FrameGroundPositions:
+                 estimator: PoseEstimator, settings: ContactSettings | None = None) -> FrameGroundPositions:
     """Keypoints of every detected person, then each one's ground position
     from them (or the mask, hips or box) through the frame's calibration.
-    One frame cannot say who is in the air: ``airborne`` is ``None``."""
+    One frame cannot say who is in the air: ``airborne`` is ``None``.
+    ``settings``: the estimator's own network's by default."""
     start = time.perf_counter()
+    settings = settings or contact_for(estimator.info)
     people = people_of(detections)
     boxes = np.array([d.box.as_list() for d in people], np.float64).reshape(-1, 4)
     points = estimator.estimate(image_rgb, boxes)

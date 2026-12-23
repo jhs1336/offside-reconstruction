@@ -23,8 +23,8 @@ The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugg
 | Model | Used for | Licence | Notes |
 |---|---|---|---|
 | RF-DETR Medium, COCO weights (Roboflow) | People detection; base of the role detectors | Apache-2.0 | |
-| SynthPose ViTPose-B (`stanfordmimi/synthpose-vitpose-base-hf`) | Body keypoints for ground positions | Apache-2.0 | |
-| RTMPose-l and RTMPose-x, Halpe-26 (OpenMMLab, ONNX exports) | Body landmarks (default: RTMPose-l) | Apache-2.0 | Downloaded on first use from the `Tau-J/RTMPose` mirror of OpenMMLab's releases |
+| SynthPose ViTPose-B (`stanfordmimi/synthpose-vitpose-base-hf`) | Body keypoints for pass detection; ground positions can use it too | Apache-2.0 | |
+| RTMPose-l and RTMPose-x, Halpe-26 (OpenMMLab, ONNX exports) | Body landmarks and ground positions (default: RTMPose-l) | Apache-2.0 | Downloaded on first use from the `Tau-J/RTMPose` mirror of OpenMMLab's releases |
 | RTMW-x, SynthPose ViTPose-H, ViTPose++-H (`usyd-community/vitpose-plus-huge`) | Body landmarks, selectable; compared in docs/experiments/pose-2d.md | Apache-2.0 | |
 | DINOv2-small (`facebook/dinov2-small`) | Appearance features for tracking | Apache-2.0 | |
 | SAM 3D Body, DINOv3-H+ and ViT-H (`facebook/sam-3d-body-dinov3`, `facebook/sam-3d-body-vith`), with the Momentum Human Rig (MHR) body model | 3D body meshes (appearance-first reconstruction) | SAM License | Gated on Hugging Face; downloaded on first use. Custom licence, not OSI-approved: redistribution must carry it, and some uses are forbidden. The DINOv3 backbone's code is fetched from `facebookresearch/dinov3` (DINOv3 License) through `torch.hub` |

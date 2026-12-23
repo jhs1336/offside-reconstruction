@@ -21,8 +21,8 @@ from fastapi import Request
 
 #: ``app.state`` services whose models share the GPU and can let them go
 #: (each ``release_models()``; reloaded on their next use).
-SERVICES = ("detection", "poses", "pose_landmarks", "player_tracking", "ball_tracking", "automatic_calibration",
-            "pass_scans")
+SERVICES = ("detection", "poses", "contact_poses", "pose_landmarks", "player_tracking", "ball_tracking",
+            "automatic_calibration", "pass_scans")
 
 
 def give_back() -> None:

@@ -130,6 +130,19 @@ def native_flip_index(fmt: KeypointFormat, names: tuple[str, ...] | None = None)
     return tuple(flip)
 
 
+def in_synthpose_layout(landmarks: np.ndarray) -> np.ndarray:
+    """Canonical landmarks ``(N, 26, 3)`` in the places SynthPose's 52
+    keypoints have them, the others left unseen (zeros): ground positions
+    and their saved records use that layout whichever network made them,
+    and ``to_landmarks(..., "synthpose52")`` gives the landmarks back."""
+    landmarks = np.asarray(landmarks, np.float64)
+    out = np.zeros((len(landmarks), FORMAT_SIZE["synthpose52"], 3))
+    for name, i in _SOURCES["synthpose52"].items():
+        point = landmarks[:, INDEX[name]]
+        out[:, i] = np.where(np.isfinite(point).all(axis=1, keepdims=True), point, 0.0)
+    return out
+
+
 def to_landmarks(points: np.ndarray, fmt: KeypointFormat) -> tuple[np.ndarray, list[LandmarkSource]]:
     """A model's keypoints ``(N, K, 3)`` (``u, v, confidence``) as canonical
     landmarks ``(N, len(LANDMARKS), 3)``, with each landmark's source.

@@ -1,6 +1,6 @@
 """Put a stored incident frame's detected people on the pitch and draw them.
 
-    python -m backend.vision.ground_positions data/incidents/<id> [--out DIR] [--json] [--device xpu]
+    python -m backend.vision.ground_positions data/incidents/<id> [--out DIR] [--json] [--network synthpose-b]
 
 Reads the incident's ``frame.png``, ``detections.json`` and
 ``calibration.json`` (made in the app), estimates the people's keypoints
@@ -19,6 +19,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .networks import NETWORKS, pose_network
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m backend.vision.ground_positions", description=__doc__,
@@ -26,7 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("incident", type=Path, help="an incident folder under data/incidents")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--json", action="store_true", help="also write the result as JSON")
-    parser.add_argument("--device")
+    parser.add_argument("--network", choices=sorted(NETWORKS), help="the pose network (default: the app's)")
+    parser.add_argument("--device", help="for synthpose-b only")
     args = parser.parse_args(argv)
 
     from backend.api.calibration_models import CalibrationRecord
@@ -46,7 +49,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     bgr = cv2.imdecode(np.fromfile(str(folder / "frame.png"), dtype=np.uint8), cv2.IMREAD_COLOR)
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    estimator = PoseEstimator(PoseSettings(device=args.device))
+    network = pose_network(args.network)
+    estimator = (PoseEstimator(PoseSettings(device=args.device)) if network.factory is PoseEstimator
+                 else network.factory())
     result = locate_frame(rgb, detections.result.detections, projector_of(calibration), estimator)
     out = args.out or folder
     out.mkdir(parents=True, exist_ok=True)

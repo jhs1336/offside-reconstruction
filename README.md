@@ -1,13 +1,22 @@
 # offside-reconstruction
 
+Reconstructs a soccer offside situation in 3D from one ordinary video. At the frame the ball is played, it calibrates the pitch, finds the players, their teams and the ball, builds a 3D body for each player, and measures how far each attacker is from the offside line, with an uncertainty for every margin. Every step can be corrected by hand.
+
+It runs on your own machine: a Python backend (FastAPI) and a web app (React and Three.js).
+
+**What to expect:**
+
+- **An estimate, not a decision.** On the incidents saved so far, a margin's 95% range is mostly ±30-80 cm when an opponent sets the line, and wider when the ball does. A margin inside its range is called *indeterminate*.
+- **No margin has been checked against a measured truth.** The parts are measured one by one, mostly on SoccerNet; the uncertainty of the whole is a model.
+- **Broadcast footage works best.** Automatic calibration learned from broadcasts. It failed on all three frames checked from a Veo camera, and such footage is calibrated by hand.
+
 ## Required Software
 
-Install these once per machine. All are available through winget on Windows.  
-Documentation and specifications are under [Required Software](#required-software), Installation instructions are under [Installation](#installation).
+Install these once per machine, on Windows (the only platform the Python lock file covers). All but pnpm are available through winget; the commands are under [Installation](#installation).
 
 | Tool | Version | winget ID | Notes |
 | --- | --- | --- | --- |
-| Python | 3.11 | `Python.Python.3.11` | XPU wheels target 3.9-3.12 |
+| Python | 3.11 | `Python.Python.3.11` | 3.12 is allowed too |
 | uv | latest | `astral-sh.uv` | Python project + dep manager |
 | FFmpeg | latest | `Gyan.FFmpeg` | video I/O |
 | Intel oneAPI Base Toolkit | 2025+ | `Intel.OneAPI.BaseToolkit` | **XPU only** - runtime for Intel Arc |
@@ -21,12 +30,12 @@ The backend supports three compute paths. Pick one per machine at install time:
 | Backend | Hardware | Extra flag | Extra prereq |
 | --- | --- | --- | --- |
 | **XPU** | Intel Arc / Intel integrated GPUs | `--extra xpu` | Intel oneAPI Base Toolkit + current Arc driver |
-| **CUDA 12.4** | NVIDIA GPU, driver supporting CUDA 12.4+ | `--extra cu124` | up-to-date NVIDIA driver |
+| **CUDA 12.8** | NVIDIA GPU, driver supporting CUDA 12.8+ | `--extra cu128` | up-to-date NVIDIA driver |
 | **CPU** | anything | `--extra cpu` | none |
 
 Switch at any time by rerunning `uv sync` with a different `--extra`. `torch` / `torchvision` wheels come from the matching PyTorch wheel index (`https://download.pytorch.org/whl/<backend>`).
 
-Minimum VRAM and exact driver versions will be pinned here once the model checkpoints are finalized.
+SAM 3D Body needs the most GPU memory, about 2.9 GB at its peak. The timings in this file are from a laptop's Intel Arc 130V, which shares 16 GB with the rest of the system.
 
 ## Installation
 
@@ -48,11 +57,19 @@ npm install -g pnpm
 
 ```powershell
 uv sync --extra xpu     # Intel Arc / Intel GPUs
-uv sync --extra cu124   # NVIDIA (CUDA 12.4)
+uv sync --extra cu128   # NVIDIA (CUDA 12.8)
 uv sync --extra cpu     # CPU only
 ```
 
 `uv sync` creates `.venv/`, installs everything pinned in `uv.lock`, and routes `torch` / `torchvision` through the backend-specific wheel index.
+
+Two optional extras go in the same command: `body3d` for the realistic [3D bodies](#3d-bodies), and `spotter` for the ball-action spotter of [pass detection](#pass-detection):
+
+```powershell
+uv sync --extra xpu --extra body3d --extra spotter
+```
+
+`uv sync` removes the extras you leave out, so name all of them each time. A bare `uv run` syncs first too, and can replace the GPU build of torch. That is why the commands below use `uv run --no-sync`.
 
 #### pip fallback (skip if using uv)
 
@@ -63,8 +80,8 @@ uv sync --extra cpu     # CPU only
 pip install --index-url https://download.pytorch.org/whl/xpu torch torchvision
 pip install -r requirements.txt
 
-# CUDA 12.4
-pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision
+# CUDA 12.8
+pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 pip install -r requirements.txt
 
 # CPU
@@ -83,34 +100,21 @@ pnpm install
 
 ## Model checkpoints
 
-> **Not yet implemented.** This section documents the planned convention so it's in place before the first model lands.
+Weights are read from `models/` at the repo root. Some download by themselves on first use; the project's own are trained with the commands in their sections, on SoccerNet data. Everything still runs without them, with less:
 
-Weights live in `models/` at the repo root. The directory is gitignored (see `.gitignore`: `*.pt`, `*.safetensors`, `*.onnx`, etc.).
-
-| Item | Status |
-|------|--------|
-|`models/` | In use: `models/semantic_markings/semantic_markings.pt` (trained locally, see [Learned semantic pitch-marking detection](#learned-semantic-pitch-marking-detection-experimental)); `models/rf_detr/` (RF-DETR's COCO weights, downloaded on first use, and the role detectors `rf-detr-roles-v2.pth` and `rf-detr-roles.pth` trained locally, see [Player detection](#player-detection)) |
-| `scripts/download_models.py` | Planned |
-| Downloading checkpoints | Not implemented |
-| Model Configuration | To be determined |
-| Model-specific installation instructions | To be determined |
-
-Planned:
-```powershell
-uv run python scripts/download_models.py
-```
-
-The script will fetch the current pinned checkpoints into `models/` and verify hashes. Until that script exists, drop checkpoints into `models/` manually; the backend will read from that path.
+| Model | Path under `models/` | How to get it | Without it |
+| --- | --- | --- | --- |
+| Pitch markings | `semantic_markings/semantic_markings.pt` | [Train](#learned-semantic-pitch-marking-detection-experimental) (3 h) | Calibration by hand only |
+| People and roles | `rf_detr/rf-detr-roles-v2.pth` | [Train](#training-and-benchmarking-the-role-detector) (4 h) | People and the ball, but no roles |
+| Ball | `ball/ball-heatmap.pt` | [Train](#ball-detection-and-tracking) (1 h) | The role detector's ball class, which finds fewer |
+| Re-identification | `reid/reid-head.npz` | [Train](#player-tracking) (10 min) | Tracks are not refined by appearance |
+| RF-DETR (COCO), RTMPose, SynthPose, DINOv2 | `rf_detr/`, `pose/`, `reid/` | By themselves | |
+| SAM 3D Body (optional) | Hugging Face's cache | [Request access](#3d-bodies), then by itself | Skeletons (approach B) or simple figures |
+| T-DEED spotter (optional) | `spotter/SoccerNetBall_challenge1/checkpoint_best.pt` | [Download](./docs/experiments/pass-detection.md#c-the-ball-action-spotter-spotterpy) | Passes are found from the ball and the players alone |
 
 ## Running the backend
 
-The backend is a FastAPI app served by uvicorn. Add the server dependency with:
-
-```powershell
-uv add "fastapi[standard]"
-```
-
-That pulls in the `fastapi` CLI (uvicorn + reloader + friends). Then from the repo root:
+The backend is a FastAPI app served by uvicorn. From the repo root:
 
 ```powershell
 uv run --no-sync fastapi dev backend/api/main.py       # dev server with autoreload on http://127.0.0.1:8000
@@ -122,7 +126,14 @@ uv run --no-sync python -m fastapi dev backend/api/main.py
 uv run --no-sync python -m fastapi run backend/api/main.py
 ```
 
-Interactive API docs will be at `http://127.0.0.1:8000/docs` (Swagger UI) and `/redoc`.
+Interactive API docs, with every route, are at `http://127.0.0.1:8000/docs` (Swagger UI) and `/redoc`.
+
+| Environment variable | Default | What it sets |
+| --- | --- | --- |
+| `OFFSIDE_MEDIA_ROOTS` | `data/` | The folders videos may be opened from, separated by `;` |
+| `OFFSIDE_INCIDENTS_DIR` | `data/incidents/` | Where incidents and their results are saved |
+| `OFFSIDE_VIDEOS_DIR` | `data/videos/` | Where each video's ground settings and pass searches are saved |
+| `OFFSIDE_GROUND_POSE` | `rtmpose-l-halpe26` | The [ground positions](#ground-positions)' pose network; `synthpose-b` is the one used before |
 
 ## Running the frontend
 
@@ -143,7 +154,37 @@ The web app has two pages:
 
 [`docs/app-contents.md`](./docs/app-contents.md) lists everything there is, whether it is in the app, and the order the app makes it in.
 
-**Note**: Run the backend and frontend in two terminals during development. The frontend's API base URL will be configured via a `VITE_API_URL` env var once the backend is wired up.
+**Note**: Run the backend and frontend in two terminals. The dev server forwards `/api` to the backend at `http://127.0.0.1:8000`, set in [`apps/web/vite.config.ts`](./apps/web/vite.config.ts).
+
+## Using the app
+
+Put a video in `data/`, or in a folder listed in `OFFSIDE_MEDIA_ROOTS`. Choose it under **New incident**, go to the frame where the ball is played (or let **Find passes** look for it) and press **Use this frame**. Then check each step:
+
+| Step | What the app works out | What you can correct |
+| --- | --- | --- |
+| **Moment** | Whether the ball is touched at this frame, or at one close by | The frame |
+| **Pitch** | The calibration, and one verdict on it | Lines, corners, which end, the pitch's size |
+| **Players** | Everyone's role and place, and the ball | Roles, places, missed people, the ball and its height |
+| **Teams** | The two kits, who attacks and which way | Teams, direction, who plays what part, defenders out of view |
+| **Bodies** | A 3D body for everyone, checked against the footage | The method, and how many frames it uses |
+| **Offside** | The line, every attacker's margin and its uncertainty | The line and what it rests on, under **Correct by hand** |
+
+The rest runs by itself, in the order the parts depend on each other: the camera, the players and the ball are followed through the frames around, which tells who is in the air and how high the ball is. The bar at the bottom left shows what is running and whether to wait for it. When something changes, only what rests on it is made again. A finished incident is never changed by itself. `GET /api/incidents/{id}/pipeline` gives each part's state (`done`, `missing`, `outdated`, `improvable` or `failed`) and why.
+
+**Not in the app yet:** deleting an incident, uploading a video through the browser, and stopping a tracking job or a body rebuild. Player and team names are kept in the browser only.
+
+### Videos and incidents
+
+Every frame is addressed by its own timestamp (PTS), so videos with a variable frame rate are safe. An incident is a folder, `data/incidents/<id>/`, with the chosen frame (`frame.png`), `incident.json` and one file per result.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /api/videos` | The video files in the allowed folders |
+| `POST /api/videos` | Open one: `{"source": {"kind": "local_path", "path": ...}}`; its frames' timestamps are then measured in the background |
+| `GET /api/videos/{video_id}/frames`, `.../frames/{pts}/image` | Every frame's timestamp; one frame's picture |
+| `POST /api/incidents` | Save an incident: `{"video_id": ..., "pts": ...}` |
+| `GET /api/incidents`, `GET /api/incidents/{id}` | All incidents; one incident |
+| `POST /api/incidents/{id}/open` | Open the incident's video again, which tracking needs |
 
 ## Automatic pitch-marking detection (classical, experimental)
 
@@ -169,7 +210,7 @@ uv run --no-sync python -m backend.vision.evaluation markings --split test --per
 
 [`backend/vision/calibration/semantic_markings`](./backend/vision/calibration/semantic_markings) is a neural network, trained on the SoccerNet calibration annotations, that says *which* marking it sees in pitch-template terms. It names each line (touchlines, goal lines, halfway line, each edge of the penalty and goal areas, centre circle, penalty arcs, goal posts and crossbars) and each landmark by its template ID, so detections match the template directly. The app uses it through the [automatic calibration](#automatic-pitch-calibration-hybrid) below, not on its own. Training, design comparisons and results are in [`docs/experiments/learned-semantic-pitch-markings.md`](./docs/experiments/learned-semantic-pitch-markings.md).
 
-Weights are not committed (`*.pt` is gitignored). Train them into `models/semantic_markings/semantic_markings.pt`, the default path every command below reads. Training wants a GPU: a 12-epoch ResNet-34 run took just under 3 hours on an Intel Arc 130V (`uv sync --extra xpu`). Inference runs on the CPU at about 0.25 s per frame. The device is picked automatically (CUDA, then XPU, then CPU) or set with `--device`. `predict --fit --lines` also uses crossings of detected lines when fitting.
+Train the weights into `models/semantic_markings/semantic_markings.pt`, the path every command below reads by default. Training wants a GPU: a 12-epoch ResNet-34 run took just under 3 hours on an Intel Arc 130V (`uv sync --extra xpu`). Inference runs on the CPU at about 0.25 s per frame. The device is picked automatically (CUDA, then XPU, then CPU) or set with `--device`. `predict --fit --lines` also uses crossings of detected lines when fitting.
 
 ```powershell
 # Train on the SoccerNet calibration frames (same folder as the benchmark above); --resume continues a stopped run
@@ -245,6 +286,20 @@ Every automatic and manual calibration in the app now has a camera, stored in `c
 
 It also turns a calibration end for end, and chooses the end from other frames of the same camera. On SoccerNet the network's names were better wherever both worked. So the matcher runs while the user is correcting a calibration, and otherwise only on request (`HybridSettings`, or `--geometric` in the benchmark). Results are in [`docs/experiments/correspondence-matching.md`](./docs/experiments/correspondence-matching.md).
 
+### Pitch size, line colours and football fields
+
+These belong to the ground, so every incident of a video shares them:
+
+- **Pitch size.** A manual calibration measures the length and width where its points and lines pin them down, and an automatic one starts from 105 × 68 m. A size you enter is held fixed. When the length is not known, the results that depend on it say so.
+- **Line colours.** On a ground with several sports' lines, pick the soccer lines' colours from the frame, and only those are used. Not yet measured on a real ground of this kind.
+- **American and Canadian football fields.** Calibrate by hand: the football lines can be used beside the soccer ones. Automatic calibration does not run on these fields.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET`/`PUT /api/videos/{video_id}/field-settings` | Read or change them: `pitch_length`, `pitch_width`, `line_colours`, `football` |
+| `POST /api/incidents/{id}/line-colours/sample` | The line colour at a clicked pixel |
+| `GET /api/incidents/{id}/line-colours/preview.jpg` | The frame as the line detectors would see it |
+
 ## Calibration validation
 
 [`backend/vision/calibration/validation`](./backend/vision/calibration/validation) checks every calibration, automatic or manual, against what the detectors found in its frame:
@@ -285,6 +340,24 @@ uv run --no-sync python -m backend.vision.calibration.validation data/incidents/
 uv run --no-sync python -m backend.vision.evaluation hybrid --split val --report data/reports/validation-val.json
 uv run --no-sync python -m backend.vision.evaluation acceptance data/reports/validation-val.json --held-out data/reports/validation-test.json
 ```
+
+## Camera tracking
+
+[`backend/vision/calibration/camera_tracking`](./backend/vision/calibration/camera_tracking) gives every frame of the shot around an incident its own camera while the broadcast camera pans, tilts and zooms. Well-spread frames are calibrated on their own, the incident's saved calibration among them, and one fixed camera position is fitted to them together with the picture's motion between frames. It finds cuts and logo wipes, and never carries the camera across one.
+
+On a held-out broadcast clip the pitch lands a median 5.9 px (at 960 px wide) from independent calibrations, against 127 px when the incident's camera is held still. It fails in shots without readable markings, such as close-ups and replays, and it assumes a camera that turns and zooms but does not move.
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /api/incidents/{id}/camera-track` | Start: `{"video_id": ..., "before_s": 4, "after_s": 4}`. With `"use_saved": false` it rests on the frames around the incident alone |
+| `GET /api/incidents/{id}/camera-track` | Progress, then the saved track (`camera_track.json`) |
+
+```powershell
+# Follow the camera around a frame; --render draws the pitch through every frame's camera
+uv run --no-sync python -m backend.vision.calibration.camera_tracking data/samples/smoke/leicester_60s.mkv --frame 435 --render --out <dir>
+```
+
+The method and the measurements are in [`docs/experiments/camera-tracking.md`](./docs/experiments/camera-tracking.md).
 
 ## Player detection
 
@@ -411,7 +484,11 @@ Two trackers are implemented and compared on SoccerNet GSR, frame by frame again
 
 BoT-SORT's advantage is its compensation for camera motion.
 
+**Second pass.** The app then refines the finished tracks by appearance, with a re-identification head trained on GSR identities: it joins the pieces of one person, and cuts a track where its looks change at an overlap. On the same matches this gives HOTA 70.8, IDF1 86.7 and 848 identity switches. Most errors left are frames where one box covers two players.
+
 **In the app.** In the **Frame sequence** view, open an incident's video and press *Track the people (±4 s)* (BoT-SORT or ByteTrack). Tracking runs in the background, about a minute on an Arc 130V, and is saved beside the incident as `player_tracks.json`. Each frame then shows every tracked person's box in a colour and number that stay with them, and the panel lists the tracks in the frame on screen. When the incident has a camera track, its shot cuts restart the IDs.
+
+To correct a track, click a person's box and choose another track, a new one or none, for that frame or from that frame on. Teams and ground positions follow, and corrections are kept when you track again.
 
 | Endpoint | Purpose |
 |---|---|
@@ -419,15 +496,18 @@ BoT-SORT's advantage is its compensation for camera motion.
 | `GET /api/incidents/{id}/player-tracks` | Progress, then the saved tracks |
 | `GET /api/incidents/{id}/player-tracks/record` | The saved tracks: every observation and track summary |
 | `GET /api/incidents/{id}/player-tracks/frames/{frame_index}` | One frame's tracked people, with their tracks |
+| `POST`/`DELETE /api/incidents/{id}/player-tracks/corrections` | Correct a detection's track / drop every correction (`.../corrections/last`: the last one) |
 
 ```powershell
 # Track part of a video: writes every observation as JSON; --draw also writes each frame with its tracks
 uv run --no-sync python -m backend.vision.tracking data/samples/smoke/leicester_60s.mkv --start 28 --seconds 3 --draw <dir>
 # Compare the trackers on GSR (the detector's output is cached first with --build; see the experiment doc)
 uv run --no-sync python -m backend.vision.evaluation player-tracking --split valid --clips held-out --trackers bytetrack,botsort
+# Train the re-identification head into models/reid/ (--build caches GSR's features first)
+uv run --no-sync python -m backend.vision.evaluation reid-train --build
 ```
 
-Method, the comparison, tuning and the remaining problems are in [`docs/experiments/player-tracking.md`](./docs/experiments/player-tracking.md).
+Method, the comparison, tuning and the remaining problems are in [`docs/experiments/player-tracking.md`](./docs/experiments/player-tracking.md); the second pass and the corrections are in [`docs/experiments/tracking-occlusion.md`](./docs/experiments/tracking-occlusion.md).
 
 ## Team classification
 
@@ -444,7 +524,8 @@ Goalkeepers wear a kit neither team wears, so the user sets their team. Referees
 
 - **one frame:** on the three `test` matches, with the detector's own boxes, 97.7% of players get the right team;
 - **close calls:** the 2.9% marked as close calls hold 60% of the wrong teams;
-- **tracks:** each player's team is averaged along their track over a second either side, which cuts wrong teams by a fifth (98.1%).
+- **tracks:** each player's team is averaged along their track over a second either side, which cuts wrong teams by a fifth (98.1%);
+- **close calls in the incident frame** take the team of the person's track when there is one, which cuts that frame's wrong teams by a quarter (98.1%).
 
 **In the app:**
 
@@ -472,22 +553,23 @@ The method, every comparison (colour spaces, grass, regions, masks, pooling alon
 
 [`backend/vision/ground_positions`](./backend/vision/ground_positions) puts each detected or tracked person on the pitch from their **feet**, not from the bottom of their box. The bottom of a box is the lowest pixel of either foot (or of a leg stretched towards the camera), and boxes are loose by a few pixels, which at broadcast distance is tens of centimetres along the view. For each person:
 
-1. **Body keypoints.** A pose network ([SynthPose](https://huggingface.co/stanfordmimi/synthpose-vitpose-base-hf): ViTPose-B with anatomical markers, Apache-2.0) gives 52 keypoints on each person's box, including each foot's ankle, heel, fifth metatarsal and toes. Its weights download from the Hugging Face hub into `models/pose/` on first use.
-2. **Visible feet.** A foot is used when its keypoints are seen with confidence of at least 0.5.
-3. **Ground contact.** Each seen foot point is taken at its height above the pitch when the foot is flat (malleoli 8-9 cm, heel 4 cm, toes 3 cm) and dropped to the ground through the calibration's camera. The person is midway between their feet, or at the one foot seen.
+1. **Body keypoints.** RTMPose-l, the network of the [2D body landmarks](#body-landmarks), finds the body's keypoints on each person's box, including each foot's ankle, heel and toes. The network used before, [SynthPose](https://huggingface.co/stanfordmimi/synthpose-vitpose-base-hf), can be put back with `DEFAULT_NETWORK` in [`networks.py`](./backend/vision/ground_positions/networks.py), or for one run of the backend with the environment variable `OFFSIDE_GROUND_POSE=synthpose-b`. Pass detection still uses it.
+2. **Visible feet.** A foot is used when its keypoints are seen with confidence of at least 0.4.
+3. **Ground contact.** Each seen foot point is taken at its height above the pitch when the foot is flat (ankle 10.5 cm, heel 4 cm, toes 3 cm) and dropped to the ground through the calibration's camera. The person is midway between their feet, or at the one foot seen.
 4. **Through the calibration.** With the frame's camera (calibrations carry one), heights are exact; with a homography alone they are approximated from the image scale.
 5. **Stored** as pitch metres (`x` along the length from the left goal line, `z` across from the top touchline), with a covariance from each method's measured error and the person's distance.
 
-**Hidden feet** fall back, with lower confidence, to whichever of the hips (at their usual 0.89 m height), the lowest band of the segmentation mask, or the box's bottom is predicted surest. Along a track, the frames on either side are surer still: a hidden gap is filled by interpolating between them.
+**Hidden feet** fall back, with lower confidence, to whichever of the hips (at their usual 0.85 m height), the lowest band of the segmentation mask, or the box's bottom is predicted surest. Along a track, the frames on either side are surer still: a hidden gap is filled by interpolating between them.
 
-**Lifted feet and jumps** need a track: one frame cannot tell a foot in the air from one on the pitch. Along a track, a ground path is fitted through the foot nearer the camera, leaning on the near side (a lifted foot only ever looks further away). Each foot's height is measured over that path; a foot more than 0.15 m up is lifted and is placed at its height, not on the pitch. A person is **airborne** when every seen foot is at least 0.2 m up and the hips and shoulders have risen at least 0.3 m. While airborne, their ground position is kept apart from their feet: it moves in a straight line, at constant speed, from where they took off to where they landed, and their feet are placed above it.
+**Lifted feet and jumps** need a track: one frame cannot tell a foot in the air from one on the pitch. Along a track, a ground path is fitted through the foot nearer the camera, leaning on the near side (a lifted foot only ever looks further away). Each foot's height is measured over that path; a foot more than 0.15 m up is lifted and is placed at its height, not on the pitch. A person is **airborne** when every seen foot is at least 0.2 m up and the hips and shoulders have risen at least 0.27 m. While airborne, their ground position is kept apart from their feet: it moves in a straight line, at constant speed, from where they took off to where they landed, and their feet are placed above it.
 
-**Measured** on SoccerNet GSR (no truth for foot positions exists there, so: agreement with the feet, frame-to-frame noise, and jumps checked by eye; details in the experiment doc):
+**Measured** on SoccerNet GSR (no truth for foot positions exists there, so: agreement with the feet, frame-to-frame noise, and jumps checked by eye; details in the experiment doc). The first four are from SynthPose, before RTMPose-l replaced it:
 
 - **the box is systematically off:** on three unseen matches (GSR `test`), where both feet are seen, the box's bottom centre lands a median **0.51 m** from the feet, on average 0.52 m **nearer the camera**. Its bottom edge is about 5 px below where the feet meet the pitch;
 - **the feet are no noisier** frame to frame than the detector's boxes (median 0.065 against 0.062 m, smaller tails);
 - **hidden feet:** one foot, the hips and the mask land a median 0.23, 0.24 and 0.35 m from the two-feet position; filling a gap along the track, 0.02 m for one frame and 0.10 m for a second. Each position's covariance comes from these errors (40-45% of `test` errors inside one sigma, 39% expected);
-- **jumps:** of 9 flagged in 44 clips, 5 are clear headers, 2 false and 2 unclear; real headers in a crowd can be missed.
+- **jumps:** of 9 flagged in 44 clips, 5 are clear headers, 2 false and 2 unclear; real headers in a crowd can be missed;
+- **RTMPose-l against SynthPose**, on nine `test` clips: both feet seen on 93.5% of people instead of 90.4%, with slightly less noise (median 0.053 against 0.057 m).
 
 **In the app:**
 
@@ -515,7 +597,7 @@ The method, the measurements, the choices made from them and the limits are in [
 [`backend/vision/pose`](./backend/vision/pose) finds each detected person's body landmarks in the incident frame: top of the head, nose, eyes, ears, neck, shoulders, elbows, wrists, pelvis, hips, knees, ankles, heels and toes, 26 in all. They are keyed by detection ID. A 3D reconstruction of a player is checked against them: projected back into the frame, its joints should land on them.
 
 - **Model.** The default is RTMPose-l (Halpe-26, Apache-2.0), run through ONNX Runtime (DirectML on any Windows GPU). Five other pretrained models can be chosen, and every model's keypoints are mapped to the same 26 landmarks. A landmark a model lacks is derived (the neck and pelvis, as midpoints) or reported missing. ONNX weights download into `models/pose/` on first use.
-- **Comparison.** On COCO-WholeBody people shrunk to broadcast size (100 px tall), RTMPose-l puts 91% of landmarks within 5% of the person's height, 90% of the foot points among them. SynthPose-B (used for ground positions) manages 84%, and ViTPose++-H 94% (without feet). On SoccerNet GSR tracks, RTMPose-l swaps left and right half as often as SynthPose-B.
+- **Comparison.** On COCO-WholeBody people shrunk to broadcast size (100 px tall), RTMPose-l puts 91% of landmarks within 5% of the person's height, 90% of the foot points among them. SynthPose-B (used by pass detection) manages 84%, and ViTPose++-H 94% (without feet). On SoccerNet GSR tracks, RTMPose-l swaps left and right half as often as SynthPose-B.
 - **Each person is checked.** In a crowd, a model can put a neighbour's leg on the person whose box it was given. Each person's confident landmarks are checked against their segmentation mask, and the person is marked `clear`, `crowded`, `sparse` (too few landmarks seen to tell) or `doubtful` (landmarks off the person).
 - **Player detection view.** The **Body landmarks** section runs the chosen model and draws each person's stick figure (left side orange, right side blue, doubtful people dashed red), with landmarks the model is unsure of on request.
 - **Pose labels view.** About 100 incident players, with crowded ones included, are labelled by hand (head top, nose, neck, joints, heels and boot tips, each visible or hidden). No model's landmarks are shown while labelling. The labels are the truth the models are scored on, along with [3DSP](https://github.com/calvinyeungck/3D-Shot-Posture-Dataset)'s 4,000 annotated broadcast shooters. On 3DSP, ViTPose++-H is clearly the most accurate body model (73% of joints within 5% of the height, against 61% for RTMPose-l). Labels are saved under `data/labels/pose/`.
@@ -708,6 +790,25 @@ uv run --no-sync python -m backend.vision.evaluation final-scenes --report data/
 
 Details and results on the saved incidents: [`docs/experiments/final-scene.md`](./docs/experiments/final-scene.md).
 
+## Offside selection
+
+[`backend/vision/selection`](./backend/vision/selection) decides who and what the offside calculation uses. From the saved detections, teams, ground positions and calibration it suggests:
+
+- **the passer:** the player nearest the ball, within 2 m. When an opponent is about as near, it says that both went for it;
+- **the direction and the attacking team:** from the goalkeeper or the half the players are in, and from the passer;
+- **the defenders and attackers that matter:** those around the second-last opponent, each with the reason.
+
+These rules are choices and have not been measured. All of them can be corrected, along with where people stand, people who were missed and the ball. Only corrections are stored (`selection.json`): the selection is made again from the latest results each time.
+
+| Endpoint | What it does |
+|---|---|
+| `GET` / `DELETE /api/incidents/{id}/selection` | The selection now / drop every correction |
+| `PUT` / `DELETE /api/incidents/{id}/selection/attack/team`, `.../attack/direction` | Who attacks, and which way |
+| `PUT` / `DELETE /api/incidents/{id}/selection/members/{key}/role`, `.../placement` | A person's part (`passer`, `attacker`, `defender` or `null`), and where they stand |
+| `POST /api/incidents/{id}/selection/people` | Add a person the detector missed (`DELETE .../people/{key}` removes them) |
+
+The rules are in [`docs/experiments/offside-selection.md`](./docs/experiments/offside-selection.md). The ball's routes are under [The ball in 3D](#the-ball-in-3d).
+
 ## Offside analysis
 
 [`backend/vision/offside`](./backend/vision/offside) works out the offside boundary and each attacker's margin to it, at the frame the ball is played. It is a calculation of its own, separate from the 3D viewer:
@@ -771,6 +872,8 @@ Each point carries an uncertainty in pixels and a reliability measured on valida
 ```powershell
 # Train the ball network (about an hour on an Arc 130V; --resume continues after a crash)
 uv run --no-sync python -m backend.vision.ball.train --frames 3 --iterations 8000 --workers 2 --out models/ball/ball-heatmap-f3.pt
+# Make it the app's detector
+Copy-Item models/ball/ball-heatmap-f3.pt models/ball/ball-heatmap.pt; Copy-Item models/ball/ball-heatmap-f3.json models/ball/ball-heatmap.json
 # Benchmark a ball detector on GSR frames (heatmap, or --detector rfdetr [--weights ...] [--tiles 2x2])
 uv run --no-sync python -m backend.vision.evaluation ball --detector heatmap --clips heldout
 # Score ball tracking on GSR clips (candidates cached first with --build)
@@ -779,6 +882,34 @@ uv run --no-sync python -m backend.vision.evaluation ball-tracking --split valid
 
 The comparison of detectors is in [`docs/experiments/ball-detection.md`](./docs/experiments/ball-detection.md), the tracker's design and measurements in [`docs/experiments/ball-tracking.md`](./docs/experiments/ball-tracking.md).
 
+## Pass detection
+
+[`backend/vision/passes`](./backend/vision/passes) finds the touches of the ball in a video, or a stretch of it, and the frame of each contact. It works in two stages:
+
+1. **Candidates.** Breaks in the ball's path, the feet and heads near the ball there, and the optional T-DEED ball-action spotter are weighed together into a confidence for each touch.
+2. **The contact frame.** Every frame within four of a candidate is ranked, and the most likely few are listed for you to choose from.
+
+The frame wanted is the middle one of the contact. On the three hand-labelled clips so far (31 contacts, each clip scored by a model fitted on the other two), the first choice is exact for 65% and within one frame for 97%. That is little data, and close-ups can still give false touches. A scan takes about 0.34 s a frame: 30 s of video takes about four minutes, a 45-minute half more than six hours. It can be stopped and resumed.
+
+In the app this is **Find passes**; in the workbench, **Frame selection** in **Automatic detection** mode. The workbench's **Contact labels** tab is for labelling contacts by hand, which the models are fitted on and scored against.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/videos/{video_id}/pass-scans` | Start: `{"start_pts": ..., "end_pts": ...}`, or neither for the whole video |
+| `GET /api/videos/{video_id}/pass-scans`, `.../pass-scans/{scan_id}` | The video's scans; one scan's touches so far |
+| `POST /api/videos/{video_id}/pass-scans/{scan_id}/stop`, `.../resume` | Stop it, carry on |
+
+```powershell
+# Can the optional spotter run here?
+uv run --no-sync python -m backend.vision.passes.spotter --check
+# Score on the labelled clips; after labelling more, refit the touch model and the frame model
+uv run --no-sync python -m backend.vision.evaluation pass-detection --split valid --stage ab --spotter --refine
+uv run --no-sync python -m backend.vision.evaluation pass-detection --split valid --stage ab --spotter --fit
+uv run --no-sync python -m backend.vision.evaluation pass-detection --split valid --stage ab --spotter --fit-frames
+```
+
+The method, the labelling rules and the measurements are in [`docs/experiments/pass-detection.md`](./docs/experiments/pass-detection.md).
+
 ## Tests
 
 ### Backend (pytest)
@@ -786,22 +917,24 @@ The comparison of detectors is in [`docs/experiments/ball-detection.md`](./docs/
 From the repo root:
 
 ```powershell
-uv run pytest                 # whole suite
-uv run pytest -k "<pattern>"  # subset
-uv run pytest --cov           # with coverage (add pytest-cov if not present)
+uv run --no-sync pytest                 # whole suite
+uv run --no-sync pytest tests/unit      # one folder
+uv run --no-sync pytest -k "<pattern>"  # subset
 ```
 
-Tests go under `tests/` at the repo root, mirroring the eventual `app/` package layout.
+`tests/unit` holds the calculations and models, `tests/integration` the API routes.
 
 ### Frontend (Vitest)
 
 From `apps/web`:
 
 ```powershell
-pnpm test                 # run once
-pnpm test -- --watch      # watch mode
-pnpm exec vitest --ui     # Vitest UI in the browser (requires @vitest/ui, already a devDep)
+pnpm exec vitest run      # run once
+pnpm exec vitest          # watch mode
+pnpm exec vitest --ui     # Vitest UI in the browser
 ```
+
+There is no `test` script, and `pnpm test` ends without an error and without running anything.
 
 Config is colocated in [`apps/web/vite.config.ts`](./apps/web/vite.config.ts). The setup file at [`apps/web/src/test/setup.ts`](./apps/web/src/test/setup.ts) loads `@testing-library/jest-dom` matchers. Environment is `jsdom` with `globals: true`, so `describe` / `it` / `expect` are available without imports.
 
@@ -809,11 +942,11 @@ Config is colocated in [`apps/web/vite.config.ts`](./apps/web/vite.config.ts). T
 
 ```powershell
 # Python side - confirm torch sees the right backend
-uv run python -c "import torch; print('torch', torch.__version__); print('cuda', torch.cuda.is_available()); print('xpu', torch.xpu.is_available())"
+uv run --no-sync python -c "import torch; print('torch', torch.__version__); print('cuda', torch.cuda.is_available()); print('xpu', torch.xpu.is_available())"
 
 # Frontend side - confirm everything resolves
 cd apps/web
-pnpm exec tsc --noEmit
+pnpm exec tsc -b
 pnpm exec vitest --version
 ```
 

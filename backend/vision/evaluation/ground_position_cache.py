@@ -239,6 +239,51 @@ def build_clip(folder: Path, frames: int | None, estimator, pool: ProcessPoolExe
     }
 
 
+def network_path(cache: Path, network: str, split: str, clip: str) -> Path:
+    """Another pose network's keypoints for a cached clip's people."""
+    return cache.with_name(f"{cache.name}-{network}") / split / f"{clip}.npz"
+
+
+def build_network(network: str, split: str, clips: list[str] | None = None, cache: Path = DEFAULT_CACHE,
+                  data: Path = DEFAULT_GSR) -> None:
+    """Run another pose network on the people of the cached clips: the same
+    frames and boxes, so only the network differs. A clip already there is
+    skipped."""
+    from ..ground_positions.networks import pose_network
+
+    estimator = None
+    folders = {f.name: f for f in GsrSplit(data, split).sequences()}
+    for clip in load_split(cache, split, clips):
+        path = network_path(cache, network, split, clip["name"])
+        if path.exists():
+            continue
+        estimator = estimator or pose_network(network).factory()
+        start = time.perf_counter()
+        folder = folders[clip["name"]]
+        info, images, _, _ = _labels(folder)
+        images = [im for im in images if im.get("is_labeled", True)][clip["first_frame"]:]
+        pose = np.zeros((len(clip["frame"]), clip["pose"].shape[1], 3), np.float32)
+        for f in np.unique(clip["frame"]):
+            image = cv2.imread(str(folder / info.get("im_dir", "img1") / images[f]["file_name"]))
+            rows = np.flatnonzero(clip["frame"] == f)
+            pose[rows] = estimator.estimate(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), clip["box"][rows])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(path, pose=pose)
+        print(f"  {clip['name']}: {len(pose)} people, {time.perf_counter() - start:.0f} s", file=sys.stderr, flush=True)
+
+
+def use_network(clips: list[dict], network: str, split: str, cache: Path = DEFAULT_CACHE) -> list[dict]:
+    """The clips with ``network``'s keypoints in place of SynthPose's; those
+    it was not run on are left out."""
+    out = []
+    for clip in clips:
+        path = network_path(cache, network, split, clip["name"])
+        if path.exists():
+            with np.load(path, allow_pickle=False) as z:
+                out.append({**clip, "pose": z["pose"]})
+    return out
+
+
 def load_split(cache: Path, split: str, clips: list[str] | None = None) -> list[dict]:
     paths = sorted((cache / split).glob("*.npz"))
     if clips is not None:

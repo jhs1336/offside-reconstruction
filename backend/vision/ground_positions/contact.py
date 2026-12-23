@@ -87,6 +87,9 @@ class ContactSettings:
     #: ``feet``: two feet, from the frame-to-frame noise of the feet (not
     #: against a truth, which GSR does not have); the others against it.
     errors: dict[str, MethodError] = field(default_factory=lambda: dict(MEASURED_ERRORS))
+    #: Height of each foot point above the pitch with the foot flat (m).
+    #: Each pose network puts its points in slightly different places.
+    flat_height_m: dict[str, float] = field(default_factory=lambda: dict(FLAT_HEIGHT_M))
 
     def info(self) -> ContactSettingsInfo:
         return ContactSettingsInfo(values=asdict(self))
@@ -119,7 +122,7 @@ def foot_estimates(points: np.ndarray, projector: GroundProjector,
         if not seen:
             continue
         uv = np.array([points[INDEX[n], :2] for n in seen])
-        heights = np.array([FLAT_HEIGHT_M[n] for n in seen])
+        heights = np.array([settings.flat_height_m[n] for n in seen])
         ground = projector.to_pitch(uv, heights)
         groups = [ground[[n in ANKLE_POINTS for n in seen]], ground[[n not in ANKLE_POINTS for n in seen]]]
         means = [g.mean(axis=0) for g in groups if len(g)]

@@ -230,7 +230,7 @@ The other models stay selectable in the API and the UI:
 - **RTMPose-x**: more landmarks seen, a third the speed;
 - **ViTPose++-H**: the most accurate body, no feet, slow. It is the reference for a body-only check.
 
-Ground positions keep SynthPose-B, as measured in [ground-positions.md](ground-positions.md). Changing that model would mean measuring them again.
+Ground positions kept SynthPose-B at first. They were measured again with RTMPose-l on 2026-12-22 and now use it ([ground-positions.md](ground-positions.md), Experiment 5). Pass detection keeps SynthPose-B, which its touch model was fitted on.
 
 ## Not measured, next steps
 

@@ -41,6 +41,7 @@ from .models import (
     TrackGroundPosition,
     TrackGroundPositions,
 )
+from .networks import DEFAULT_NETWORK, NETWORKS, contact_for, pose_network, temporal_for
 from .pose import PoseEstimator, PoseSettings
 from .projection import GroundProjector
 from .temporal import DEFAULT_TEMPORAL, TemporalSettings
@@ -48,9 +49,11 @@ from .track import TrackInput, TrackResult, crowding, locate_track, locate_track
 
 __all__ = [
     "DEFAULT_CONTACT",
+    "DEFAULT_NETWORK",
     "DEFAULT_TEMPORAL",
     "FALLBACKS",
     "MEASURED_ERRORS",
+    "NETWORKS",
     "AirborneSpan",
     "ContactSettings",
     "FootPosition",
@@ -69,6 +72,7 @@ __all__ = [
     "TrackGroundPositions",
     "TrackInput",
     "TrackResult",
+    "contact_for",
     "crowding",
     "frame_position",
     "locate_frame",
@@ -76,5 +80,7 @@ __all__ = [
     "locate_tracks",
     "people_of",
     "pose_models",
+    "pose_network",
+    "temporal_for",
     "to_models",
 ]

@@ -32,15 +32,16 @@ from fastapi import APIRouter, HTTPException, Request, status
 from backend.vision.calibration.camera_model.models import camera_of
 from backend.vision.calibration.camera_tracking.models import CameraTrack, camera_at
 from backend.vision.ground_positions import (
-    DEFAULT_CONTACT,
-    DEFAULT_TEMPORAL,
     GroundProjector,
     PoseEstimator,
     TrackGroundPositions,
     TrackInput,
+    contact_for,
     crowding,
     locate_frame,
     locate_tracks,
+    pose_network,
+    temporal_for,
     to_models,
 )
 from backend.vision.ground_positions.models import ContactSettingsInfo
@@ -60,6 +61,9 @@ from .player_tracking_models import PlayerTrackRecord
 
 router = APIRouter(tags=["ground positions"])
 
+#: The network pass detection's touch model was fitted on.
+CONTACT_NETWORK = "synthpose-b"
+
 
 class PoseUnavailable(RuntimeError):
     """The pose network cannot run here; the message is for the user."""
@@ -69,8 +73,11 @@ class PoseService:
     """Holds the pose network, loaded on first use and shared by the frame
     route and the tracking job (one inference at a time)."""
 
-    def __init__(self, factory=None) -> None:
-        self._factory = factory or PoseEstimator
+    def __init__(self, factory=None, network: str | None = None) -> None:
+        """``network``: ``ground_positions.networks``' name of one (default:
+        the one in use); ``factory`` replaces it (tests)."""
+        self.network = pose_network(network)
+        self._factory = factory or self.network.factory
         self._estimator: PoseEstimator | None = None
         self.lock = threading.Lock()
 
@@ -90,8 +97,9 @@ class PoseService:
 
     def available(self) -> str | None:
         """``None`` when it can run, else why not."""
-        if self._factory is PoseEstimator and importlib.util.find_spec("transformers") is None:
-            return "The transformers package is not installed; run `uv sync`."
+        needs = self.network.needs
+        if self._factory is self.network.factory and importlib.util.find_spec(needs) is None:
+            return f"The {needs} package is not installed; run `uv sync`."
         return None
 
     def estimator(self) -> PoseEstimator:
@@ -214,7 +222,8 @@ def track_positions(tracks: PlayerTrackRecord, poses: TrackPoseRecord, camera: C
             box=np.array(o.detection.box.as_list(), np.float64), points=points.get((o.track_id, o.frame_index)),
             projector=projectors.get(o.frame_index), key=o.detection.id,
             crowded=crowded[(o.track_id, o.frame_index)]))
-    results = locate_tracks(inputs, DEFAULT_CONTACT, DEFAULT_TEMPORAL)
+    contact, temporal = contact_for(poses.pose_model), temporal_for(poses.pose_model)
+    results = locate_tracks(inputs, contact, temporal)
     positions, jumps = to_models(results)
     calibrated = sum(p is not None for p in projectors.values())
     warnings = []
@@ -224,7 +233,7 @@ def track_positions(tracks: PlayerTrackRecord, poses: TrackPoseRecord, camera: C
     return TrackGroundPositions(
         created_at=datetime.now(timezone.utc), width=tracks.result.width, height=tracks.result.height,
         pose_model=poses.pose_model,
-        settings=ContactSettingsInfo(values={**DEFAULT_CONTACT.info().values, "temporal": DEFAULT_TEMPORAL.info()}),
+        settings=ContactSettingsInfo(values={**contact.info().values, "temporal": temporal.info()}),
         calibrated_frames=calibrated, frames=len(projectors), positions=positions, airborne=jumps,
         warnings=warnings, elapsed_s=time.perf_counter() - start)
 
