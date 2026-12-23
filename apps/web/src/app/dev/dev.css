@@ -1,0 +1,115 @@
+/* The developer tools: a panel under the app, in the app's own look. Loaded only once they are open. */
+.dev { position: relative; display: grid; grid-template-rows: 36px minmax(0, 1fr); min-width: 0; border-top: 1px solid var(--edge); background: var(--panel); }
+.dev[data-full] { position: fixed; z-index: 50; inset: 0; height: auto !important; border: 0; }
+.dev[data-folded] { grid-template-rows: 36px; }
+.dev__grip { position: absolute; z-index: 3; top: -3px; right: 0; left: 0; height: 6px; cursor: ns-resize; touch-action: none; }
+.dev__grip:hover, .dev__grip:focus-visible { background: #4a4e55; outline: 0; }
+.dev__head { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 0 8px; border-bottom: 1px solid var(--edge); }
+.dev[data-folded] .dev__head { border: 0; }
+.dev__tabs { display: flex; flex: 1; align-self: stretch; overflow-x: auto; min-width: 0; scrollbar-width: none; }
+.dev__tabs button { position: relative; padding: 0 9px; border: 0; background: none; color: var(--dim); font-weight: 500; white-space: nowrap; }
+.dev__tabs button:hover:enabled { color: var(--text); }
+.dev__tabs button:disabled { color: #7f838a; opacity: 0.6; cursor: not-allowed; }
+.dev__tabs [aria-selected='true'] { color: #fff; font-weight: 600; }
+.dev__tabs [aria-selected='true']::after { position: absolute; right: 8px; bottom: 0; left: 8px; height: 2px; border-radius: 1px; background: var(--blue); content: ''; }
+.dev__tabs hr { width: 1px; height: 16px; margin: auto 6px; border: 0; background: rgb(255 255 255 / 14%); }
+.dev__body { position: relative; overflow: hidden; min-width: 0; min-height: 0; }
+.dev__body > div { height: 100%; min-height: 0; }
+.dev__tab { height: 100%; }
+.dev__tab[hidden] { display: none; }
+
+.dev-columns { display: flex; overflow-x: auto; height: 100%; scrollbar-color: #45494f transparent; scrollbar-width: thin; }
+/* `position`: the app's ticks are placed in it, and would otherwise lengthen the page. */
+.dev-column { position: relative; flex: 1 0 300px; overflow: auto; min-width: 0; scrollbar-color: #45494f transparent; scrollbar-width: thin; }
+.dev-column[data-wide='2'] { flex: 2.2 0 520px; }
+.dev-column[data-wide='3'] { flex: 4 0 660px; }
+.dev-column + .dev-column { border-left: 1px solid var(--edge); }
+.dev-column .facts dt { flex: none; max-width: 55%; }
+.dev-column .facts dd { min-width: 0; }
+.dev-column h3 { margin: 12px 0 4px; color: var(--dim); font-size: 12px; font-weight: 600; }
+/* With what acts on a whole tab over it. */
+.dev-page { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100%; }
+.dev-page > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 16px; border-bottom: 1px solid var(--edge); }
+.dev-page > header .field, .dev-page > header .select { width: 200px; }
+.dev-page > header .field { height: 28px; }
+.dev-page > header > span { margin-right: auto; color: var(--dim); }
+
+.dev-scroll { overflow-x: auto; margin: 0 -8px; scrollbar-color: #45494f transparent; scrollbar-width: thin; }
+.dev-table { width: 100%; border-collapse: collapse; line-height: 1.35; text-align: left; }
+.dev-table th, .dev-table td { padding: 4px 8px; font-weight: 450; vertical-align: top; }
+.dev-table th, .dev-table td { white-space: nowrap; }
+.dev-table [data-long] { min-width: 170px; white-space: normal; overflow-wrap: break-word; }
+.dev-table thead th { color: var(--dim); font-size: 12px; }
+.dev-table .select { min-width: 118px; margin: -2px 0; }
+.dev-table .select select { height: 22px; padding-left: 0; }
+.dev-table .select svg { top: 4px; }
+.dev .select + .note, .dev .field + .note, .dev .segments + .facts, .dev .segments + .check, .dev .segments + .note, .dev .select + .check, .dev .facts + .actions + .facts, .dev .actions + .facts, .dev .actions + .dev-scroll { margin-top: 10px; }
+.dev-table tbody tr { border-top: 1px solid var(--rule); }
+.dev-table [data-right] { text-align: right; }
+.dev-table tr[data-pick] { cursor: pointer; }
+.dev-table tr[data-pick]:hover { background: rgb(255 255 255 / 6%); }
+.dev-table tr[data-on] { background: rgb(255 255 255 / 12%); }
+.dev-table small, .dev small { color: var(--dim); font-size: 12px; font-weight: 450; }
+.dev-table .actions { flex-wrap: nowrap; justify-content: flex-end; margin: 0; }
+.dev-table .button { height: 24px; padding: 0 9px; font-size: 12px; }
+.dev-name { padding: 0; border: 0; background: none; font-weight: 550; text-align: left; white-space: nowrap; }
+.dev code, .dev pre, .dev-json, .dev-edit { font: 12px/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace; word-spacing: 0; }
+.dev code { overflow-wrap: anywhere; }
+.dev pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dev a.button { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
+.dev a.button:hover { background: var(--hover); }
+.dev-good { color: var(--good); }
+.dev-bad { color: var(--bad); }
+.dev-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; }
+.dev .check { margin: 0 -8px; }
+.dev-meter { display: inline-block; overflow: hidden; width: 54px; height: 4px; margin-right: 7px; border-radius: 2px; background: var(--raised); vertical-align: middle; }
+.dev-meter i { display: block; height: 100%; background: #8d929a; }
+.dev-range { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 4px 0; color: var(--dim); }
+.dev-range input { grid-column: 1 / -1; width: 100%; height: 16px; margin: 0; appearance: none; background: linear-gradient(rgb(255 255 255 / 16%) 0 0) center / 100% 3px no-repeat; cursor: pointer; }
+.dev-range input::-webkit-slider-thumb { width: 14px; height: 14px; border-radius: 50%; appearance: none; background: #fff; }
+.dev-range input::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; }
+.dev-range input:disabled { opacity: 0.4; cursor: default; }
+.dev-range output { color: var(--text); }
+.dev-picture { display: block; max-width: 100%; border-radius: var(--radius); background: var(--bg); }
+
+.dev-json, .dev-json ul { padding: 0; }
+.dev-json ul { padding-left: 14px; border-left: 1px solid var(--rule); }
+.dev-json li { overflow-wrap: anywhere; }
+.dev-json i { color: var(--dim); font-style: normal; }
+.dev-json button { padding: 0; border: 0; background: none; font: inherit; text-align: left; }
+.dev-json button:hover i { color: var(--text); }
+.dev-json [data-kind='number'] { color: #9cc7ff; }
+.dev-json [data-kind='string'] { color: #b8dba9; }
+.dev-json [data-kind='boolean'] { color: var(--warn); }
+.dev-json [data-kind='null'], .dev-json [data-kind='undefined'], .dev-json [data-kind='function'] { color: #7f838a; }
+.dev-edit { display: block; width: 100%; height: min(60vh, 460px); min-height: 120px; padding: 9px; border: 0; border-radius: var(--radius); background: var(--bg); color: var(--text); resize: vertical; }
+.dev-edit--short { height: 150px; }
+
+.dev-log { height: 100%; overflow: auto; padding: 8px 16px; background: var(--bg); font: 12px/1.55 ui-monospace, 'Cascadia Mono', Consolas, monospace; word-spacing: 0; scrollbar-color: #45494f transparent; }
+.dev-log p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dev-log time, .dev-log i { color: var(--dim); font-style: normal; }
+.dev-log b { font-weight: 600; }
+.dev-log [data-level='WARNING'] b { color: var(--warn); }
+.dev-log [data-level='ERROR'] b, .dev-log [data-level='CRITICAL'] b { color: var(--bad); }
+.dev-method { display: inline-block; width: 46px; color: var(--good); font-size: 11px; font-weight: 700; }
+.dev-method[data-changes] { color: var(--warn); }
+.dev-method[data-removes] { color: var(--bad); }
+
+/* The examined seconds at a glance */
+.dev-strip { display: block; width: 100%; height: 66px; cursor: pointer; }
+.dev-bars { display: flex; align-items: flex-end; gap: 2px; height: 58px; margin-bottom: 8px; }
+.dev-bars button { flex: 1; min-width: 5px; height: 100%; padding: 0; border: 0; background: linear-gradient(to top, #8d929a var(--share), rgb(255 255 255 / 5%) var(--share)); }
+.dev-bars [aria-pressed='true'] { background: linear-gradient(to top, #fff var(--share), rgb(255 255 255 / 14%) var(--share)); }
+.dev-video { position: absolute; z-index: 2; pointer-events: none; }
+/* Everyone's number would lie over what is being compared. */
+.world:has(> .dev-video) > :is(.tag, .distance) { display: none; }
+
+/* The labelling tools: the frame, and what is said about it beside it */
+.dev-label { display: grid; grid-template-columns: minmax(0, 1fr) 320px; height: 100%; }
+.dev-label > aside { position: relative; overflow: auto; border-left: 1px solid var(--edge); scrollbar-color: #45494f transparent; scrollbar-width: thin; }
+.dev-label__picture { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+.dev-label .segments { margin-bottom: 8px; }
+@media (max-width: 1000px) {
+  .dev-label { grid-template-columns: minmax(0, 1fr); overflow: auto; }
+  .dev-label__picture { height: 60vh; }
+}

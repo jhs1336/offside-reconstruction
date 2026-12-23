@@ -134,6 +134,7 @@ Interactive API docs, with every route, are at `http://127.0.0.1:8000/docs` (Swa
 | `OFFSIDE_INCIDENTS_DIR` | `data/incidents/` | Where incidents and their results are saved |
 | `OFFSIDE_VIDEOS_DIR` | `data/videos/` | Where each video's ground settings and pass searches are saved |
 | `OFFSIDE_GROUND_POSE` | `rtmpose-l-halpe26` | The [ground positions](#ground-positions)' pose network; `synthpose-b` is the one used before |
+| `OFFSIDE_DEV_TOOLS_KEY` | none: off | Turns on the [developer tools](#developer-tools), and opens them. The only one that can also be in a `.env` file |
 
 ## Running the frontend
 
@@ -147,12 +148,9 @@ pnpm preview    # Serve the built bundle locally
 pnpm lint       # Oxlint
 ```
 
-The web app has two pages:
+The app is at <http://localhost:5173/>: an incident from the video to the answer in six steps (Moment, Pitch, Players, Teams, Bodies, Offside), with the footage and the 3D side by side. Its code is in `apps/web/src/app/`. [`docs/app-contents.md`](./docs/app-contents.md) lists everything there is, whether it is in the app, and the order the app makes it in.
 
-- **The app**, <http://localhost:5173/>: an incident from the video to the answer in six steps (Moment, Pitch, Players, Teams, Bodies, Offside), with the footage and the 3D side by side. Code in `apps/web/src/app/`.
-- **The workbench**, <http://localhost:5173/workbench.html>: the earlier interface, with every tool, setting and measurement, and the labelling tools. The sections below that name a tab or a view mean this page.
-
-[`docs/app-contents.md`](./docs/app-contents.md) lists everything there is, whether it is in the app, and the order the app makes it in.
+The earlier interface is still there for testing: [`docs/workbench.md`](./docs/workbench.md).
 
 **Note**: Run the backend and frontend in two terminals. The dev server forwards `/api` to the backend at `http://127.0.0.1:8000`, set in [`apps/web/vite.config.ts`](./apps/web/vite.config.ts).
 
@@ -226,17 +224,9 @@ uv run --no-sync python -m backend.vision.evaluation semantic --split test --rep
 
 [`backend/vision/calibration/hybrid_calibration`](./backend/vision/calibration/hybrid_calibration) calibrates a frame automatically by combining the two detectors above: the classical detector finds the painted lines to sub-pixel precision, and the semantic network names each line pixel. The named pixels are fitted to the pitch template as a homography plus lens distortion and pitch size. The result is rated `high`, `medium` or `low` confidence from checks the fit can make on itself, with the reasons as warnings. Each result comes with the template drawn through the calibration, and functions that map between image pixels and pitch metres including the lens.
 
-**In the app.** The Calibration view has a **Calibrate automatically** option above the incident list, ticked by default.
+The fit can be corrected by saying where a landmark, or the visible stretch of a straight painted line, really is: the frame is refitted through it, and the drawn lines are saved with the calibration (`lines`). The two ends of the pitch can be swapped; other incidents from the same video, once saved, choose the end automatically. Saving stores the calibration, its lens coefficient, its [camera](#camera-model) and its [validation](#calibration-validation) in the incident's `calibration.json` (schema version 4; versions 1 to 3 are still read, without what they lack).
 
-- Opening an incident that has no saved calibration calibrates its frame automatically. It draws the pitch lines over the frame and shows the rating and its reasons.
-- To correct a line that is off, choose a landmark on it and click where that landmark really is. The frame is refitted through the click.
-- Or choose **Draw lines** and click two points along where a straight painted line really runs. Its corners need not be in view; only where it runs counts. The frame is refitted through the line, and the drawn lines are saved with the calibration (`lines`).
-- If the two ends of the pitch are the wrong way round (common from behind a goal), *Swap ends* turns them. Other incidents from the same video, once saved, choose the end automatically.
-- *Calibrate manually instead*, or unticking the option, gives the manual calibration of before, unchanged.
-- Either way the result shows the [camera](#camera-model) behind the calibration, and the goal frames drawn through it.
-- Saving stores the calibration, its lens coefficient, its camera and its [validation](#calibration-validation) in the incident's `calibration.json` (schema version 4; versions 1 to 3 are still read, without what they lack).
-
-It needs the semantic weights above (`models/semantic_markings/semantic_markings.pt`). Without them the option is disabled and says why, and manual calibration works as before.
+It needs the semantic weights above (`models/semantic_markings/semantic_markings.pt`). Without them the pitch is calibrated by hand, and the app says why.
 
 The app asks the backend to load the model in the background when it opens; that takes about 10 s on a laptop. After that a 1280×720 frame takes about 1–1.5 s, and a refit after a correction 0.3–1.2 s.
 
@@ -311,16 +301,9 @@ These belong to the ground, so every incident of a video shares them:
 
 Each check reports reprojection errors (n, RMS, median, p90, max).
 
-In the app:
+Saving writes the validation into `calibration.json` and a debug image, `calibration_debug.png`, beside it.
 
-- **Overlay layers:** the frame shows detected lines, predicted lines, landmarks, the pitch grid (world coordinates) and residuals. The cursor reads out the pitch position under it.
-- **Validation panel:** gives the decision and the numbers.
-- **Saving:** writes the validation into `calibration.json` (schema version 4) and a debug image, `calibration_debug.png`, beside it.
-
-An automatic calibration without corrections is **accepted automatically** only when a rule chosen by experiment passes it. The rule was chosen on SoccerNet frames the network never trained on, then tested on held-out matches; see the write-up. Otherwise the user is asked to review it:
-
-- *Correct it* starts at the worst landmark.
-- *Calibrate manually* switches method.
+An automatic calibration without corrections is **accepted automatically** only when a rule chosen by experiment passes it. The rule was chosen on SoccerNet frames the network never trained on, then tested on held-out matches; see the write-up. Otherwise the user is asked to review it.
 
 With the user's own points the checks are advice. Manual fits are validated against the frame's lines too, by the classical detector alone if the model is not installed, so manual calibration works and is checked even when automatic detection fails. The experiment, its thresholds and their measured reliability are in [`docs/experiments/calibration-validation.md`](./docs/experiments/calibration-validation.md).
 
@@ -400,17 +383,11 @@ RF-DETR's own COCO weights download into `models/rf_detr/` on first use. Each de
 
 With the retrained detector, referees came out as players 9 times and as goalkeepers 0 times, against 229 and 76 before. Most of what is left is duplicates.
 
-**Correcting a role.** Click a person on the frame and pick Player, Goalkeeper, Referee or Other person; no box drawing. A person found only with a low score can be clicked too, and is then shown. The correction is saved in `detections.json` (`source: "corrected"`, with the automatic role in `automatic_class`). It is kept when you detect again, on the new detection whose box overlaps the old one. *Back to automatic* undoes it.
+**Correcting a role.** Anyone can be made a player, goalkeeper, referee or other person, also someone found only with a low score. The correction is saved in `detections.json` (`source: "corrected"`, with the automatic role in `automatic_class`). It is kept when you detect again, on the new detection whose box overlaps the old one.
 
-**In the app.** The **Player detection** view:
+Detection runs on the stored frame and is saved beside it as `detections.json`, with a debug image, `detections_debug.png`.
 
-- Choose a stored incident and press *Detect players and ball*. Detection runs on the stored frame and is saved beside it as `detections.json`, with a debug image, `detections_debug.png`.
-- The frame shows boxes, masks and labels.
-- The panel shows counts per class and the thresholds; you can lower the threshold or show what falls below it.
-- A table lists each detection with its next most likely class, its kit group (A or B, the frame's two team kits), and why its role differs from the network's (kit check or your correction).
-- Click a person to change their role (see above).
-
-The model loads in the background when the view opens (about 15 s). After that, a 1280×720 frame takes about 1 s on an Intel Arc 130V, including both networks, the masks and the debug image.
+The model loads in the background (about 15 s). After that, a 1280×720 frame takes about 1 s on an Intel Arc 130V, including both networks, the masks and the debug image.
 
 | Route | Purpose |
 | --- | --- |
@@ -486,9 +463,9 @@ BoT-SORT's advantage is its compensation for camera motion.
 
 **Second pass.** The app then refines the finished tracks by appearance, with a re-identification head trained on GSR identities: it joins the pieces of one person, and cuts a track where its looks change at an overlap. On the same matches this gives HOTA 70.8, IDF1 86.7 and 848 identity switches. Most errors left are frames where one box covers two players.
 
-**In the app.** In the **Frame sequence** view, open an incident's video and press *Track the people (±4 s)* (BoT-SORT or ByteTrack). Tracking runs in the background, about a minute on an Arc 130V, and is saved beside the incident as `player_tracks.json`. Each frame then shows every tracked person's box in a colour and number that stay with them, and the panel lists the tracks in the frame on screen. When the incident has a camera track, its shot cuts restart the IDs.
+Tracking runs in the background, about a minute on an Arc 130V, and is saved beside the incident as `player_tracks.json`. When the incident has a camera track, its shot cuts restart the IDs.
 
-To correct a track, click a person's box and choose another track, a new one or none, for that frame or from that frame on. Teams and ground positions follow, and corrections are kept when you track again.
+A detection can be put on another track, a new one or none, for that frame or from that frame on. Teams and ground positions follow, and corrections are kept when you track again.
 
 | Endpoint | Purpose |
 |---|---|
@@ -527,10 +504,7 @@ Goalkeepers wear a kit neither team wears, so the user sets their team. Referees
 - **tracks:** each player's team is averaged along their track over a second either side, which cuts wrong teams by a fifth (98.1%);
 - **close calls in the incident frame** take the team of the person's track when there is one, which cuts that frame's wrong teams by a quarter (98.1%).
 
-**In the app:**
-
-- **Player detection view.** The incident frame's teams are found automatically after detection and kept up to date as roles are corrected. Boxes are coloured by team (amber A, cyan B), the panel shows each kit's colour, and clicking a person sets their team as well as their role. Saved as `teams.json`.
-- **Frame sequence view.** Tracking the people also puts every track in a team, saved as `player_track_teams.json`. Boxes can be coloured by team. Each track in the panel has a team menu. A track whose colours change team part-way is flagged: it is most likely an identity switch.
+The incident frame's teams are found after detection, kept up to date as roles are corrected, and saved as `teams.json`. Tracking the people also puts every track in a team, saved as `player_track_teams.json`. A track whose colours change team part-way is flagged: it is most likely an identity switch.
 
 | Endpoint | Purpose |
 |---|---|
@@ -571,10 +545,7 @@ The method, every comparison (colour spaces, grass, regions, masks, pooling alon
 - **jumps:** of 9 flagged in 44 clips, 5 are clear headers, 2 false and 2 unclear; real headers in a crowd can be missed;
 - **RTMPose-l against SynthPose**, on nine `test` clips: both feet seen on 93.5% of people instead of 90.4%, with slightly less noise (median 0.053 against 0.057 m).
 
-**In the app:**
-
-- **Player detection view.** *Find where they stand* puts the incident frame's detected people on the pitch through the frame's calibration (saved as `ground_positions.json`; stale when the detections or the calibration change). A ring marks each ground position, coloured by confidence (green: both feet; amber: one foot, hips, mask or filled along the track; red: box), with a dot on each foot. The panel lists each person's pitch position, its one-sigma error and how it was found.
-- **Frame sequence view.** Tracking the people also estimates every tracked person's keypoints (`player_track_poses.json`). With a camera track, their ground positions along each track are computed (`player_track_positions.json`). Frames show the rings (dashed while airborne, with the feet's height), and the panel lists the jumps found.
+The incident frame's positions are saved as `ground_positions.json`, and go stale when the detections or the calibration change. Tracking the people also estimates every tracked person's keypoints (`player_track_poses.json`); with a camera track, their ground positions along each track are computed (`player_track_positions.json`), and the jumps found.
 
 | Endpoint | Purpose |
 |---|---|
@@ -599,8 +570,7 @@ The method, the measurements, the choices made from them and the limits are in [
 - **Model.** The default is RTMPose-l (Halpe-26, Apache-2.0), run through ONNX Runtime (DirectML on any Windows GPU). Five other pretrained models can be chosen, and every model's keypoints are mapped to the same 26 landmarks. A landmark a model lacks is derived (the neck and pelvis, as midpoints) or reported missing. ONNX weights download into `models/pose/` on first use.
 - **Comparison.** On COCO-WholeBody people shrunk to broadcast size (100 px tall), RTMPose-l puts 91% of landmarks within 5% of the person's height, 90% of the foot points among them. SynthPose-B (used by pass detection) manages 84%, and ViTPose++-H 94% (without feet). On SoccerNet GSR tracks, RTMPose-l swaps left and right half as often as SynthPose-B.
 - **Each person is checked.** In a crowd, a model can put a neighbour's leg on the person whose box it was given. Each person's confident landmarks are checked against their segmentation mask, and the person is marked `clear`, `crowded`, `sparse` (too few landmarks seen to tell) or `doubtful` (landmarks off the person).
-- **Player detection view.** The **Body landmarks** section runs the chosen model and draws each person's stick figure (left side orange, right side blue, doubtful people dashed red), with landmarks the model is unsure of on request.
-- **Pose labels view.** About 100 incident players, with crowded ones included, are labelled by hand (head top, nose, neck, joints, heels and boot tips, each visible or hidden). No model's landmarks are shown while labelling. The labels are the truth the models are scored on, along with [3DSP](https://github.com/calvinyeungck/3D-Shot-Posture-Dataset)'s 4,000 annotated broadcast shooters. On 3DSP, ViTPose++-H is clearly the most accurate body model (73% of joints within 5% of the height, against 61% for RTMPose-l). Labels are saved under `data/labels/pose/`.
+- **Hand labels.** About 100 incident players, with crowded ones included, are labelled by hand (head top, nose, neck, joints, heels and boot tips, each visible or hidden). No model's landmarks are shown while labelling. The labels are the truth the models are scored on, along with [3DSP](https://github.com/calvinyeungck/3D-Shot-Posture-Dataset)'s 4,000 annotated broadcast shooters. On 3DSP, ViTPose++-H is clearly the most accurate body model (73% of joints within 5% of the height, against 61% for RTMPose-l). Labels are saved under `data/labels/pose/`.
 
 | Endpoint | What it does |
 |---|---|
@@ -621,7 +591,7 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 
 ## 3D bodies
 
-[`backend/vision/reconstruction`](./backend/vision/reconstruction) builds a 3D body for each person of the incident frame and puts it on the calibrated pitch. Two aims pull apart here: a body that looks like a real person in the right pose, and a body that agrees exactly with the footage. Three reconstruction styles are kept side by side and compared. The **3D bodies** section of the Offside selection view chooses the style, and each style's result is saved apart.
+[`backend/vision/reconstruction`](./backend/vision/reconstruction) builds a 3D body for each person of the incident frame and puts it on the calibrated pitch. Two aims pull apart here: a body that looks like a real person in the right pose, and a body that agrees exactly with the footage. Three reconstruction styles are kept side by side and compared. Each style's result is saved apart.
 
 **Approach A, appearance first** (`appearance`). [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (Meta, SAM License) recovers a full mesh of the Momentum Human Rig body from the person's crop:
 
@@ -629,7 +599,6 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 - **Prompts.** The person's 2D landmarks are given as keypoint clicks, one at a time where the model's estimate misses most, as the model was trained. Confident landmarks on the person's mask are used; doubtful people get none.
 - **Placement.** The mesh comes back in the camera's frame at a depth the model guessed from body size, which is **not** a pitch position. It is turned into pitch axes by the calibration and then moved along the camera's rays (which keeps every pixel) until the feet touch the pitch (`contact`). Its height follows from that. Or it keeps the model's own size and stands on the person's ground position (`anchored`). An implausible height (below 1.45 m or above 2.15 m) falls back to the ground position.
 - **Checks.** Each body's keypoints are projected back into the frame against the 2D landmarks, and its silhouette is compared with the mask (IoU, nearer people left out). The model's own depth is compared with the image-consistent one.
-- **Offside selection view.** The **3D bodies** section reconstructs everyone, or the selected roles only. The bodies replace the simple figures in the 3D scene (in team colours), and their projected skeletons can be drawn on the frame. Each body's placement and checks are shown when it is selected.
 - **Output.** `bodies_appearance.json` (placement, checks, the model's parameters) and `bodies_appearance.glb` (glTF 2.0 in pitch metres, one mesh per person named by key; it opens in Blender).
 
 **Approach B, geometry first** (`geometric`, [`reconstruction/geometric`](./backend/vision/reconstruction/geometric)). The person's 2D landmarks are fitted as a 3D skeleton (the 26 canonical landmarks as joints) by minimising `E = w_r E_reprojection + w_b E_bone + w_g E_ground + w_p E_pose + w_t E_temporal`:
@@ -640,16 +609,16 @@ The comparison, the choice and the limits are in [`docs/experiments/pose-2d.md`]
 - **Pose.** Joint limits (knees bend backwards, hips, ankles, trunk twist), a soft upright trunk, and a weak pull of each limb towards a standing pose, which only decides what the image leaves open.
 - **Temporal.** Accelerations and the body's speed across the neighbouring frames of the person's track (their keypoints from the tracking job, moved onto the 2D landmark model's definitions).
 - **Uncertainty kept.** Depth is not observable from one view. Other solutions are tried (elbows, wrists and knees flipped in depth, feet and head mirrored, the 2D's left and right swapped), and those that fit nearly as well are kept. Every joint has a Laplace spread (overall, along the camera ray, relative to the pelvis) and an ambiguity.
-- **Output.** `bodies_geometric.json` (joints, uncertainty, alternatives, energies, bone lengths, every frame of the window) and `bodies_geometric.glb`: a mannequin of rods and balls, thin where a joint was not seen or is ambiguous. The weights, the window (0-10 frames each side) and the hypotheses can be set in the panel.
+- **Output.** `bodies_geometric.json` (joints, uncertainty, alternatives, energies, bone lengths, every frame of the window) and `bodies_geometric.glb`: a mannequin of rods and balls, thin where a joint was not seen or is ambiguous. The weights, the window (0-10 frames each side) and the hypotheses can be set.
 
 **Approach C, hybrid** (`hybrid`, [`reconstruction/hybrid`](./backend/vision/reconstruction/hybrid)). Approach A's body, corrected by approach B's geometry. SAM 3D Body's mesh starts where A's `contact` placement puts it. Then the whole body is moved, scaled and turned, and its joints rotated a little, through the body model itself (MHR, differentiable in torch), to minimise `E = w_r E_reprojection + w_g E_ground + w_s E_stature + w_u E_upright + w_p E_pose`:
 
 - **Reprojection.** The body's landmarks through the calibrated camera against the 2D landmarks. RTMPose-l's landmarks are first moved to the body model's definitions (its shoulders sit lower and its hips higher than MHR's; measured, stored in `reconstruction/hybrid/offsets/`).
 - **Ground.** The lower foot's lowest vertex on the pitch (or at the airborne height), a planted foot on it, nothing below it, and the feet's centre at the ground position within its covariance.
 - **Stature, upright, pose.** A height prior, a softly upright trunk, and the model's own pose and facing as the prior. Shape and proportions are never changed.
-- **Output.** `bodies_hybrid.json`: the start (A) beside the fit; what changed (moved, along the camera ray, size, turn, facing, lean, pose); Laplace spreads of the height and the body's place. `bodies_hybrid.glb` holds the fitted meshes. The panel shows the start and the fit per person, and sets the weights and whether the landmark offsets are used.
+- **Output.** `bodies_hybrid.json`: the start (A) beside the fit; what changed (moved, along the camera ray, size, turn, facing, lean, pose); Laplace spreads of the height and the body's place. `bodies_hybrid.glb` holds the fitted meshes. The weights can be set, and whether the landmark offsets are used.
 
-**Over neighbouring frames** ([`reconstruction/temporal`](./backend/vision/reconstruction/temporal)). Approach C can fit each person over ±2, ±4 or ±8 frames of their player track (`frames=`, **Neighbouring frames** in the panel; default none). Each frame is read from the video, RTMPose-l and the detector's mask are run on the track's box, and SAM 3D Body on each frame. The person's frames are then fitted together: one height, their shape locked to the mean, and the landmarks' acceleration in the world as an energy term (100 m/s²). The incident frame's body is saved as usual, with the frames used, the one height beside A's frame-by-frame heights, and the jitter before and after. It needs the player tracks, the camera track and the video, and takes about 2-3 s per person per neighbouring frame.
+**Over neighbouring frames** ([`reconstruction/temporal`](./backend/vision/reconstruction/temporal)). Approach C can fit each person over ±2, ±4 or ±8 frames of their player track (`frames=`; default none). Each frame is read from the video, RTMPose-l and the detector's mask are run on the track's box, and SAM 3D Body on each frame. The person's frames are then fitted together: one height, their shape locked to the mean, and the landmarks' acceleration in the world as an energy term (100 m/s²). The incident frame's body is saved as usual, with the frames used, the one height beside A's frame-by-frame heights, and the jitter before and after. It needs the player tracks, the camera track and the video, and takes about 2-3 s per person per neighbouring frame.
 
 On held-out 2D landmarks over 65 tracked players:
 
@@ -658,7 +627,7 @@ On held-out 2D landmarks over 65 tracked players:
 - smoothing SAM 3D Body's own pose (the SAM-Body4D recipe) at 8 Hz, with one size, is just as free;
 - 2D-to-3D lifting networks (VideoPose3D, MotionBERT), tried and since removed, were smooth but 2-5 times further from the image.
 
-**Confidence and quality, every approach** ([`reconstruction/summary.py`](./backend/vision/reconstruction/summary.py), [`confidence.py`](./backend/vision/reconstruction/confidence.py)). Each reconstructed person carries the same `summary`: the method, the ground position, the scale, the orientation (facing on the pitch, lean), a quality score (0-1, with its components) and each landmark's confidence. A landmark's confidence multiplies the 2D model's confidence, the body's agreement with the 2D landmark, its visibility (behind the own body, behind a nearer person's mask or body, outside the frame) and, for B, its spread. It is high, medium or low, with the reason. Every mesh vertex carries its part's confidence (`_CONFIDENCE` in the glTF file). **Highlight uncertain body parts** in the panel colours the bodies by it (grey high, amber medium, red low), in 3D and on the frame. On the 30 hand-labelled players done so far, it finds the parts the labeller marked hidden far better than the 2D model's confidence (AUROC 0.69 against 0.51) and ranks the projected errors (0.80); its constants wait for more labels.
+**Confidence and quality, every approach** ([`reconstruction/summary.py`](./backend/vision/reconstruction/summary.py), [`confidence.py`](./backend/vision/reconstruction/confidence.py)). Each reconstructed person carries the same `summary`: the method, the ground position, the scale, the orientation (facing on the pitch, lean), a quality score (0-1, with its components) and each landmark's confidence. A landmark's confidence multiplies the 2D model's confidence, the body's agreement with the 2D landmark, its visibility (behind the own body, behind a nearer person's mask or body, outside the frame) and, for B, its spread. It is high, medium or low, with the reason. Every mesh vertex carries its part's confidence (`_CONFIDENCE` in the glTF file). The app can colour the bodies by it (**How sure each part is**). On the 30 hand-labelled players done so far, it finds the parts the labeller marked hidden far better than the 2D model's confidence (AUROC 0.69 against 0.51) and ranks the projected errors (0.80); its constants wait for more labels.
 
 **Setup.** The model code is vendored in `third_party/sam_3d_body` (changed to run on any device and without PyTorch Lightning) and needs the `body3d` extra (`uv sync --extra xpu --extra body3d`). The checkpoints (`facebook/sam-3d-body-dinov3`, the default, and `facebook/sam-3d-body-vith`) are gated on Hugging Face. Request access with your account, log in (`hf auth login`), and the first reconstruction downloads them (about 3 GB). The model takes about 2.5 GB of GPU memory (2.9 GB at its peak). When the GPU is full, the backend's other idle models (detector, pose networks) are released and reload on their next use.
 
@@ -717,7 +686,7 @@ Each object (person, body, ball) records the steps that took it into the world:
 5. the corrections, applied or only reported;
 6. its final world coordinates.
 
-Bodies keep their reconstruction's place by default (`align=image`, the offset from the ground position is reported), or are moved onto their ground positions (`align=ground`). The 3D scene of the Offside selection view draws every object where the world scene puts it.
+Bodies keep their reconstruction's place by default (`align=image`, the offset from the ground position is reported), or are moved onto their ground positions (`align=ground`). The 3D draws every object where the world scene puts it.
 
 | Endpoint | What it does |
 |---|---|
@@ -735,8 +704,6 @@ Each person keeps their **ground projection** (the pitch point under them) apart
 
 The pitch homography of a ball in the air puts it on the pitch beyond where it is. The ball is put on its ray at a height read from its path ([`world/ball.py`](./backend/vision/world/ball.py)): its detections in the neighbouring frames, each through its own frame's camera (the camera track), are fitted by a path that may break at the pass, rolling or in flight (gravity and air drag) on each side, with the ball's position continuous across the break and its apparent size as a distance cue. Flight must beat rolling clearly (BIC); otherwise the ball is on the pitch. Without a ball track it is assumed on the pitch.
 
-In the **Offside selection** view, the selected ball shows its state, each reading (on the pitch, its apparent size, its path rolling or in flight) with **Use**, a height slider, and **Click the pitch under the ball** (its height follows from where its ray passes over that point). **Back to the system's height** undoes a height set by hand. The 3D scene draws the ball's fitted path, the role rings under each person's body, and a line from a player in the air straight down to the pitch.
-
 | Endpoint | What it does |
 |---|---|
 | `PUT /api/incidents/{id}/selection/ball` | `{"image": [u, v]}`, `{"height_m": 2.1}` or `{"under_image": [u, v]}` (the pitch point under the ball) |
@@ -753,28 +720,17 @@ The design and the measurements are in [`docs/experiments/world-objects.md`](./d
 
 The world scene has both goals ([`world/goals.py`](./backend/vision/world/goals.py)), built from the calibration's pitch size: posts and crossbar where the Laws (and the camera fit's goal frame) put them, and an assumed 2 m box net with its supports. It also has the camera that recorded the video ([`world/camera.py`](./backend/vision/world/camera.py)): its pose, intrinsics, lens, pan, tilt and roll, the rays through the frame's corners and the part of the pitch the frame shows. The goals need only the pitch size; the camera needs a calibration with a full camera.
 
-The 3D scene draws the recording camera where it stood, with its frustum and footprint (**Recording camera** turns it off). **Video camera** looks through it exactly: its rotation (roll included), focal length and principal point, and its lens applied after rendering. There, **Video** fades the incident frame in over the render and **Difference** shows where they disagree, so the calibration and the reconstruction can be checked against the video. **Orbit** moves the view from the camera's position, keeping its focal length and lens. Details and checks: [`docs/experiments/world-goals-camera.md`](./docs/experiments/world-goals-camera.md).
+Details and checks: [`docs/experiments/world-goals-camera.md`](./docs/experiments/world-goals-camera.md).
 
 ### Reprojection check
 
 With a full camera, the world scene is drawn back into the frame it was built from ([`world/reprojection.py`](./backend/vision/world/reprojection.py)), each object where the scene finally put it: every joint of each body (head, shoulders, elbows, wrists, hips, knees, ankles, feet) through the recording camera, lens included, against the 2D landmark the frame shows. The comparison is in pixels and as a share of the player's size. Each body region gets a median, and the mesh is compared with the detection's box and the detector's mask. The disagreement is split into a shift of the whole figure (where it stands), a difference in size (its depth along the rays) and what is left (the pose). A person without a body has their ground point compared with their feet; the ball has its centre and apparent size compared with its detection. Hand-labelled players (`data/labels/pose`) are compared with their labels too. Each person gets a verdict (consistent, check, inconsistent, unchecked) with its reasons. `GET /api/incidents/{id}/world` returns it as `reprojection`, and the stored scene keeps it.
 
-The **Reprojection check** panel of the Offside selection view lists the people to look at and the selected person's numbers. **Show on the frame** draws each projected joint, its landmark and the line between them, coloured and styled by how far apart they are. The same overlay is available in the 3D scene's **Video camera** view (**Reprojection**). This is a consistency check: a body that cannot redraw its player is wrong somewhere, while one that can may still be at the wrong depth. The bodies were also fitted to these landmarks. Results: [`docs/experiments/world-reprojection.md`](./docs/experiments/world-reprojection.md).
+This is a consistency check: a body that cannot redraw its player is wrong somewhere, while one that can may still be at the wrong depth. The bodies were also fitted to these landmarks. Results: [`docs/experiments/world-reprojection.md`](./docs/experiments/world-reprojection.md).
 
-### The final scene and the 3D viewer
+### The final scene
 
 The **final scene** ([`backend/api/scene.py`](./backend/api/scene.py)) is one self-contained document per incident. It holds the world scene, the selection's people, roles and ball, the bodies' meshes and the frame it shows. It also lists each part it was made from (frame, calibration, camera, detections, tracks, bodies, ball, goals, offside boundary), each `ok`, `partial` or `missing` with why, and the **checks** it fails ([`world/coherence.py`](./backend/vision/world/coherence.py)): people inside each other, off the pitch, in the ground or floating, implausible statures, bodies standing far from the feet seen, players the reprojection does not redraw. A scene needs detections and a calibration; everything else is used when present and reported when missing. Bodies default to the reconstruction the user measures offside on, else the first current one of hybrid, appearance and geometric. The scene carries the [offside analysis](#offside-analysis) of what it shows: the boundary, the margins and, when the user corrected anything, the system's own estimate as well. Storing a scene keeps both.
-
-The **3D viewer** tab loads it and shows the reconstruction next to the footage:
-
-- **Video camera** looks through the recording camera.
-- **Free 3D** goes anywhere (double-click to orbit about a point).
-- **Top-down** and **Side-on** have no perspective, so positions and the offside plane are to scale. Side-on looks across the pitch with the plane edge-on.
-- **Along the line** stands on the plane.
-
-The **offside plane** stands at the calculated boundary: a yellow translucent plane with a line on the ground and a label saying what sets it. Click it for its details. A line from each chosen attacker's most forward point to the plane gives their distance and its uncertainty, coloured by what can be said of it, and a band on the ground shows how wide that uncertainty is. The **Offside margins** panel is beside the scene. The slider moves the plane to look elsewhere; it then turns grey and says it is not the boundary.
-
-**Labels** in the scene's bar hides the name tags (people, ball, recording camera) to see the scene alone; it stays available when the scene fills the page. The footage can show the plane through the camera's lens, with the people, their roles and the reprojection check. Click a person, the ball, the plane or a check to inspect it. **Store this scene** keeps it with a copy of its meshes.
 
 | Endpoint | What it does |
 |---|---|
@@ -811,7 +767,7 @@ The rules are in [`docs/experiments/offside-selection.md`](./docs/experiments/of
 
 ## Offside analysis
 
-[`backend/vision/offside`](./backend/vision/offside) works out the offside boundary and each attacker's margin to it, at the frame the ball is played. It is a calculation of its own, separate from the 3D viewer:
+[`backend/vision/offside`](./backend/vision/offside) works out the offside boundary and each attacker's margin to it, at the frame the ball is played. It is a calculation of its own, separate from the 3D:
 
 - **The attack**: the selection's attacking team and direction (suggested, or chosen by the user), and one axis that always grows towards the goal attacked.
 - **The second-last opponent**: every opponent, goalkeeper included, is measured at the part of their 3D body nearest that goal line, without the arms below the armpit, and sorted. People standing off the pitch are left out unless the user sets them as defenders. When the goal and its goalkeeper are out of the frame, one opponent is assumed to be behind everyone in view; the user can correct how many.
@@ -820,9 +776,9 @@ The rules are in [`docs/experiments/offside-selection.md`](./docs/experiments/of
 - **The margin**: for each attacker, every eligible body part against the boundary, in centimetres (positive: beyond it). The head, trunk, pelvis, legs and feet count, the arms do not.
 - **The uncertainty**: a ± for every margin, broken down by source (calibration, camera, where people stand, body reconstruction, ball, moment of the pass). A margin smaller than its uncertainty is called *indeterminate*: `+8 cm ± 15 cm` is not an offside position.
 
-It needs detections, a calibration and teams. Without current 3D bodies people are measured where they stand, which is less accurate and marked so. Without the ball the boundary is a lower limit, and nobody is called offside. The Offside selection view and the 3D viewer show the result, with the boundary as a plane in 3D. It is a geometric estimate of a position, not a decision that an offence happened.
+It needs detections, a calibration and teams. Without current 3D bodies people are measured where they stand, which is less accurate and marked so. Without the ball the boundary is a lower limit, and nobody is called offside. It is a geometric estimate of a position, not a decision that an offence happened.
 
-**Correcting it.** *Correct the calculation by hand*, folded away at the end of the Offside selection panel's analysis, sets the ball, the second-last opponent, the reconstruction everyone is measured on, the body part a person is measured at (optionally marked on the frame) and the boundary itself. It is for what is visibly wrong: placing things by eye is usually less accurate than the calculation, and no correction makes the result more certain. The system's own estimate is always calculated too and shown beside the corrected one.
+**Correcting it.** By hand you can set the ball, the second-last opponent, the reconstruction everyone is measured on, the body part a person is measured at (optionally marked on the frame) and the boundary itself. This is for what is visibly wrong: placing things by eye is usually less accurate than the calculation, and no correction makes the result more certain. The system's own estimate is always calculated too and shown beside the corrected one.
 
 | Endpoint | What it does |
 |---|---|
@@ -860,7 +816,7 @@ The rules, choices and results are in [`docs/experiments/offside-analysis.md`](.
 
 Each point carries an uncertainty in pixels and a reliability measured on validation clips. A predicted point is never as reliable as a detection: at best 0.54, against 0.73–0.99.
 
-**In the app.** In the **Frame sequence** view, press *Track the ball (±4 s)*. It runs in the background and is saved as `ball_track.json`. A detected ball is drawn as a solid amber ring; any other position as a dashed ring with a dotted circle of two standard deviations. Optionally every candidate is drawn with its score.
+Tracking runs in the background and is saved as `ball_track.json`.
 
 | Endpoint | Purpose |
 |---|---|
@@ -891,7 +847,7 @@ The comparison of detectors is in [`docs/experiments/ball-detection.md`](./docs/
 
 The frame wanted is the middle one of the contact. On the three hand-labelled clips so far (31 contacts, each clip scored by a model fitted on the other two), the first choice is exact for 65% and within one frame for 97%. That is little data, and close-ups can still give false touches. A scan takes about 0.34 s a frame: 30 s of video takes about four minutes, a 45-minute half more than six hours. It can be stopped and resumed.
 
-In the app this is **Find passes**; in the workbench, **Frame selection** in **Automatic detection** mode. The workbench's **Contact labels** tab is for labelling contacts by hand, which the models are fitted on and scored against.
+In the app this is **Find passes**. The models are fitted on, and scored against, contacts labelled by hand (**Labels** in the [developer tools](#developer-tools)).
 
 | Endpoint | What it does |
 |---|---|

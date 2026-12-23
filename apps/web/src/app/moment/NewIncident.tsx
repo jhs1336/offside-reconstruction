@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { requestJson } from '../../video/api';
 import { createIncident, listIncidents } from '../../video/incidents-api';
 import { useVideoLoader } from '../../video/use-video-loader';
+import { DevSlot } from '../dev/slots';
 import { messageOf, videoName } from '../format';
 import { STEPS } from '../incident/steps';
 import { go } from '../route';
@@ -125,6 +126,7 @@ function ChooseMoment({ path, at }: { readonly path: string; readonly at: number
         {timeline !== null ? <MomentDetails moment={m} chosenFrame={null} note="" onNote={(t) => { note.current = t; }} onUse={() => void use()} busy={saving}>{saveError ? <Alert tone="bad" title="It was not saved"><p>{saveError}</p></Alert> : null}</MomentDetails> : null}
       </aside>
       <Tips />
+      {__DEV_TOOLS__ ? <DevSlot name="incident" work={null} moment={m} /> : null}
     </div>
   );
 }

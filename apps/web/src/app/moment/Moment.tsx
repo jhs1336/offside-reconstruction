@@ -2,6 +2,7 @@
 import { useState, type ReactNode } from 'react';
 import { actionLabel, isActive, PART_LABEL, refinedFrame, visibleTouches, type TouchRecord } from '../../passes/pass-scan-api';
 import { frameImageUrl, frameThumbnailUrl } from '../../video/api';
+import { DevSlot } from '../dev/slots';
 import { clock, duration, plural } from '../format';
 import { Picture, CloseUp } from '../incident/Picture';
 import { Button, Facts, IconButton, Section, Select, Working } from '../ui/controls';
@@ -107,7 +108,13 @@ function touchDrawing(m: Moment, u: number): ReactNode {
 }
 export function MomentPicture({ moment: m, small }: { readonly moment: Moment; readonly small?: boolean }) {
   return (
-    <Picture src={m.src} width={m.width} height={m.height} small={small} label={`Frame ${m.frame} of the video`} draw={(u) => (m.playing ? null : touchDrawing(m, u))} hint={m.error} />
+    <Picture src={m.src} width={m.width} height={m.height} small={small} label={`Frame ${m.frame} of the video`} hint={m.error}
+      draw={(u) => (
+        <>
+          {m.playing ? null : touchDrawing(m, u)}
+          {__DEV_TOOLS__ ? <DevSlot name="moment" moment={m} u={u} /> : null}
+        </>
+      )} />
   );
 }
 

@@ -17,6 +17,7 @@ import { Player } from '../../scene/Player';
 import { WorldGoals } from '../../scene/WorldGoals';
 import type { FinalScene } from '../../world/scene-api';
 import { BALL_KEY } from '../../selection/selection';
+import { DevSlot } from '../dev/slots';
 import { distance } from '../format';
 import { badgeOf, paintOf, type Teams } from '../people';
 import { markingsOf, type P2 } from '../pitch';
@@ -568,7 +569,9 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
           </group>
         )) : null}
         <Anchors at={anchors} spots={spots} elements={elements} measured={measured} lineX={line?.x ?? 0} written={written} />
+        {__DEV_TOOLS__ ? <DevSlot name="world" scene={scene} /> : null}
       </Canvas>
+      {__DEV_TOOLS__ ? <DevSlot name="overWorld" scene={scene} /> : null}
       {display.numbers ? selection.people.map((p) => {
         const paint = paintOf(p, teams);
         return (

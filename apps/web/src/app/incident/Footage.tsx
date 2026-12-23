@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { BONES } from '../../pose/pose-api';
 import { framePixel } from '../../scene/virtual-camera';
 
+import { DevSlot } from '../dev/slots';
 import { badgeOf, plainName } from '../people';
 import type { P2 } from '../pitch';
 import { distance } from '../format';
@@ -306,7 +307,12 @@ export function Footage({ work, small }: WorkProps & { readonly small: boolean }
       height={work.height}
       small={small}
       label="The frame"
-      draw={(u) => <Layers work={work} u={u} id="main" />}
+      draw={(u) => (
+        <>
+          <Layers work={work} u={u} id="main" />
+          {__DEV_TOOLS__ ? <DevSlot name="footage" work={work} u={u} /> : null}
+        </>
+      )}
       tool={tool === null ? null : tool.id === 'line' ? 'drag' : 'click'}
       toolKey={tool !== null && 'is' in tool ? tool.is : undefined}
       precise={onPitch}

@@ -176,6 +176,8 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
       setTried(new Set());
       setAsked(true);
     },
+    /** The jobs themselves, with everything each has saved. */
+    jobs: { camera, people, ball },
     alone: { madeAt: alone ? cameraMade : null, running: state.camera === 'running', start: followAlone },
     /** Jumps seen anywhere in the seconds followed. */
     jumps: result?.airborne.length ?? null,

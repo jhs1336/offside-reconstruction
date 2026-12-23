@@ -456,6 +456,8 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
     /** Working out the first fit, or following a change. */
     pending,
     failed: trying && effective === 'automatic' && !pending && auto.result?.status === 'failed',
+    /** The backend's whole answer about what is being tried (null: the saved one stands). */
+    tried: !trying ? null : effective === 'automatic' ? auto.result : manual.fit,
     /** This frame alone leaves some doubt: the frames around it are being looked at. */
     lookingAround: weak && around.running,
     /** Not there yet: the first fit, or a better one, is on its way. */

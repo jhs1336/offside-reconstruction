@@ -193,6 +193,7 @@ export function useIncident(id: string) {
     detect,
     changeRole,
     build,
+    loadBodies,
     measureOn,
   };
 }

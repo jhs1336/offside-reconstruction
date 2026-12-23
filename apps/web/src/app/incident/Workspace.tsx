@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { BodyApproach } from '../../bodies/bodies-api';
 import { updateAnnotations, createIncident } from '../../video/incidents-api';
 import { clock, messageOf, videoName } from '../format';
+import { DevSlot } from '../dev/slots';
 import { Frames, MomentDetails, MomentList, MomentPicture } from '../moment/Moment';
 import { useMoment } from '../moment/use-moment';
 import { go, type StepId } from '../route';
@@ -340,6 +341,7 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
       </aside>
       <Tips />
       {result && scene3d !== null && work.attacker !== null ? <Matchday work={work} onClose={() => setResult(false)} /> : null}
+      {__DEV_TOOLS__ ? <DevSlot name="incident" work={work} moment={m} /> : null}
     </div>
   );
 }

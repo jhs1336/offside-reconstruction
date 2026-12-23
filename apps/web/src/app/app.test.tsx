@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OffsideStatus } from '../offside/offside-api';
 import { attackerMargin, correctedStatus, offsideStatus, RESULT } from '../test/offside';
 import { App } from './App';
+import { DevDoor } from './dev/DevDoor';
+import { closeDoor, watchDoor } from './dev/door';
 
 // No WebGL and no canvas in jsdom: the 3D is a list of who is in it.
 vi.mock('./incident/World', () => ({
@@ -118,6 +120,7 @@ function answer(method: string, url: string): [number, unknown] {
   }
   if (jobs[at]) return [200, followed(...jobs[at])];
   switch (at) {
+    case '/api/dev/session': return [200, { open: true }];
     case '/api/calibration/template': return [200, TEMPLATE];
     case '~/pipeline': return [200, pipeline()];
     case '~/player-tracks/ground-positions': return [200, { state: 'current', reason: null, record: { incident_id: ID, created_at: 'places made', result: { positions: [], airborne: [{}] } } }];
@@ -493,5 +496,48 @@ describe('what is running', () => {
     expect(bar).toHaveTextContent('No need to wait here');
     expect(within(bar).getAllByRole('listitem').map((l) => (l.querySelector('p') ?? l).firstChild!.textContent)).toEqual(['Following the camera', 'Following the players', 'Working out where everyone ran', 'Following the ball']);
     expect(bar).toHaveTextContent('the rest starts when you come back');
+  });
+});
+
+describe('the developer tools', () => {
+  it('open under the incident at its own address, and follow the app and lead it', async () => {
+    location.hash = `#/incident/${ID}/offside/dev`;
+    const leave = watchDoor();
+    render(<DevDoor><App /></DevDoor>);
+    try {
+      expect(location.hash).toBe(`#/incident/${ID}/offside`);
+      await within(right()).findByText('Too close to tell');
+      const tools = await screen.findByRole('region', { name: 'Developer tools' }, { timeout: 10_000 });
+      const table = await within(tools).findByRole('table', { name: 'Every opponent' });
+      // Whoever is picked there is picked in the app.
+      fireEvent.click(within(table).getByRole('button', { name: 'Player 3' }));
+      expect(right()).toHaveTextContent('Second-last opponent');
+      // Another step in the app, another set of measurements.
+      fireEvent.click(screen.getByRole('button', { name: /^Teams/ }));
+      act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+      expect(await within(tools).findByRole('table', { name: 'Why each has their part' })).toBeInTheDocument();
+      expect(within(tools).queryByRole('table', { name: 'Every opponent' })).toBeNull();
+      // A layer is drawn on the app's own footage.
+      fireEvent.click(within(tools).getByRole('tab', { name: 'Layers' }));
+      expect(within(tools).getByRole('checkbox', { name: 'Masks' })).not.toBeChecked();
+      fireEvent.click(within(tools).getByRole('checkbox', { name: 'Masks' }));
+      expect(within(tools).getByRole('checkbox', { name: 'Masks' })).toBeChecked();
+    } finally {
+      act(() => closeDoor(true));
+      leave();
+    }
+    expect(screen.queryByRole('region', { name: 'Developer tools' })).toBeNull();
+    expect(right()).toBeInTheDocument();
+  });
+
+  it('leave the app as it is where nobody asked for them', async () => {
+    const leave = watchDoor();
+    render(<DevDoor><App /></DevDoor>);
+    await screen.findByText('Has an answer');
+    fireEvent.keyDown(document.body, { key: 'D', code: 'KeyD', ctrlKey: true, altKey: true, shiftKey: true });
+    await act(async () => undefined);
+    expect(calls.filter((c) => c.includes('/api/dev'))).toEqual([]);
+    expect(screen.queryByRole('region', { name: 'Developer tools' })).toBeNull();
+    leave();
   });
 });

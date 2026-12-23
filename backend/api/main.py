@@ -16,6 +16,10 @@ from .contact_labels import ContactLabelSource
 from .contact_labels import router as contact_labels_router
 from .detection import router as detection_router
 from .detection_service import DetectionService
+from .dev_access import DevAccess
+from .dev_access import router as dev_access_router
+from .dev_log import DevLog
+from .dev_tools import router as dev_tools_router
 from .field_settings import router as field_settings_router
 from .ground_positions import CONTACT_NETWORK, PoseService
 from .ground_positions import router as ground_positions_router
@@ -61,6 +65,9 @@ def default_videos_dir() -> Path:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # The developer tools, where their key is set (dev_access). Elsewhere None, and nothing of them runs.
+    app.state.dev_access = DevAccess.from_environment()
+    app.state.dev_log = DevLog().start() if app.state.dev_access is not None else None
     app.state.media_roots = default_media_roots()
     app.state.incident_store = IncidentStore(default_incidents_dir())
     app.state.video_registry = VideoRegistry()
@@ -99,6 +106,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.ball_tracking.close()
         app.state.pass_scans.close()
         app.state.video_registry.close()
+        if app.state.dev_log is not None:
+            app.state.dev_log.close()
 
 
 app = FastAPI(
@@ -128,6 +137,8 @@ app.include_router(world_router)
 app.include_router(scene_router)
 app.include_router(offside_router)
 app.include_router(pipeline_router)
+app.include_router(dev_access_router)
+app.include_router(dev_tools_router)
 
 
 @app.get("/health", tags=["meta"])
