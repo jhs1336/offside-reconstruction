@@ -190,8 +190,17 @@ describe('the answer', () => {
     await within(right()).findByText('Too close to tell');
     expect(right()).toHaveTextContent('8 cmbeyond the line');
     expect(right()).toHaveTextContent('±15 cm');
-    expect(right()).toHaveTextContent('not a referee’s decision');
+    expect(right()).toHaveTextContent('Chance of being offside');
+    expect(right()).not.toHaveTextContent('not a referee’s decision');
     expect(document.body.textContent).not.toMatch(/det_\d/);
+  });
+  it('is given in the Matchday view too', async () => {
+    open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('Too close to tell');
+    fireEvent.click(screen.getByRole('button', { name: 'Matchday view' }));
+    const matchday = screen.getByRole('dialog', { name: 'Matchday view' });
+    expect(matchday).toHaveTextContent('Too close to tell');
+    expect(matchday).not.toHaveTextContent('not a referee’s decision');
   });
   it('shows a defender who is picked, and goes back to the attacker', async () => {
     open(`#/incident/${ID}/offside`);
@@ -389,7 +398,72 @@ describe('referees', () => {
   });
 });
 
+/** Room for the footage and what is written over it: jsdom has no sizes. */
+const withRoom = () => vi.stubGlobal('ResizeObserver', class {
+  tell: (entries: object[]) => void;
+  constructor(tell: (entries: object[]) => void) { this.tell = tell; }
+  observe() { this.tell([{ contentRect: { width: 1000, height: 700 } }]); }
+  disconnect() {}
+});
+
+describe('people', () => {
+  const tag = (page: ReturnType<typeof open>, name: string) => page.container.querySelector(`.tag[aria-label="${name}"]`);
+  it('have their number once on the footage, also when they are pointed at', async () => {
+    withRoom();
+    const page = open(`#/incident/${ID}/teams`);
+    const row = await screen.findByRole('button', { name: /^4 *Player 4/ });
+    await waitFor(() => expect(tag(page, 'Player 4')).toHaveTextContent(/^4$/));
+    fireEvent.pointerEnter(row);
+    expect(tag(page, 'Player 4')).toHaveTextContent(/^Player 4$/);
+    // A name of the user's does not say the number.
+    fireEvent.click(row);
+    fireEvent.change(within(right()).getByRole('textbox', { name: 'Name' }), { target: { value: 'Silva' } });
+    expect(tag(page, 'Silva')).toHaveTextContent(/^4Silva$/);
+  });
+  it('have their part in the attack beside them in Teams, the attackers too', async () => {
+    open(`#/incident/${ID}/teams`);
+    expect(await screen.findByRole('button', { name: /Player 1 *Passer$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Player 2 *Attacker$/ })).toBeInTheDocument();
+  });
+});
+
+it('draws skeletons over the footage until bodies are chosen, whatever was kept before there was that choice', async () => {
+  withRoom();
+  localStorage.setItem('offside.display', JSON.stringify({ bodies: true }));
+  open(`#/incident/${ID}/bodies`);
+  expect(await screen.findByRole('button', { name: 'Skeletons' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(screen.getByRole('button', { name: 'Bodies', pressed: false }));
+  expect(screen.getByRole('button', { name: 'Skeletons' })).toHaveAttribute('aria-pressed', 'false');
+});
+
+it('leaves the footage of the Bodies step bare when nothing is to be drawn, but names whoever is pointed at', async () => {
+  withRoom();
+  const page = open(`#/incident/${ID}/bodies`);
+  const tags = () => [...page.container.querySelectorAll('.picture .tag')].map((t) => t.textContent);
+  const none = await screen.findByRole('button', { name: 'None' });
+  await waitFor(() => expect(tags()).toHaveLength(4));
+  fireEvent.click(none);
+  expect(tags()).toEqual([]);
+  fireEvent.pointerEnter(screen.getByRole('button', { name: /Player 4/ }));
+  expect(tags()).toEqual(['Player 4']);
+});
+
 describe('the pitch', () => {
+  it('is drawn on the footage until it is hidden, and then only what is pointed at', async () => {
+    withRoom();
+    const page = open(`#/incident/${ID}/pitch`);
+    const drawn = () => page.container.querySelectorAll('.picture svg svg g g').length;
+    const hide = await screen.findByRole('button', { name: 'Hide the lines and points' });
+    await waitFor(() => expect(drawn()).toBeGreaterThan(5));
+    const all = drawn();
+    fireEvent.click(hide);
+    expect(drawn()).toBe(0);
+    const pick = screen.getByRole('combobox', { name: 'Pick a line or corner by name' });
+    fireEvent.change(pick, { target: { value: 'left_corner_top' } });
+    expect(drawn()).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Show the lines and points' }));
+    expect(drawn()).toBe(all);
+  });
   it('is marked by picking a corner or a line first, here by its name', async () => {
     open(`#/incident/${ID}/pitch`);
     const pick = await screen.findByRole('combobox', { name: 'Pick a line or corner by name' });

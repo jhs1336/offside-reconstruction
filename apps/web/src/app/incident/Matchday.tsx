@@ -1,7 +1,7 @@
 /** The answer as live TV graphics, over the whole window. */
 import { useEffect, useRef, useState } from 'react';
 import { incidentFrameUrl } from '../../video/incidents-api';
-import { clock, DISCLAIMER, distance, messageOf, sideOf, videoName, VERDICT } from '../format';
+import { clock, distance, messageOf, sideOf, videoName, VERDICT } from '../format';
 import { footagePicture, savePicture } from './export';
 import { distancesOn, Layers } from './Footage';
 import { Scale } from './OffsidePanels';
@@ -17,7 +17,7 @@ const PINK = '#ff3d8b';
 const SHIFT = [0.04, 0.09] as const;
 
 export function Matchday({ work: given, onClose }: WorkProps & { readonly onClose: () => void }) {
-  const [view, setView] = useState<View>('behind');
+  const [{ view, turn }, setPlace] = useState<{ readonly view: View; readonly turn: number }>({ view: 'behind', turn: 0 });
   const [swapped, setSwapped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const world = useRef<WorldHandle | null>(null);
@@ -27,7 +27,7 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
   const { selection, result, attacker: a, scene3d, teams } = work;
   useEffect(() => {
     root.current?.focus();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && !world.current?.back() && onClose();
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, [onClose]);
@@ -57,7 +57,7 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
   );
   const rebuilt = (
     <World
-      ref={world} scene={scene3d} meshes={work.meshes} teams={teams} view={view} line={work.line3d} attacker={a} current={a.key} hover={null}
+      ref={world} scene={scene3d} meshes={work.meshes} teams={teams} view={view} turn={turn} line={work.line3d} attacker={a} current={a.key} hover={null}
       display={work.display} look={LOOK} shift={swapped ? undefined : SHIFT} onPick={(key) => work.margins.has(key) && work.pick(key)} onHover={() => undefined}
     />
   );
@@ -75,7 +75,7 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
           <button type="button" className="md__swap" onClick={() => setSwapped(!swapped)}><span>{swapped ? 'Make the 3D large' : 'Make the footage large'}</span></button>
         </div>
         <div className="md__views" role="group" aria-label="3D view">
-          {VIEWS.map((v) => <button key={v.id} type="button" aria-pressed={v.id === view} onClick={() => setView(v.id)}>{v.name}</button>)}
+          {VIEWS.map((v) => <button key={v.id} type="button" aria-pressed={v.id === view} onClick={() => setPlace({ view: v.id, turn: turn + 1 })}>{v.name}</button>)}
         </div>
       </aside>
       <section className="md__caption" aria-label="Result">
@@ -92,7 +92,7 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
           <p className="md__number">{distance(a.margin_m)}<small>{sideOf(a.margin_m)}</small></p>
           <Scale a={a} kind="md__scale" />
         </div>
-        <p className="md__small">{error ?? DISCLAIMER}</p>
+        {error !== null ? <p className="md__small" role="alert">{error}</p> : null}
       </section>
       <footer className="md__order">
         <button type="button" className="md__back" onClick={onClose}>Back to the app (Esc)</button>

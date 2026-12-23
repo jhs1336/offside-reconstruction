@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { BONES } from '../../pose/pose-api';
 import { framePixel } from '../../scene/virtual-camera';
 
-import { badgeOf } from '../people';
+import { badgeOf, plainName } from '../people';
 import type { P2 } from '../pitch';
 import { distance } from '../format';
 import { laidOut, paintOfDistance, tagBox, type Label } from './distances';
@@ -154,7 +154,8 @@ export function Layers({ work, u, id, boxes = true }: WorkProps & { readonly u: 
       return boxes ? <People work={work} u={u} /> : null;
     case 'bodies':
       if (!work.hasBodies) return boxes ? <People work={work} u={u} /> : null;
-      return display.bodies ? (silhouettes ? <image href={silhouettes.bodies} width={width} height={height} opacity={0.62} /> : null) : <Skeletons work={work} u={u} />;
+      if (display.overlay === 'skeletons') return <Skeletons work={work} u={u} />;
+      return display.overlay === 'bodies' && silhouettes ? <image href={silhouettes.bodies} width={width} height={height} opacity={0.62} /> : null;
     case 'offside':
       return <OffsidePicture work={work} u={u} id={id} />;
     default:
@@ -189,9 +190,10 @@ export function distancesOn(work: Work, at: ToScreen, [w, h]: P2, u = 1) {
     return box ? [{ key, text, main, x: (box.x + box.width / 2) * u, top: box.y * u, bottom: (box.y + box.height) * u, paint: paintOfDistance(main, work.display.lineColour) }] : [];
   });
 }
-/** Who gets a number in this step: in the last one, only whoever the answer rests on. */
+/** Who gets a number in this step: in the last one, only whoever the answer rests on, and on the bare footage only whoever is pointed at. */
 export function numbered(work: Work) {
   const people = work.selection?.people ?? [];
+  if (work.step.id === 'bodies' && work.hasBodies && work.display.overlay === 'none') return people.filter((p) => p.key === work.hover);
   if (work.step.id !== 'offside') return people;
   return people.filter((p) => work.margins.has(p.key) || p.key === work.line?.key || p.key === work.inputs?.second_last?.key || p.class_name === 'goalkeeper' || p.key === work.current || work.selection?.members.find((m) => m.key === p.key)?.role === 'passer');
 }
@@ -207,17 +209,23 @@ function Spot({ work, at }: WorkProps & { readonly at: ToScreen }) {
 
 /** The Pitch step on the footage: what the pointer is on, and what a click or a drag there does. */
 function usePitchHandles(work: Work) {
-  const { pitch, tool, setTool, lit, setLit } = work;
+  const { pitch, tool, setTool, lit, setLit, linesHidden } = work;
   /** The end of something drawn that was last taken hold of: the arrow keys move it. */
   const [end, setEnd] = useState<End | null>(null);
   const [over, setOver] = useState<'hold' | 'take' | null>(null);
   usePitchKeys(work, end);
+  /** What is hidden cannot be taken hold of or pointed at, only what is picked. */
+  const endAt = (at: P2, reach: number) => {
+    const e = pitch.endAt(at, reach);
+    return linesHidden && e?.n !== pitch.picked ? null : e;
+  };
+  const targetAt = (at: P2, reach: number) => (linesHidden ? null : pitch.targetAt(at, reach));
   const pickEnd = (e: End) => {
     pitch.pick(e.n);
     setEnd(e);
   };
   const grab = (at: P2, reach: number): Grab | null => {
-    const e = pitch.endAt(at, reach);
+    const e = endAt(at, reach);
     const d = e === null ? undefined : pitch.drawn.find((x) => x.n === e.n);
     if (e !== null && d) {
       return {
@@ -229,7 +237,7 @@ function usePitchHandles(work: Work) {
       };
     }
     // A corner the fit has: dragged to where it really is, it is placed there.
-    const t = tool === null ? pitch.targetAt(at, reach) : null;
+    const t = tool === null ? targetAt(at, reach) : null;
     const corner = t?.kind === 'point' ? pitch.corners.find((c) => c.id === t.id) : undefined;
     if (!corner?.px) return null;
     let n = 0;
@@ -244,10 +252,10 @@ function usePitchHandles(work: Work) {
     };
   };
   const click = (at: P2, reach: number) => {
-    const e = pitch.endAt(at, reach);
+    const e = endAt(at, reach);
     if (e !== null) return pickEnd(e);
-    const t = pitch.targetAt(at, reach);
-    const n = pitch.drawnAt(at, reach);
+    const t = targetAt(at, reach);
+    const n = linesHidden ? null : pitch.drawnAt(at, reach);
     setEnd(null);
     if (t?.kind === 'point') work.take(t);
     else if (n !== null) pitch.pick(n);
@@ -255,10 +263,10 @@ function usePitchHandles(work: Work) {
     else pitch.pick(null);
   };
   const move = (at: P2 | null, reach: number) => {
-    const e = at === null || tool?.id === 'line' ? null : pitch.endAt(at, reach);
+    const e = at === null || tool?.id === 'line' ? null : endAt(at, reach);
     // With the corner tool and nothing chosen: the corner a click here would be taken for.
     const guess = tool?.id === 'corner' && tool.is === undefined;
-    let t = at === null || e !== null || (tool !== null && !guess) ? null : pitch.targetAt(at, guess ? work.width * 0.08 : reach);
+    let t = at === null || e !== null || (tool !== null && !guess) ? null : guess ? pitch.targetAt(at, work.width * 0.08) : targetAt(at, reach);
     if (guess && t?.kind === 'line') t = null;
     const next = e !== null ? (pitch.drawn.find((d) => d.n === e.n)?.is ?? null) : (t?.id ?? null);
     if (next !== lit) setLit(next);
@@ -326,8 +334,9 @@ export function Footage({ work, small }: WorkProps & { readonly small: boolean }
         <>
           {step.id === 'pitch' ? <IconButton icon="line" label="Draw along a painted line" on={tool?.id === 'line'} onClick={() => handles.toggle('line')}>Draw a line</IconButton> : null}
           {step.id === 'pitch' ? <IconButton icon="mark" label="Mark where two painted lines meet" on={tool?.id === 'corner'} onClick={() => handles.toggle('corner')}>Corner</IconButton> : null}
+          {step.id === 'pitch' ? <IconButton icon={work.linesHidden ? 'eye' : 'hide'} label={work.linesHidden ? 'Show the lines and points' : 'Hide the lines and points'} onClick={() => work.hideLines(!work.linesHidden)}>{work.linesHidden ? 'Show lines' : 'Hide lines'}</IconButton> : null}
           {step.id === 'players' && crowd ? <IconButton icon="plus" label="Add someone who was missed" on={tool?.id === 'add'} onClick={() => setTool(tool?.id === 'add' ? null : { id: 'add' })}>Add someone</IconButton> : null}
-          {step.id === 'bodies' && work.hasBodies ? <Segments label="Drawn on the footage" options={[['bodies', 'Bodies'], ['bones', 'Skeletons']]} value={display.bodies ? 'bodies' : 'bones'} onChange={(v) => show({ bodies: v === 'bodies' })} /> : null}
+          {step.id === 'bodies' && work.hasBodies ? <Segments label="Drawn on the footage" options={[['bodies', 'Bodies'], ['skeletons', 'Skeletons'], ['none', 'None']]} value={display.overlay} onChange={(overlay) => show({ overlay })} /> : null}
           {/* With the 3D on screen, the button is there. */}
           {work.has3d && work.shown === 'footage' && !work.heldBack ? <FlyButton work={work}>Fly in</FlyButton> : null}
         </>
@@ -340,10 +349,13 @@ export function Footage({ work, small }: WorkProps & { readonly small: boolean }
               const [left, top] = at(b.x + b.w / 2, b.y);
               if (left < 0 || top < 8 || left > size[0] || top > size[1]) return null;
               const paint = work.paint(p);
+              const name = p.key === work.hover && !small ? work.nameOf(p.key) : null;
+              // "Player 4" says the number itself; a name the user gave stands beside it.
+              const plain = name === plainName(p);
               return (
                 <button key={p.key} type="button" className="tag" data-on={p.key === work.current || undefined} data-open={p.key === work.hover || undefined} aria-label={work.nameOf(p.key)} style={{ left, top: top - 8, background: paint.fill, color: paint.ink }} onClick={() => work.pick(p.key)}>
-                  {badgeOf(p)}
-                  {p.key === work.hover && !small ? <span>{work.nameOf(p.key)}</span> : null}
+                  {plain ? name : badgeOf(p)}
+                  {name !== null && !plain ? <span>{name}</span> : null}
                 </button>
               );
             }) : null}

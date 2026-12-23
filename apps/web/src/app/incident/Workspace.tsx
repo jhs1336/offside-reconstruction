@@ -31,7 +31,7 @@ function Process({ work }: WorkProps) {
         const look = state === 'done' || state === 'open' ? work.looks[s.id] : undefined;
         return (
           <li key={s.id} data-state={state} data-look={look !== undefined || undefined}>
-            <button type="button" aria-label={`${s.name}${look !== undefined ? ', worth a look' : state === 'done' ? ', done' : state === 'stale' ? ', out of date' : ''}`} aria-current={i === work.at ? 'step' : undefined} disabled={state === 'locked'} data-tip={state === 'locked' ? `Finish ${STEPS[Math.max(0, i - 1)].name} first` : state === 'stale' ? 'Out of date' : (look ?? s.question)} onClick={() => work.goTo(i)}>
+            <button type="button" aria-label={`${s.name}${look !== undefined ? ', worth a look' : state === 'done' ? ', done' : state === 'stale' ? ', out of date' : ''}`} aria-current={i === work.at ? 'step' : undefined} disabled={state === 'locked'} onClick={() => work.goTo(i)}>
               <b>{state === 'done' ? <Icon name="check" /> : state === 'stale' ? <Icon name="redo" /> : i + 1}</b>
               {s.name}
             </button>
@@ -206,13 +206,15 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.target as Element).closest?.('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'Escape') setTool(null);
+      // One thing at a time: the tool in hand first, then back out of what the 3D is closer to.
+      if (e.key === 'Escape' && tool !== null) setTool(null);
+      else if (e.key === 'Escape' && shown !== 'footage' && !result) world.current?.back();
       const v = VIEWS[Number(e.key) - 1];
       if (v && shown !== 'footage') setView(v.id);
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, [shown, setTool, setView]);
+  }, [shown, tool, result, setTool, setView]);
 
   const name = incident ? videoName(incident.video.file_name) : '';
   const time = incident ? clock(incident.timing.time_s) : '';

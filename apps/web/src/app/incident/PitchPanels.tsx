@@ -139,12 +139,12 @@ export function PitchDetails({ work }: WorkProps) {
           </Alert>
         ) : null}
         {pitch.unnamed ? <p className="note"><em>Say which line each drawing follows, in the list or by clicking it on the map.</em></p> : null}
-        {pitch.revert ? <div className="actions"><Button kind="quiet" onClick={pitch.revert}>Back to the saved one</Button></div> : null}
+        {pitch.revert ? <div className="actions"><Button kind="quiet" onClick={pitch.revert}>Revert to saved</Button></div> : null}
       </Section>
       <Section title="This pitch">
         <div className="setting">
           <span>Lines</span>
-          <Segments label="How the lines are found" value={pitch.mode} disabled={pitch.byHandOnly !== null} options={[['automatic', 'Found'], ['manual', 'By hand']]} onChange={pitch.setMode} />
+          <Segments label="How the lines are found" value={pitch.mode} disabled={pitch.byHandOnly !== null} options={[['automatic', 'Automatic'], ['manual', 'Manual']]} onChange={pitch.setMode} />
         </div>
         <Setting
           label="Type"
@@ -160,7 +160,7 @@ export function PitchDetails({ work }: WorkProps) {
             <NumberField label="Width, metres" value={settings.width} digits={1} min={WIDTH_RANGE[0]} max={WIDTH_RANGE[1]} placeholder={fit ? fit.dimensions.width.toFixed(0) : '68'} disabled={settings.busy} onSet={(v) => settings.setSize(settings.length, v)} />
           </span>
         </div>
-        {fit ? <p className="note">{fit.size}. Fill it in only if you know it.</p> : null}
+        {fit ? <p className="note">{fit.size}. Fill only if certain.</p> : null}
         <div className="setting">
           <span>Line colour</span>
           <span className="colours">
@@ -170,7 +170,7 @@ export function PitchDetails({ work }: WorkProps) {
           </span>
         </div>
         {settings.sampled ? <p className="note"><em>{settings.sampled}</em></p> : null}
-        {pitch.mode === 'automatic' && fit ? <Button kind="quiet" onClick={pitch.swapEnds}>The goals are the wrong way round</Button> : null}
+        {pitch.mode === 'automatic' && fit ? <div className="actions"><Button tip="If the left and right goals are the wrong way round" onClick={pitch.swapEnds}>Swap ends</Button></div> : null}
       </Section>
       {camera?.pose && camera.intrinsics ? (
         <Fold title="Camera">

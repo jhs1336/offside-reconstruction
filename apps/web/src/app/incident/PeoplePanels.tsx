@@ -190,7 +190,7 @@ export function partWords(work: Work, p: ScenePerson): string {
 /** Under the heading it stands in, "opponent" goes without saying. */
 export const shortPart = (work: Work, p: ScenePerson) => partWords(work, p).replace(' opponent', '');
 export function TeamsList({ work }: WorkProps) {
-  return <Sides work={work} note={(p) => (p.team_uncertain && p.team_source === 'automatic' ? <em>Check</em> : shortPart(work, p))} />;
+  return <Sides work={work} note={(p) => (p.team_uncertain && p.team_source === 'automatic' ? <em>Check</em> : shortPart(work, p) || (memberOf(work, p.key)?.role === 'attacker' ? 'Attacker' : ''))} />;
 }
 
 const PARTS: readonly (readonly [string, string])[] = [['passer', 'Passer'], ['attacker', 'Attacker'], ['defender', 'Defender'], ['none', 'Not involved']];

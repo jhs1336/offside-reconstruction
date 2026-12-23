@@ -1,10 +1,10 @@
 /** The 3D: the pitch under floodlights, everyone's body with their number, and the offside plane from touchline to touchline. */
-import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentRef, type Ref, type RefObject } from 'react';
+import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent, type Ref, type RefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Line, OrbitControls, Outlines } from '@react-three/drei';
+import { Line, Outlines } from '@react-three/drei';
 import {
-  BufferGeometry, CanvasTexture, Color, Float32BufferAttribute, Object3D, PerspectiveCamera, SRGBColorSpace, Vector3,
-  type Group, type Scene, type WebGLRenderer,
+  BufferGeometry, CanvasTexture, Color, Float32BufferAttribute, Object3D, PerspectiveCamera, Raycaster, SRGBColorSpace, Vector2, Vector3,
+  type Group, type Mesh, type Scene, type WebGLRenderer,
 } from 'three';
 import { geometryKey, type BodyGeometry } from '../../bodies/glb';
 import { vertexColours, type Thresholds } from '../../bodies/confidence';
@@ -14,21 +14,21 @@ import type { AttackerMargin } from '../../offside/offside-api';
 import { cameraSide, sceneBall, sceneFigures, scenePitch, worldBodies, type SceneFigure } from '../../scene/incident-scene';
 import type { PitchDimensions } from '../../scene/pitch-dimensions';
 import { Player } from '../../scene/Player';
-import { orbitUp } from '../../scene/virtual-camera';
 import { WorldGoals } from '../../scene/WorldGoals';
 import type { FinalScene } from '../../world/scene-api';
-import type { WorldCamera } from '../../world/world-api';
+import { BALL_KEY } from '../../selection/selection';
 import { distance } from '../format';
 import { badgeOf, paintOf, type Teams } from '../people';
 import { markingsOf, type P2 } from '../pitch';
 import { laidOut, paintOfDistance, tagBox, type Box } from './distances';
 import { FlyRig, type Flying } from './FlyRig';
+import { subjectAt, thingsOf, whole } from './focus';
+import { Rig, type Closer } from './Rig';
 import { drawTag } from './tags';
-import { fovOn, poseOf, type Pose, type Stage, type View } from './views';
+import { poseOf, type P3, type Stage, type View } from './views';
 
 export const PLANE_HEIGHT = 2.44;
 const SIZE = 220;
-type P3 = [number, number, number];
 
 export interface WorldLook {
   readonly sky: string;
@@ -82,7 +82,7 @@ function fadeTexture(): CanvasTexture {
 /** The painted lines, dimming with the light: as paint 12 cm wide, and as hair lines on top. */
 function paintLines(pitch: PitchDimensions, middle: P2, sky: string) {
   const lines = markingsOf(pitch).map((m) => {
-    const points: P3[] = [];
+    const points: [number, number, number][] = [];
     m.points.forEach(([x, z], i) => {
       const before = m.points[i - 1];
       const n = !before || !m.straight ? 1 : 24;
@@ -125,46 +125,6 @@ function paintLines(pitch: PitchDimensions, middle: P2, sky: string) {
 }
 
 const NO_SHIFT = [0, 0] as const;
-function Rig({ pose, camera, shift }: { readonly pose: Pose; readonly camera: WorldCamera | null; readonly shift: readonly [number, number] }) {
-  const cam = useThree((s) => s.camera) as PerspectiveCamera;
-  const size = useThree((s) => s.size);
-  const invalidate = useThree((s) => s.invalidate);
-  const controls = useRef<ComponentRef<typeof OrbitControls> | null>(null);
-  const move = useRef<{ t: number; from: Vector3; target: Vector3; fov: number } | null>(null);
-  const first = useRef(true);
-  const fov = fovOn(pose, size);
-
-  useEffect(() => {
-    cam.setViewOffset(size.width, size.height, shift[0] * size.width, shift[1] * size.height, size.width, size.height);
-  }, [cam, size, shift]);
-  useEffect(() => {
-    const still = first.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    first.current = false;
-    // The recording camera leans a little: standing the same way lines the 3D up with the video.
-    cam.up.set(...(camera !== null ? orbitUp(camera) : ([0, 1, 0] as const)));
-    move.current = { t: still ? 1 : 0, from: cam.position.clone(), target: controls.current?.target.clone() ?? new Vector3(), fov: cam.fov };
-    invalidate();
-  }, [cam, invalidate, pose, camera, fov]);
-
-  useFrame((_, delta) => {
-    const m = move.current;
-    if (m === null || controls.current === null) return;
-    m.t = Math.min(1, m.t + Math.min(delta, 0.05) / 0.7);
-    const e = 1 - (1 - m.t) ** 3;
-    cam.position.lerpVectors(m.from, new Vector3(...pose.position), e);
-    controls.current.target.lerpVectors(m.target, new Vector3(...pose.target), e);
-    cam.fov = m.fov + (fov - m.fov) * e;
-    const far = cam.position.distanceTo(controls.current.target);
-    cam.near = Math.max(0.3, far * 0.15);
-    cam.far = far + 300;
-    cam.updateProjectionMatrix();
-    controls.current.update();
-    if (m.t === 1) move.current = null;
-    invalidate();
-  });
-  return <OrbitControls ref={controls} makeDefault enableDamping={false} maxPolarAngle={Math.PI / 2 - 0.01} minDistance={3} maxDistance={260} />;
-}
-
 interface Spot {
   x: number;
   y: number;
@@ -240,7 +200,7 @@ function Keep({ into }: { readonly into: RefObject<{ gl: WebGLRenderer; scene: S
 
 function Plane({ x, width, colour, range }: { readonly x: number; readonly width: number; readonly colour: string; readonly range: number }) {
   const fade = useMemo(fadeTexture, []);
-  const edge = (points: P3[], thick: number, opacity = 1) => <Line points={points} color={colour} lineWidth={thick} transparent={opacity < 1} opacity={opacity} />;
+  const edge = (points: [number, number, number][], thick: number, opacity = 1) => <Line points={points} color={colour} lineWidth={thick} transparent={opacity < 1} opacity={opacity} />;
   return (
     <>
       <mesh position={[x, PLANE_HEIGHT / 2, width / 2]} rotation={[0, Math.PI / 2, 0]} renderOrder={2}>
@@ -259,6 +219,22 @@ function Plane({ x, width, colour, range }: { readonly x: number; readonly width
       {edge([[x, 0, 0], [x, PLANE_HEIGHT, 0]], 1.5)}
       {edge([[x, 0, width], [x, PLANE_HEIGHT, width]], 1.5)}
     </>
+  );
+}
+
+/** Marks the measured spot. Seen from close by it shrinks, so that it does not cover what it marks. */
+function Dot({ at, size, colour, order }: { readonly at: P3; readonly size: number; readonly colour: string; readonly order: number }) {
+  const dot = useRef<Mesh>(null);
+  useFrame(({ camera }) => {
+    // Half of the picture's height, in metres there.
+    const half = camera.position.distanceTo(dot.current!.position) / camera.projectionMatrix.elements[5];
+    dot.current!.scale.setScalar(Math.min(1, half / 3));
+  });
+  return (
+    <mesh ref={dot} position={[...at]} renderOrder={order}>
+      <sphereGeometry args={[size, 12, 8]} />
+      <meshBasicMaterial color={colour} depthTest={false} transparent />
+    </mesh>
   );
 }
 
@@ -343,6 +319,8 @@ export interface WorldHandle {
   readonly picture: () => HTMLCanvasElement | null;
   /** Where it is on screen. */
   readonly place: () => DOMRect | null;
+  /** One step back out from what was double-clicked. False: it was not closer to anything. */
+  readonly back: () => boolean;
 }
 
 const NOBODY = new Map<string, BodyGeometry>();
@@ -391,13 +369,23 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
   // To half a metre: a view keeps still while the numbers settle.
   const half = (v: number) => Math.round(v * 2) / 2;
   const stageKey = JSON.stringify([half(focus[0]), half(focus[1]), line === null ? half(focus[0]) : Math.round(line.x * 20) / 20, line?.at?.map(half) ?? null]);
+  const asked = `${view} ${turn} ${line === null} ${fly === null}`;
+  /** Somebody picked with a click in the 3D is only picked: the view stays where it stood. Going to them takes two clicks. */
+  const [stay, setStay] = useState<{ readonly stageKey: string; readonly asked: string; readonly current: string } | null>(null);
+  const staying = stay !== null && stay.asked === asked && stay.current === current;
+  if (stay !== null && !staying) setStay(null);
+  const standKey = staying ? stay.stageKey : stageKey;
+  const pickHere = (key: string) => {
+    if (key !== current) setStay({ stageKey: standKey, asked, current: key });
+    onPick(key);
+  };
   const { pose, stage } = useMemo(() => {
-    const [fx, fz, lineX, decider] = JSON.parse(stageKey) as [number, number, number, P3 | null];
+    const [fx, fz, lineX, decider] = JSON.parse(standKey) as [number, number, number, P3 | null];
     const at: Stage = { camera: world.camera, side, upfield, focus: [fx, fz], lineX, decider, people: figures.map((f) => [f.position[0], f.position[2]]) };
     return { pose: poseOf(view, at), stage: at };
     // `figures` only frames the view from above; people moving must not move the camera. `turn` asks again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, turn, stageKey, side, upfield, world.camera]);
+  }, [view, turn, standKey, side, upfield, world.camera]);
 
   const ground = useMemo(() => groundTexture(display.grass, look, middle, pitch.penaltyAreaDepth / 3), [display.grass, look, middle, pitch]);
   const lines = useMemo(() => paintLines(pitch, middle, look.sky), [pitch, middle, look]);
@@ -407,6 +395,43 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
   const [flownTo, setFlownTo] = useState(false);
   const showDistance = showPlane && display.distance && from !== null && (fly === null || flownTo);
   const unsure = useMemo<Thresholds | null>(() => (display.unsure ? { high: 0.6, medium: 0.25 } : null), [display.unsure]);
+
+  // --- closer to what is double-clicked ------------------------------------------
+  const things = useMemo(() => thingsOf(figures, ball), [figures, ball]);
+  const lineX = showPlane ? line.x : null;
+  // Looking along the line, side on or from above is what those views are for: closer, they still do.
+  const around = view === 'camera' || view === 'behind' ? things : null;
+  const [closer, setCloser] = useState<Closer | null>(null);
+  const [was, setWas] = useState({ asked, current });
+  if (was.asked !== asked || was.current !== current) {
+    setWas({ asked, current });
+    // Whoever is picked next, other than here, is looked at from just as near.
+    const next = closer !== null && current !== closer.subject.key ? things.find((t) => t.key === current) : undefined;
+    if (was.asked !== asked) setCloser(null);
+    else if (next && !staying) setCloser({ subject: whole(next, lineX), back: null, things: around });
+  }
+  const back = () => {
+    if (closer === null) return false;
+    const { subject } = closer;
+    const all = subject.close ? things.find((t) => t.key === subject.key) : undefined;
+    setCloser(all ? { subject: whole(all, lineX), back: null, things: null } : null);
+    return true;
+  };
+  const goCloser = (e: MouseEvent) => {
+    const t = three.current;
+    if (t === null || solids.current === null || fly !== null) return;
+    const r = t.gl.domElement.getBoundingClientRect();
+    const at = new Raycaster();
+    at.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), t.camera);
+    const { ray } = at;
+    const [hit] = at.intersectObject(solids.current, true);
+    let on: Object3D | null = hit?.object ?? null;
+    while (on !== null && on.userData.key === undefined) on = on.parent;
+    const subject = subjectAt(ray, on === null ? null : { key: on.userData.key as string, point: hit.point.toArray() }, things, closer?.subject ?? null, Math.tan((t.camera.fov * Math.PI) / 360), middle, lineX);
+    if (subject === null) back();
+    // Along the way it was seen: nothing was in front of it there.
+    else setCloser({ subject, back: around === null ? null : ray.origin.clone().sub(new Vector3(...subject.target)).normalize().toArray(), things: around });
+  };
 
   const loadedLook = useLook(display.kit);
   const bodyLook = loadedLook ?? null;
@@ -432,6 +457,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
   };
 
   useImperativeHandle(ref, () => ({
+    back,
     place: () => three.current?.gl.domElement.getBoundingClientRect() ?? null,
     picture: () => {
       const t = three.current;
@@ -460,10 +486,13 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
       }
       return out;
     },
-  }), [selection, teams, display, current, measured]);
+  }));
 
   return (
-    <div className="world">
+    <div
+      className="world"
+      onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) goCloser(e); }}
+    >
       <Canvas frameloop="demand" shadows="percentage" dpr={[1, 2]} flat camera={{ position: [...pose.position], fov: 26 }} aria-label="3D reconstruction">
         <color attach="background" args={[look.sky]} />
         {fly !== null && world.camera !== null ? (
@@ -471,7 +500,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
             {...fly} ready={(!display.kit || loadedLook !== undefined) && (scene.bodies === null || meshes !== null)} camera={world.camera} pose={pose} stage={stage} pitch={pitch} sky={look.sky}
             solids={solids} plane={plane} obstacles={obstacles} onLine={() => setFlownTo(true)}
           />
-        ) : <Rig pose={pose} camera={view === 'camera' ? world.camera : null} shift={shift} />}
+        ) : <Rig pose={pose} camera={view === 'camera' ? world.camera : null} shift={shift} closer={closer} />}
         <Keep into={three} />
         <hemisphereLight args={['#f4f7ff', '#2c4433', 1.25]} />
         <primitive object={target} position={[middle[0], 0, middle[1]]} />
@@ -501,7 +530,8 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
             return (
               <group
                 key={f.key}
-                onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); onPick(f.key); } }}
+                userData={{ key: f.key }}
+                onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); pickHere(f.key); } }}
                 onPointerOver={(e) => { e.stopPropagation(); onHover(f.key); }}
                 onPointerOut={() => onHover(null)}
               >
@@ -519,7 +549,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
           })}
           {ball !== null ? (
             <>
-              <mesh position={[...ball.position]} castShadow onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); onPick('ball'); } }}>
+              <mesh userData={{ key: BALL_KEY }} position={[...ball.position]} castShadow onClick={(e) => { if (e.delta < 5) { e.stopPropagation(); pickHere(BALL_KEY); } }}>
                 <sphereGeometry args={[0.11, 24, 16]} />
                 <meshStandardMaterial color="#ffffff" roughness={0.5} />
               </mesh>
@@ -534,10 +564,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
         {line !== null ? measured.map(({ key, main, from: at }) => (
           <group key={key}>
             <Line points={[[...at], [line.x, at[1], at[2]]]} color={display.lineColour} lineWidth={main ? 3 : 1.5} transparent opacity={main ? 1 : 0.8} depthTest={false} renderOrder={main ? 5 : 3} />
-            <mesh position={[...at]} renderOrder={main ? 6 : 4}>
-              <sphereGeometry args={[main ? 0.05 : 0.035, 12, 8]} />
-              <meshBasicMaterial color={display.lineColour} depthTest={false} transparent />
-            </mesh>
+            <Dot at={at} size={main ? 0.05 : 0.035} colour={display.lineColour} order={main ? 6 : 4} />
           </group>
         )) : null}
         <Anchors at={anchors} spots={spots} elements={elements} measured={measured} lineX={line?.x ?? 0} written={written} />
@@ -554,6 +581,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
         const paint = paintOfDistance(main, display.lineColour);
         return <span key={key} ref={hold(toLine(key))} className="distance distance--world" data-other={!main || undefined} style={{ background: paint.fill, color: paint.ink }}>{text}</span>;
       })}
+      {closer !== null ? <button type="button" className="bar world__out" onClick={back}>Zoom out<kbd>Esc</kbd></button> : null}
     </div>
   );
 });

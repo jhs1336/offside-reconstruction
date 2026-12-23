@@ -8,10 +8,9 @@
 import { orbitUp } from '../../scene/virtual-camera';
 import type { WorldCamera } from '../../world/world-api';
 import type { P2 } from '../pitch';
-import { bothOf, fovOn, poseOf, standBack, type Pose, type Stage } from './views';
+import { bothOf, fovOn, poseOf, standBack, type P3, type Pose, type Stage } from './views';
 
 export type FlightKind = 'bodies' | 'offside';
-type P3 = readonly [number, number, number];
 /** On the canvas, in CSS pixels from its top-left corner. */
 export interface Rect {
   readonly x: number;
@@ -61,7 +60,8 @@ export const TIMING: Readonly<Record<FlightKind, Timing>> = {
 };
 
 /** From where, looking at what. */
-function round(position: P3, target: P3): Pick<Shot, 'target' | 'azimuth' | 'elevation' | 'distance'> {
+type Stand = Pick<Shot, 'target' | 'azimuth' | 'elevation' | 'distance'>;
+export function round(position: P3, target: P3): Stand {
   const [x, y, z] = [position[0] - target[0], position[1] - target[1], position[2] - target[2]];
   const distance = Math.hypot(x, y, z);
   return { target, azimuth: Math.atan2(x, z), elevation: Math.asin(y / distance), distance };
@@ -129,7 +129,7 @@ export function shotsBetween(kind: FlightKind, stage: Stage, canvas: Size, way: 
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 /** The same direction, by the shortest way round from another. */
-const near = (angle: number, other: number) => angle - 2 * Math.PI * Math.round((angle - other) / (2 * Math.PI));
+export const near = (angle: number, other: number) => angle - 2 * Math.PI * Math.round((angle - other) / (2 * Math.PI));
 
 /** Where the camera is after `t` seconds: each move takes it on from where the ones before were going. */
 export function shotAt(shots: readonly Shot[], moves: Moves, t: number): Shot {
@@ -154,7 +154,7 @@ export function shotAt(shots: readonly Shot[], moves: Moves, t: number): Shot {
   return now;
 }
 
-export function positionOf({ target, azimuth, elevation, distance }: Shot): P3 {
+export function positionOf({ target, azimuth, elevation, distance }: Stand): P3 {
   const flat = distance * Math.cos(elevation);
   return [target[0] + flat * Math.sin(azimuth), target[1] + distance * Math.sin(elevation), target[2] + flat * Math.cos(azimuth)];
 }

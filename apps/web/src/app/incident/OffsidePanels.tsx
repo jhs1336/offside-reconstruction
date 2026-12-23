@@ -7,7 +7,7 @@ import {
 import { chanceText } from '../../offside/margins';
 import { BALL_KEY } from '../../selection/selection';
 import type { ScenePerson } from '../../selection/selection-api';
-import { DISCLAIMER, distance, plusMinus, sentence, sideOf, signed, VERDICT } from '../format';
+import { distance, plusMinus, sentence, sideOf, signed, VERDICT } from '../format';
 import { badgeOf } from '../people';
 import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Setting } from '../ui/controls';
 import { Badge, FromAbove, Sides, zoomTo } from './parts';
@@ -76,7 +76,7 @@ function Result({ work, a }: WorkProps & { readonly a: AttackerMargin }) {
       <strong>{distance(a.margin_m)}<small>{sideOf(a.margin_m)}</small></strong>
       <Scale a={a} />
       <Facts rows={[
-        a.chance_beyond !== null ? ['Chance of being beyond', chanceText(a.chance_beyond)] : null,
+        a.chance_beyond !== null ? ['Chance of being offside', chanceText(a.chance_beyond)] : null,
         ['Decided by', measuredOn(a)],
       ]} />
       {lower ? <p className="note"><em>The line may be nearer the goal:</em> {work.inputs?.ball == null ? 'the ball was not found.' : 'the second-last opponent is not known.'}</p> : null}
@@ -156,7 +156,7 @@ function ByHand({ work, a }: WorkProps & { readonly a: AttackerMargin | null }) 
       {line !== null ? (
         <>
           <div className="setting setting--line">
-            <span>Line, from the goal</span>
+            <span>Offside Line, from the goal</span>
             <NumberField label="The line, metres from the goal line" value={line.goal_distance_m} disabled={people.busy} onSet={(m) => m !== null && place(m)} />
           </div>
           <div className="nudges" role="group" aria-label="Move the line towards the goal or away from it">
@@ -204,6 +204,12 @@ export function OffsideDetails({ work }: WorkProps) {
   const at = (m: number) => `${((m - low) / Math.max(0.01, high - low)) * 100}%`;
   const ball = inputs.ball;
   const gap = line === null || ball === null ? null : line.attack_x_m - ball.attack_x_m;
+  const cautions = result.cautions.filter((c) => c !== line?.reason);
+  const about = [
+    line !== null ? `The line is ${line.goal_distance_m.toFixed(2)} m from the goal line, ${line.set_by === 'user' ? 'where you put it' : line.set_by === 'ball' ? 'at the ball' : `at ${work.nameOf(line.key)}${opponents.get(line.key ?? '')?.geometry === 'ground' ? '' : `, ${opponents.get(line.key ?? '')?.goal_side.part ?? ''}`}`}.` : '',
+    gap !== null && line?.set_by !== 'ball' ? `The ball was ${distance(gap)} ${gap >= 0 ? 'further from the goal' : 'nearer the goal'}.` : '',
+    passer ? `${work.nameOf(passer.key)} is taken as the passer.` : '',
+  ].filter((text) => text !== '').join(' ');
   const sources = (a?.uncertainty.components ?? []).filter((c) => c.sigma_m * RANGE >= 0.005);
   return (
     <>
@@ -235,15 +241,12 @@ export function OffsideDetails({ work }: WorkProps) {
       ) : null}
       <ByHand work={work} a={a} />
       <Basis work={work} />
-      <Section>
-        {result.cautions.filter((c) => c !== line?.reason).map((c) => <p key={c} className="note"><em>{work.say(c)}</em></p>)}
-        <p className="note">
-          {line !== null ? `The line is ${line.goal_distance_m.toFixed(2)} m from the goal line, ${line.set_by === 'user' ? 'where you put it' : line.set_by === 'ball' ? 'at the ball' : `at ${work.nameOf(line.key)}${opponents.get(line.key ?? '')?.geometry === 'ground' ? '' : `, ${opponents.get(line.key ?? '')?.goal_side.part ?? ''}`}`}. ` : ''}
-          {gap !== null && line?.set_by !== 'ball' ? `The ball was ${distance(gap)} ${gap >= 0 ? 'further from the goal' : 'nearer the goal'}. ` : ''}
-          {passer ? `${work.nameOf(passer.key)} is taken as the passer. ` : ''}
-          {DISCLAIMER}
-        </p>
-      </Section>
+      {cautions.length > 0 || about !== '' ? (
+        <Section>
+          {cautions.map((c) => <p key={c} className="note"><em>{work.say(c)}</em></p>)}
+          {about !== '' ? <p className="note">{about}</p> : null}
+        </Section>
+      ) : null}
       <FromAbove work={work} />
     </>
   );

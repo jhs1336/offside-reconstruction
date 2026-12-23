@@ -46,13 +46,13 @@ export interface Display {
   readonly kit: boolean;
   /** The 3D view buttons without their names. */
   readonly smallViews: boolean;
-  /** Bodies over the footage, rather than skeletons. */
-  readonly bodies: boolean;
+  /** What the Bodies step draws over the footage. */
+  readonly overlay: 'bodies' | 'skeletons' | 'none';
   readonly left: boolean;
   readonly right: boolean;
 }
 export const FIRST_DISPLAY: Display = {
-  plane: true, distance: true, others: true, numbers: true, grass: true, lineColour: LINE_COLOURS[0][1], unsure: false, kit: true, smallViews: false, bodies: true, left: true, right: true,
+  plane: true, distance: true, others: true, numbers: true, grass: true, lineColour: LINE_COLOURS[0][1], unsure: false, kit: true, smallViews: false, overlay: 'skeletons', left: true, right: true,
 };
 /** What the next click (or drag) on the footage does. */
 export type Tool =
@@ -175,12 +175,15 @@ export function useWork(id: string, routeStep: StepId | null) {
   if (attacker !== null && chosen === attacker.key && lastAttacker !== chosen) setLastAttacker(chosen);
 
   const [tool, setTool] = useState<Tool | null>(null);
+  /** The Pitch step's footage without what is drawn on it, to see the paint underneath. */
+  const [linesHidden, setLinesHidden] = useState(false);
   const [onStep, setOnStep] = useState(step.id);
   if (onStep !== step.id) {
     setOnStep(step.id);
     setTool(null);
     setHover(null);
     setLit(null);
+    setLinesHidden(false);
   }
 
   // --- display ------------------------------------------------------------------
@@ -294,6 +297,12 @@ export function useWork(id: string, routeStep: StepId | null) {
     teamName: (team: TeamId | null) => (team === null ? 'Nobody' : teams.nameOf(team)),
     current, person: current === null ? null : (byKey.get(current) ?? null), attacker, others, pick, hover, setHover, lit, setLit,
     tool, setTool,
+    linesHidden,
+    hideLines: (hide: boolean) => {
+      // What is picked stays in sight: to hide everything, nothing is.
+      if (hide) pitch.pick(null);
+      setLinesHidden(hide);
+    },
     /** A line or corner of the pitch in the hand: the next drag or click on the footage places it. */
     take: ({ kind, id: is }: Target) => {
       pitch.pick(pitch.drawn.find((d) => d.is === is)?.n ?? null);

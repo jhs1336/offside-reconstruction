@@ -101,13 +101,16 @@ export function Menu({ button, label, side = 'right', plain = false, children }:
   useEffect(() => {
     if (!isOpen) return;
     const away = (e: Event) => {
-      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !root.current?.contains(e.target as Node)) setAt(null);
+      if (e instanceof KeyboardEvent ? e.key !== 'Escape' : root.current?.contains(e.target as Node)) return;
+      // Esc closes the panel, and nothing behind it.
+      if (e instanceof KeyboardEvent) e.stopPropagation();
+      setAt(null);
     };
     document.addEventListener('pointerdown', away);
-    document.addEventListener('keydown', away);
+    document.addEventListener('keydown', away, true);
     return () => {
       document.removeEventListener('pointerdown', away);
-      document.removeEventListener('keydown', away);
+      document.removeEventListener('keydown', away, true);
     };
   }, [isOpen]);
   const toggle = () => {

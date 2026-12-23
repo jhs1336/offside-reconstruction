@@ -32,7 +32,6 @@ export const VERDICT: Readonly<Record<Classification, string>> = {
   onside_position: 'Onside position',
   indeterminate: 'Too close to tell',
 };
-export const DISCLAIMER = 'An estimate from one camera, not a referee’s decision.';
 
 /** "leicester_60s.mkv" -> "leicester_60s". */
 export const videoName = (file: string) => file.replace(/\.[a-z0-9]{2,4}$/i, '');

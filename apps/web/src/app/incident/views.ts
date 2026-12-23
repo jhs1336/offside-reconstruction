@@ -12,7 +12,7 @@ export const VIEWS: readonly { readonly id: View; readonly name: string; readonl
   { id: 'top', name: 'Above', icon: 'top' },
 ];
 
-type P3 = readonly [number, number, number];
+export type P3 = readonly [number, number, number];
 export interface Pose {
   readonly position: P3;
   readonly target: P3;
@@ -43,7 +43,13 @@ const TALL = 1.9;
 export const bothOf = ({ focus: [x, z], lineX, decider: d }: Stage): readonly P3[] =>
   d === null ? [] : [[x, 0, z], [x, TALL, z], [x + Math.max(-6, Math.min(6, lineX - x)), 1, z], [d[0], 0, d[2]], d];
 
-const dot = (a: P3, b: P3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const dot = (a: P3, b: P3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** To the right and up in the picture, for a camera that looks from the way `back` (a unit vector) points. */
+export function axesOf(back: P3): readonly [across: P3, over: P3] {
+  const flat = Math.hypot(back[0], back[2]);
+  const across: P3 = [back[2] / flat, 0, -back[0] / flat];
+  return [across, [back[1] * across[2], back[2] * across[0] - back[0] * across[2], -back[1] * across[0]]];
+}
 /** How much can be seen to each side of straight ahead, per metre away. */
 export interface Opening {
   readonly left: number;
@@ -61,9 +67,7 @@ export function standBack(position: P3, target: P3, points: readonly P3[], { lef
   const to = [position[0] - target[0], position[1] - target[1], position[2] - target[2]] as const;
   const length = Math.hypot(...to);
   const back: P3 = [to[0] / length, to[1] / length, to[2] / length];
-  const flat = Math.hypot(back[0], back[2]);
-  const across: P3 = [back[2] / flat, 0, -back[0] / flat];
-  const over: P3 = [back[1] * across[2], back[2] * across[0] - back[0] * across[2], -back[1] * across[0]];
+  const [across, over] = axesOf(back);
   const [l, r, u, d] = [left * ROOM, right * ROOM, up * ROOM, down * ROOM];
   const at = points.map((p) => [dot(p, across), dot(p, over), dot(p, back)] as const);
   // Each edge of the picture, pushed out until everything is inside it.

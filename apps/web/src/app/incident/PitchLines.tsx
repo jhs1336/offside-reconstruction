@@ -1,4 +1,5 @@
-/** The pitch on the footage: the fitted lines, the corners that can be taken hold of, and what the user placed. */
+/** The pitch on the footage: the fitted lines, the corners that can be taken hold of, and what the user placed.
+ * Hidden, only what is pointed at in the list or on the map, or picked, is drawn. */
 import type { P2 } from '../pitch';
 import { framePath } from '../pitch';
 import type { WorkProps } from './work';
@@ -9,9 +10,9 @@ const UNNAMED = '#ffcf70';
 const MISSED = '#ff9a8d';
 
 export function PitchLines({ work, u }: WorkProps & { readonly u: number }) {
-  const { pitch, map, lit, tool } = work;
+  const { pitch, map, lit, tool, linesHidden } = work;
   const found = new Set(pitch.fit?.found.map((f) => f.id));
-  const inHand = tool?.id === 'line' || tool?.id === 'corner' ? tool.is : undefined;
+  const inHand = linesHidden ? undefined : tool?.id === 'line' || tool?.id === 'corner' ? tool.is : undefined;
   const corner = pitch.corners.find((c) => c.id === (lit ?? inHand));
   return (
     <g fill="none" strokeLinecap="round">
@@ -19,6 +20,7 @@ export function PitchLines({ work, u }: WorkProps & { readonly u: number }) {
         const d = framePath(map, m.points);
         if (!d) return null;
         const on = lit === m.id || inHand === m.id;
+        if (linesHidden && !on) return null;
         return (
           <g key={m.id} opacity={found.size > 0 && !found.has(m.id) && !on ? 0.4 : 1}>
             <path d={d} stroke="#000" strokeOpacity={0.4} strokeWidth={(on ? 6 : 4) * u} />
@@ -29,6 +31,7 @@ export function PitchLines({ work, u }: WorkProps & { readonly u: number }) {
       {pitch.corners.map((c) => {
         if (c.px === null || pitch.isDrawn(c.id)) return null;
         const on = c === corner;
+        if (linesHidden && !on) return null;
         return (
           <g key={c.id}>
             <circle cx={c.px[0]} cy={c.px[1]} r={(on ? 7 : 4) * u} stroke="#000" strokeOpacity={0.45} strokeWidth={(on ? 5 : 3.5) * u} />
@@ -40,6 +43,7 @@ export function PitchLines({ work, u }: WorkProps & { readonly u: number }) {
         const missed = d.is !== null && pitch.fit?.missed.has(d.is);
         const colour = d.is === null ? UNNAMED : missed ? MISSED : GREEN;
         const on = d.n === pitch.picked || (d.is !== null && d.is === lit);
+        if (linesHidden && !on) return null;
         const thick = (on ? 3 : 2) * u;
         const ends: readonly P2[] = d.kind === 'line' ? [d.from, d.to] : [d.from];
         const fitted = d.kind === 'point' ? (pitch.corners.find((c) => c.id === d.is)?.px ?? null) : null;
