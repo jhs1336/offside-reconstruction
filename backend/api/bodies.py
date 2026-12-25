@@ -50,17 +50,18 @@ from __future__ import annotations
 import importlib.util
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Annotated, Literal
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 
 from backend.vision.calibration.camera_model.models import camera_of
 from backend.vision.detection.masks import decode
-from backend.vision.reconstruction.appearance import AppearanceSettings, PersonInput, reconstruct
+from backend.vision.reconstruction.appearance import AppearanceSettings, PersonInput, Progress, reconstruct
 from backend.vision.pose.landmarks import to_landmarks
 from backend.vision.reconstruction.geometric import GeometricSettings, Weights
 from backend.vision.reconstruction.geometric.proportions import load as load_proportions
@@ -100,6 +101,33 @@ _NEEDS = ("torch", "roma", "yacs", "omegaconf", "einops", "timm")
 log = logging.getLogger(__name__)
 
 Weight = Annotated[float, Query(ge=0, le=100)]
+
+#: Told how far the bodies are: the part in hand (``appearance.Progress``),
+#: how much of it is done, of how much, and the share of all of it done.
+Watch = Callable[[str, int, int, float], None]
+#: How the time is divided between the parts, the body model's loading left out
+#: (hybrid: 10 people on an Arc 130V, 9 s and 18 s).
+_SHARES: dict[Approach, dict[str, float]] = {
+    "appearance": {"bodies": 1.0}, "hybrid": {"bodies": 0.35, "fitting": 0.65}, "geometric": {"fitting": 1.0}}
+
+
+def _progress(watch: Watch | None, approach: Approach) -> Progress | None:
+    if watch is None:
+        return None
+
+    def tell(part: str, done: int, total: int) -> None:
+        share = 0.0
+        for name, weight in _SHARES[approach].items():
+            if name == part:
+                share += weight * done / max(1, total)
+                break
+            share += weight
+        watch(part, done, total, 0.0 if part == "loading" else min(1.0, share))
+    return tell
+
+
+def _unwatched() -> None:
+    """Only a job watches how far the bodies are (``projects``)."""
 
 
 class BodyService:
@@ -230,12 +258,15 @@ def reconstruct_bodies(
     w_upright: Weight = 1.0,
     offsets: Literal["measured", "none"] = "measured",
     frames: Annotated[int, Query(ge=0, le=8)] = 0,
+    watch: Annotated[object, Depends(_unwatched)] = None,
 ) -> BodyRecord:
     """Reconstruct the incident frame's people in 3D and save them.
     ``model``, ``prompts`` and ``mask`` are approach A's and C's,
     ``placement`` A's; ``window`` (neighbouring frames each side),
     ``hypotheses`` and ``proportions`` are approach B's; the ``w_*``
-    weights are B's or C's energy's."""
+    weights are B's or C's energy's. ``watch`` (``Watch``, not a parameter of
+    the route) is told how far it is; what it raises stops the work."""
+    progress = _progress(watch, approach)
     if approach in ("appearance", "hybrid") and model not in VARIANTS:
         raise HTTPException(422, f"Unknown body model {model!r}.")
     store = _store(request)
@@ -257,7 +288,7 @@ def reconstruct_bodies(
             weights=Weights(reprojection=w_reprojection, bone=w_bone, ground=w_ground, pose=w_pose,
                             temporal=w_temporal), hypotheses=hypotheses)
         return _geometric(store, incident_id, ctx, camera, scene, wanted, landmark_record, settings, window, people,
-                          measured_proportions=proportions == "measured")
+                          measured_proportions=proportions == "measured", progress=progress)
     inputs = _appearance_inputs(ctx, scene, wanted, landmark_record)
     appearance = AppearanceSettings(prompts=PromptSettings(mode=prompts), placement=placement, use_mask=mask)
     image = cv2.cvtColor(read_frame(store.frame_path(incident_id)), cv2.COLOR_BGR2RGB)
@@ -275,12 +306,12 @@ def reconstruct_bodies(
         def run():
             if frames <= 0:
                 return reconstruct_hybrid(image, camera, inputs, service.model(model), grounds, settings, appearance,
-                                          landmark_model, offsets_model)
+                                          landmark_model, offsets_model, progress)
             return _temporal(request, store, incident_id, image, camera, inputs, service.model(model), grounds,
-                             settings, appearance, landmark_model, offsets_model, frames)
+                             settings, appearance, landmark_model, offsets_model, frames, progress)
     else:
         def run():
-            return reconstruct(image, camera, inputs, service.model(model), appearance, landmark_model)
+            return reconstruct(image, camera, inputs, service.model(model), appearance, landmark_model, progress)
 
     def run_with_parts():
         done = run()
@@ -324,7 +355,7 @@ def _frame_people(ctx, landmark_record, landmarks: dict[str, np.ndarray] | None 
 
 
 def _temporal(request: Request, store: IncidentStore, incident_id: str, image, camera, inputs, estimator, grounds,
-              settings, appearance, landmark_model, offsets_model, frames: int):
+              settings, appearance, landmark_model, offsets_model, frames: int, progress: Progress | None = None):
     """Approach C over each person's neighbouring frames (``body_sequences``)."""
     from backend.vision.pose.estimators import DEFAULT_MODEL
     from backend.vision.reconstruction.temporal import TemporalSettings
@@ -342,11 +373,11 @@ def _temporal(request: Request, store: IncidentStore, incident_id: str, image, c
     if not neighbours:
         # The incident frame alone: approach C as usual, saying why.
         result = reconstruct_hybrid(image, camera, inputs, estimator, grounds, settings, appearance, landmark_model,
-                                    offsets_model)
+                                    offsets_model, progress)
         return replace(result, bodies=result.bodies.model_copy(update={"sequence": info}))
     temporal = TemporalSettings(hybrid=replace(settings, uncertainty=False))
     return reconstruct_sequence(image, camera, inputs, estimator, grounds, fi, ti, neighbours, temporal, appearance,
-                                landmark_model, offsets_model, info)
+                                landmark_model, offsets_model, info, progress=progress)
 
 
 def _appearance_inputs(ctx, scene, wanted: set[str], landmark_record) -> list[PersonInput]:
@@ -427,7 +458,8 @@ def _on_gpu(request: Request, service: BodyService, run, estimator=None):
 
 
 def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wanted: set[str], landmark_record,
-               settings: GeometricSettings, window: int, people: str, measured_proportions: bool = True) -> BodyRecord:
+               settings: GeometricSettings, window: int, people: str, measured_proportions: bool = True,
+               progress: Progress | None = None) -> BodyRecord:
     """Approach B: each wanted person's skeleton fitted over their window
     (``body_windows``), saved with its mannequin meshes."""
     landmarks: dict[str, np.ndarray] = {}
@@ -458,7 +490,7 @@ def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wante
     if measured and settings.proportions is None:
         settings = replace(settings, proportions=measured)
     result = reconstruct_geometric(windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes,
-                                   proportions_model=landmark_model if measured else None)
+                                   proportions_model=landmark_model if measured else None, progress=progress)
     annotated = annotate(result.bodies, result.meshes, camera, _frame_people(ctx, None, landmarks),
                          mannequin.vertex_parts())
     record = BodyRecord(

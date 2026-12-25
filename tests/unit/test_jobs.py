@@ -137,7 +137,9 @@ def test_work_says_how_far_it_is_and_can_stop_itself(jobs: JobManager) -> None:
 
     def steps(control):
         def work():
-            control.progress(3, 9, "flow")
+            control.progress(0, 9, "flow", 0.0)
+            control.progress(1, 9, "flow", 0.1)
+            control.progress(3, 9, "flow", 0.2)
             seen.set()
             while not control.cancelled:
                 time.sleep(0.005)
@@ -147,10 +149,58 @@ def test_work_says_how_far_it_is_and_can_stop_itself(jobs: JobManager) -> None:
 
     job = jobs.start("tracking", "prj_1", "inc_1", steps, "/result")
     assert seen.wait(10)
-    assert jobs.get(job.id).progress.model_dump() == {"done": 3, "total": 9, "part": "flow"}
+    now = jobs.get(job.id)
     jobs.cancel(job.id)
     ended = _wait(jobs, job)
+    assert now.progress.model_dump() == {"done": 3, "total": 9, "part": "flow", "share": 0.2}
+    # The speed is told from where something was first done.
+    assert now.first_progress.done == 1 and now.stage_started_at <= now.first_progress_at
     assert ended.state == "cancelled" and ended.progress is None
+
+
+def test_says_which_part_each_stage_makes(jobs: JobManager) -> None:
+    during = []
+
+    def steps(control):
+        def find():
+            control.at("people")
+            during.append(jobs.get(job_id[0]))
+
+        def colours():
+            during.append(jobs.get(job_id[0]))
+
+        return [("Find", find), ("Colours", colours)]
+
+    ready = threading.Event()
+    _start(jobs, ("Hold", lambda: ready.wait(10)), incident="inc_0")
+    job_id = [jobs.start("detection", "prj_1", "inc_1", steps, "/result").id]
+    ready.set()
+    done = _wait(jobs, jobs.get(job_id[0]))
+    first, second = during
+    # The next stage says its own, if it does.
+    assert (first.stage_id, second.stage_id) == ("people", None)
+    assert first.started_at <= first.stage_started_at <= second.stage_started_at <= done.finished_at
+    assert done.state == "done"
+
+
+def test_work_can_stop_where_it_was_asked_to(jobs: JobManager) -> None:
+    started, go, ran = threading.Event(), threading.Event(), []
+
+    def steps(control):
+        def work():
+            control.go_on()
+            started.set()
+            assert go.wait(10)
+            control.go_on()
+            ran.append("too far")
+
+        return [("Work", work)]
+
+    job = jobs.start("reconstruction", "prj_1", "inc_1", steps, "/result")
+    assert started.wait(10)
+    jobs.cancel(job.id)
+    go.set()
+    assert _wait(jobs, job).state == "cancelled" and ran == []
 
 
 def test_cancelled_too_late_is_done(jobs: JobManager) -> None:

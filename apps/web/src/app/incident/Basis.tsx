@@ -4,6 +4,7 @@ import { bodyPeople } from '../../bodies/bodies-api';
 import { plural } from '../format';
 import { Button, Facts, Fold } from '../ui/controls';
 import { stageIn, type StageId } from './plan';
+import { warningsIn } from './warnings';
 import type { Work, WorkProps } from './work';
 
 const METHOD: Readonly<Record<string, string>> = { hybrid: 'Hybrid', appearance: 'Appearance', geometric: 'Geometric' };
@@ -53,16 +54,24 @@ export function Basis({ work }: WorkProps) {
   if (work.plan === null) return null;
   const all = parts(work);
   const short = all.filter((p) => p.short).length;
+  const warnings = warningsIn(work.plan);
   const value = (p: (typeof all)[number]): ReactNode => (p.short ? <em>{p.text}</em> : p.text);
   return (
-    <Fold title="What this rests on" aside={short === 0 ? 'Everything used' : <em>{short} to look at</em>}>
-      <Facts rows={all.map((p) => [p.name, value(p)] as const)} />
-      {work.improvement !== null ? (
-        <>
-          <p className="note"><em>{work.say(work.improvement.text)}</em></p>
-          <div className="actions"><Button onClick={work.improve}>{work.improvement.act}</Button></div>
-        </>
+    <>
+      <Fold title="What this rests on" aside={short === 0 ? 'Everything used' : <em>{short} to look at</em>}>
+        <Facts rows={all.map((p) => [p.name, value(p)] as const)} />
+        {work.improvement !== null ? (
+          <>
+            <p className="note"><em>{work.say(work.improvement.text)}</em></p>
+            <div className="actions"><Button onClick={work.improve}>{work.improvement.act}</Button></div>
+          </>
+        ) : null}
+      </Fold>
+      {warnings.length > 0 ? (
+        <Fold title="Warnings" aside={String(warnings.length)}>
+          {warnings.map((w) => <p key={w.about + w.text} className="note"><em>{w.about}:</em> {w.text}</p>)}
+        </Fold>
       ) : null}
-    </Fold>
+    </>
   );
 }

@@ -290,7 +290,8 @@ class TrackColours:
         n = len(rows)
         track = np.array([r[0] for r in rows], np.int64)
         frame = np.array([r[1] for r in rows], np.int64)
-        x = np.array([r[3][0] for r in rows], np.float64).reshape(n, -1)
+        # No rows (nobody tracked, or nobody's clothing readable) leave no width to work out.
+        x = np.array([r[3][0] for r in rows], np.float64).reshape(n, -1 if n else 1)
         player = np.array([roles[t] in TEAM_ROLES for t in track], bool)
         usable = (player & (np.array([r[2] for r in rows]) >= self.people.fit_confidence)
                   & (np.array([r[3][2] for r in rows]) <= self.people.fit_max_covered))

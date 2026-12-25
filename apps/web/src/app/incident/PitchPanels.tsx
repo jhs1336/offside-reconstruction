@@ -1,9 +1,13 @@
 import { FOOTBALL_STANDARDS, LENGTH_RANGE, WIDTH_RANGE, type FootballStandard } from '../../calibration/field-settings-api';
 import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Segments, Select, Setting, Working } from '../ui/controls';
 import { plural } from '../format';
+import { USUAL } from './activity';
 import { PitchPicker } from './PitchPicker';
 import { stageIn } from './plan';
+import { JUST_STARTED } from './run';
+import { Running } from './Running';
 import { ENOUGH } from './use-pitch';
+import { forUser } from './warnings';
 import type { WorkProps } from './work';
 
 /** Further than this off a painted line (px in a frame 1280 wide) can be seen, and is worth a look. */
@@ -109,7 +113,7 @@ export function PitchDetails({ work }: WorkProps) {
   const { pitch, tool, setTool, follow } = work;
   const { settings, fit } = pitch;
   const saved = stageIn(work.plan, 'pitch');
-  const around = pitch.lookingAround ? <Working label="Following the camera" usual="Usually about a minute" value={follow.running?.progress?.value} max={follow.running?.progress?.max} /> : null;
+  const around = pitch.lookingAround ? <Running label="Following the camera" run={follow.running?.run ?? JUST_STARTED} usual={USUAL.camera} onStop={() => work.stop('camera')} /> : null;
   const camera = fit?.camera?.pose ? fit.camera : null;
   const behind = camera?.pose && fit ? (work.side > 0 ? camera.pose.position_m[2] - fit.dimensions.width : -camera.pose.position_m[2]) : null;
   return (
@@ -132,6 +136,7 @@ export function PitchDetails({ work }: WorkProps) {
         ) : fit ? (
           <Alert tone={fit.verdict.tone} title={fit.verdict.title}><p>{fit.verdict.text}</p></Alert>
         ) : <p className="note">{pitch.pending && pitch.mode === 'automatic' ? 'Looking for the painted lines.' : (pitch.byHandOnly ?? 'Pick a corner or a line on the map, then place it on the footage.')}</p>}
+        {forUser('pitch', fit?.warnings ?? []).map((w) => <p key={w} className="note">{w}</p>)}
         {!pitch.unsaved && !pitch.pending && work.looks.pitch && saved?.reason ? (
           <Alert title="This can be better">
             <p>{saved.reason}</p>
@@ -180,7 +185,6 @@ export function PitchDetails({ work }: WorkProps) {
             ['Sees', `${camera.intrinsics.fov_deg[0].toFixed(0)}° across`],
             ['Heights above the grass', { good: 'reliable', usable: 'less certain', poor: 'not reliable' }[camera.quality?.rating ?? 'usable']],
           ]} />
-          {(fit?.warnings ?? []).map((w) => <p key={w} className="note">{w}</p>)}
         </Fold>
       ) : null}
     </>

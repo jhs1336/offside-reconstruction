@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -340,7 +341,7 @@ class _Batch:
                 out[p][k] = float(per[p])
         return out
 
-    def fit(self) -> tuple[torch.Tensor, int]:
+    def fit(self, told: Callable[[int], None] = lambda n: None) -> tuple[torch.Tensor, int]:
         X = torch.zeros(self.size, device=self.dev, requires_grad=True)
         opt = torch.optim.LBFGS([X], lr=1.0, max_iter=self.s.max_iterations, history_size=20,
                                 line_search_fn="strong_wolfe", tolerance_grad=1e-5, tolerance_change=1e-7)
@@ -351,15 +352,18 @@ class _Batch:
             e = sum((v ** 2).sum() for v in self.residuals(X).values())
             e.backward()
             count[0] += 1
+            told(count[0])
             return e
 
         opt.step(closure)
         return X.detach(), count[0]
 
 
-def fit_sequences(make_body, starts: list[SequenceStart], settings: TemporalSettings = TemporalSettings()) -> TemporalFitResult:
+def fit_sequences(make_body, starts: list[SequenceStart], settings: TemporalSettings = TemporalSettings(),
+                  progress: Callable[[int, int], None] | None = None) -> TemporalFitResult:
     """Fit every person over their frames. ``make_body(estimates)`` gives
-    the ``PosableBodies`` of those estimates (``SamBodyEstimator.posable``)."""
+    the ``PosableBodies`` of those estimates (``SamBodyEstimator.posable``).
+    ``progress`` as for ``hybrid.fit.fit``."""
     begin = time.perf_counter()
     out: list[SequenceFit] = []
     evaluations = 0
@@ -373,8 +377,13 @@ def fit_sequences(make_body, starts: list[SequenceStart], settings: TemporalSett
                 break
             group.append(starts[i + len(group)])
             n += m
+
+        def told(k: int, before: int = i, people: int = len(group)) -> None:
+            if progress is not None:
+                progress(round(1000 * (before + people * min(1.0, k / settings.max_iterations))), 1000 * len(starts))
+
         try:
-            fits, e = _fit_group(make_body, group, settings)
+            fits, e = _fit_group(make_body, group, settings, told)
         except Exception as exc:
             if not _is_oom(exc) or len(group) == 1:
                 raise
@@ -386,12 +395,13 @@ def fit_sequences(make_body, starts: list[SequenceStart], settings: TemporalSett
     return TemporalFitResult(out, evaluations, time.perf_counter() - begin)
 
 
-def _fit_group(make_body, starts: list[SequenceStart], settings: TemporalSettings) -> tuple[list[SequenceFit], int]:
+def _fit_group(make_body, starts: list[SequenceStart], settings: TemporalSettings,
+               told: Callable[[int], None] = lambda n: None) -> tuple[list[SequenceFit], int]:
     body = make_body([e for st in starts for e in st.estimates])
     b = _Batch(body, starts, settings)
     zero = torch.zeros(b.size, device=b.dev)
     e0 = b.energies(zero)
-    X, n = b.fit()
+    X, n = b.fit(told)
     e1 = b.energies(X)
     with torch.no_grad():
         delta, w, tau, l = b.split(X)

@@ -11,6 +11,8 @@ export interface JobProgress {
   readonly done: number;
   readonly total: number;
   readonly part: string | null;
+  /** How much of the whole stage is done, 0 to 1, when its parts take unlike times. */
+  readonly share: number | null;
 }
 
 export interface Job {
@@ -23,10 +25,16 @@ export interface Job {
   readonly cancelling: boolean;
   /** What it is doing, in words. */
   readonly stage: string | null;
+  /** The part of the incident that makes (`app/incident/plan`). */
+  readonly stage_id: string | null;
+  readonly stage_started_at: string | null;
   /** Stages finished, of how many (0 until it runs). */
   readonly done: number;
   readonly total: number;
   readonly progress: JobProgress | null;
+  /** The first progress of the stage with something done, and when: its speed is told from there. */
+  readonly first_progress: JobProgress | null;
+  readonly first_progress_at: string | null;
   readonly created_at: string;
   readonly started_at: string | null;
   readonly finished_at: string | null;
@@ -71,6 +79,21 @@ export const startReconstruction = (projectId: string, options: ReconstructionOp
 
 export const getJob = (id: string) => requestJson<Job>(`/api/jobs/${encodeURIComponent(id)}`);
 
+/** An incident's jobs that are queued or running, the newest first. */
+export const activeJobs = (incidentId: string, signal?: AbortSignal) =>
+  requestJson<readonly Job[]>(`/api/jobs?active=true&incident_id=${encodeURIComponent(incidentId)}`, { signal });
+
+/** Stop a job as soon as it can be; it says `cancelling` until it has. */
+export const cancelJob = (id: string) => requestJson<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, post());
+
+/** Thrown when a job was stopped: nothing went wrong. */
+export class Stopped extends Error {
+  constructor() {
+    super('It was stopped.');
+    this.name = 'Stopped';
+  }
+}
+
 interface Waiting {
   /** Told of every stage the job reaches. */
   readonly onStage?: (job: Job) => void;
@@ -80,13 +103,13 @@ interface Waiting {
   readonly signal?: AbortSignal;
 }
 
-/** Wait until a job is done; throws what went wrong. */
+/** Wait until a job is done; throws what went wrong, or `Stopped`. */
 export async function finished(started: Job, { onStage, onPoll, signal }: Waiting = {}): Promise<void> {
   let stage: string | null = null;
   for (let job = started; ; job = await getJob(job.id)) {
     if (job.state === 'done') return;
     if (job.state === 'failed') throw new Error(job.error ?? 'It did not work.');
-    if (job.state === 'cancelled') throw new Error('It was stopped.');
+    if (job.state === 'cancelled') throw new Stopped();
     onPoll?.(job);
     if (job.stage !== null && job.stage !== stage) onStage?.(job);
     stage = job.stage;

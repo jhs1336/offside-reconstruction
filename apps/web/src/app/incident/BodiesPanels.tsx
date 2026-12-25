@@ -4,7 +4,8 @@ import { checksOf } from '../../scene/final-scene';
 import type { ScenePerson } from '../../selection/selection-api';
 import { GROUP_LABEL } from '../../world/reprojection';
 import { duration, plural } from '../format';
-import { Alert, Button, Facts, IconButton, Section, Setting, useElapsed, Working } from '../ui/controls';
+import { Alert, Button, Facts, IconButton, Section, Setting, useElapsed } from '../ui/controls';
+import { Running } from './Running';
 import { Sides, Who } from './parts';
 import { stageIn, type StageId } from './plan';
 import type { Work, WorkProps } from './work';
@@ -37,10 +38,9 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
   const elapsed = useElapsed(work.building);
   const built = work.progress.bodies;
   if (work.building && job !== null) {
-    const usual = Number(job.usual ?? 0);
     return (
       <Section title="Rebuilding in 3D" aside={<span className="count">{duration(elapsed)}</span>}>
-        <Working label={job.label} usual={usual > 0 ? (elapsed > 1.4 * usual ? 'Longer than usual, still going' : `Usually about ${duration(usual)}`) : undefined} />
+        <Running label={job.label} run={job.run} usual={job.usual} onStop={() => work.stop(job.id)} />
         <p className="note">You can look round the other steps. Changing people or the pitch now would leave the bodies out of date.</p>
       </Section>
     );

@@ -8,8 +8,10 @@ other does what looks at the chosen frame, so that it never waits for that.
 ``GET /api/jobs/{id}`` says how far one is: ``queued``, ``running`` (with the
 ``stage`` it is at), ``done``, ``failed`` (with the reason in ``error``) or
 ``cancelled``. ``POST /api/jobs/{id}/cancel`` stops one: at once while it is
-queued, else before its next stage, and between two frames of the video.
-What its earlier stages saved stays.
+queued, else before its next stage, between two frames of the video and
+between two passes of the body model. What its earlier stages saved stays.
+``GET /api/jobs`` lists them: how a page that was opened again finds what is
+still running.
 
 Jobs are kept in memory. What a job makes is saved with its incident, so a
 restart forgets the job but not its result.
@@ -23,9 +25,9 @@ import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict
 
 from .gpu import give_back
@@ -51,6 +53,9 @@ class JobProgress(BaseModel):
     total: int
     #: Which part of the stage this counts, when it has several.
     part: str | None = None
+    #: How much of the whole stage is done, from 0 to 1, when its parts take
+    #: unlike times and ``done`` of ``total`` is only the part in hand.
+    share: float | None = None
 
 
 class Job(BaseModel):
@@ -66,10 +71,17 @@ class Job(BaseModel):
     cancelling: bool = False
     #: What it is doing, in words; the last one it reached once it has ended.
     stage: str | None = None
+    #: The part of the incident that stage makes (``pipeline``).
+    stage_id: str | None = None
+    stage_started_at: datetime | None = None
     #: Stages finished, and how many there are (0 until it runs).
     done: int = 0
     total: int = 0
     progress: JobProgress | None = None
+    #: The first progress of the stage in hand with something done, and when
+    #: that was: its speed is told from there, as loading models comes before.
+    first_progress: JobProgress | None = None
+    first_progress_at: datetime | None = None
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -110,8 +122,21 @@ class JobControl:
         """The backend is stopping: wait for nothing more."""
         return self._manager.closed
 
-    def progress(self, done: int, total: int, part: str | None = None) -> None:
-        self._manager._update(self._id, progress=JobProgress(done=done, total=total, part=part))
+    def progress(self, done: int, total: int, part: str | None = None, share: float | None = None) -> None:
+        now = JobProgress(done=done, total=total, part=part, share=share)
+        first = {}
+        if done > 0 and self._manager.get(self._id).first_progress is None:
+            first = {"first_progress": now, "first_progress_at": now_utc()}
+        self._manager._update(self._id, progress=now, **first)
+
+    def go_on(self) -> None:
+        """Raise ``JobCancelled`` when the job was asked to stop."""
+        if self.closed or self.cancelled:
+            raise JobCancelled
+
+    def at(self, stage: str) -> None:
+        """Which part of the incident is being made (``pipeline.StageId``)."""
+        self._manager._update(self._id, stage_id=stage)
 
 
 #: One stage of a job: what it does, in words, and the work itself.
@@ -196,7 +221,8 @@ class JobManager:
             for n, (stage, work) in enumerate(todo):
                 if control.cancelled:
                     raise JobCancelled
-                self._update(job_id, stage=stage, done=n, total=len(todo), progress=None)
+                self._update(job_id, stage=stage, stage_id=None, stage_started_at=now_utc(), done=n,
+                             total=len(todo), progress=None, first_progress=None, first_progress_at=None)
                 work()
             self._update(job_id, done=len(todo))
             state, error = "done", None
@@ -237,6 +263,14 @@ def _known(job: Job | None) -> Job:
     return job
 
 
+@router.get("/api/jobs")
+def list_jobs(request: Request, incident_id: Annotated[str | None, Query(max_length=64)] = None,
+              active: bool = False) -> list[Job]:
+    """Every job since the backend started, or an incident's, the newest
+    first; ``active``: only those queued or running."""
+    return [job for job in request.app.state.jobs.list(incident_id) if job.active or not active]
+
+
 @router.get("/api/jobs/{job_id}")
 def get_job(job_id: str, request: Request) -> Job:
     """How far a job is. Ask again until it is ``done``, ``failed`` or ``cancelled``."""
@@ -246,6 +280,6 @@ def get_job(job_id: str, request: Request) -> Job:
 @router.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, request: Request) -> Job:
     """Stop a job. One that runs says ``cancelling`` until it has stopped; a
-    model in the middle of one frame is not interrupted, so a job in its last
+    model in the middle of one pass is not interrupted, so a job in its last
     stage may still be ``done``. One that has ended stays as it is."""
     return _known(request.app.state.jobs.cancel(job_id))

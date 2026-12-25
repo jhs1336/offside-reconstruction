@@ -13,7 +13,16 @@ import numpy as np
 from backend.vision.calibration.camera_model.camera import Camera
 from backend.vision.pose.landmarks import INDEX, LANDMARKS
 
-from ..appearance import AppearanceSettings, BodyEstimator, Estimated, PersonInput, estimate, prompt_info
+from ..appearance import (
+    AppearanceSettings,
+    BodyEstimator,
+    Estimated,
+    PersonInput,
+    Progress,
+    estimate,
+    part_of,
+    prompt_info,
+)
 from ..geometric.problem import GroundEvidence
 from ..geometric.skeleton import body_frame
 from ..mhr import MHR_INDEX, SUPPORT, to_canonical
@@ -148,26 +157,26 @@ def _notes(f: PersonFit, target: FitTarget, corr: HybridCorrection, start_px: fl
 def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], estimator: BodyEstimator,
                 grounds: dict[str, GroundEvidence] | None = None, settings: HybridSettings = HybridSettings(),
                 appearance: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None,
-                offsets_model: str | None = None) -> HybridResult:
+                offsets_model: str | None = None, progress: Progress | None = None) -> HybridResult:
     """Approach C for one frame: approach A's estimate (steps 1-3) and
     ``contact`` placement as the start, then the fit. ``grounds`` are the
     people's ground positions with their spreads (by key); ``estimator``
     must offer ``posable``. Raises what the estimator raises."""
     start = time.perf_counter()
-    est = estimate(image_rgb, camera, people, estimator, appearance)
+    est = estimate(image_rgb, camera, people, estimator, appearance, progress)
     return from_estimates(image_rgb.shape[:2], camera, est, estimator, grounds, settings, appearance, landmark_model,
-                          start, offsets_model)
+                          start, offsets_model, progress)
 
 
 def from_estimates(shape: tuple[int, int], camera: Camera, est: Estimated, estimator, grounds: dict[str, GroundEvidence] | None = None,
                    settings: HybridSettings = HybridSettings(), appearance: AppearanceSettings = AppearanceSettings(),
                    landmark_model: str | None = None, started: float | None = None,
-                   offsets_model: str | None = None) -> HybridResult:
+                   offsets_model: str | None = None, progress: Progress | None = None) -> HybridResult:
     """The fit and the record, from the body model's estimates (``estimate``)."""
     start = time.perf_counter() if started is None else started
     targets, starts, fallback = start_targets(camera, est, grounds)
     result = (fit(lambda rows: estimator.posable([est.estimates[r] for r in rows]), camera, targets, settings,
-                  fallback) if targets else FitResult([], 0, 0.0))
+                  fallback, part_of(progress, "fitting")) if targets else FitResult([], 0, 0.0))
     return build(shape, camera, est, targets, starts, result.people, settings, appearance, landmark_model, start,
                  offsets_model, result.elapsed_s, result.evaluations)
 

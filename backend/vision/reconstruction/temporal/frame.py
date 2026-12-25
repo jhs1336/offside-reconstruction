@@ -25,7 +25,7 @@ import torch
 
 from backend.vision.calibration.camera_model.camera import Camera
 
-from ..appearance import AppearanceSettings, PersonInput, estimate
+from ..appearance import AppearanceSettings, PersonInput, Progress, estimate, part_of
 from ..geometric.problem import GroundEvidence
 from ..hybrid.fit import PersonFit, rotation_matrix
 from ..hybrid.frame import HybridResult, build, start_targets
@@ -60,20 +60,33 @@ def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput]
                 neighbours: list[NeighbourFrame], settings: TemporalSettings = TemporalSettings(),
                 appearance: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None,
                 offsets_model: str | None = None, info: SequenceInfo | None = None,
-                placement: PlacementSettings = PlacementSettings()) -> HybridResult:
+                placement: PlacementSettings = PlacementSettings(), progress: Progress | None = None) -> HybridResult:
     """Approach C over each person's frames; the incident frame's record."""
     started = time.perf_counter()
-    est = estimate(image_rgb, camera, people, estimator, appearance)
+
+    def seen(frame: int) -> Progress | None:
+        # The bodies of every frame are one part, a frame after another.
+        if progress is None:
+            return None
+
+        def tell(part: str, done: int, total: int) -> None:
+            if part == "loading" and frame == 0:
+                progress(part, done, total)
+            else:
+                progress("bodies", 1000 * frame + 1000 * done // max(1, total), 1000 * (1 + len(neighbours)))
+        return tell
+
+    est = estimate(image_rgb, camera, people, estimator, appearance, seen(0))
     per_key: dict[str, list[tuple[float, FrameInput, object]]] = {}
     for p, e in zip(est.people, est.estimates):
         per_key[p.key] = [(incident_time_s, FrameInput(incident_frame, incident_time_s, camera, p.box, p.landmarks,
                                                        grounds.get(p.key)), e)]
     bodies = 0
-    for nb in neighbours:
+    for k, nb in enumerate(neighbours, 1):
         inputs = [q for q in nb.people if q.key in per_key]
         if not inputs:
             continue
-        ne = estimate(nb.image_rgb, nb.camera, inputs, estimator, appearance)
+        ne = estimate(nb.image_rgb, nb.camera, inputs, estimator, appearance, seen(k))
         for q, e in zip(ne.people, ne.estimates):
             per_key[q.key].append((nb.time_s, FrameInput(nb.frame_index, nb.time_s, nb.camera, q.box, q.landmarks,
                                                          nb.grounds.get(q.key)), e))
@@ -87,7 +100,7 @@ def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput]
         estimates.append([e for _, _, e in items])
     targets, starts, _ = start_targets(camera, est, grounds)
     seq_starts = temporal_starts(estimator.posable, sequences, estimates, placement)
-    res = fit_sequences(estimator.posable, seq_starts, settings) if seq_starts else None
+    res = fit_sequences(estimator.posable, seq_starts, settings, part_of(progress, "fitting")) if seq_starts else None
     fits: list[PersonFit] = []
     extra: dict[str, PersonSequenceInfo] = {}
     for i, (p, seq, st, sf) in enumerate(zip(est.people, sequences, seq_starts, res.people if res else [])):

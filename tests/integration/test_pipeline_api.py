@@ -76,6 +76,20 @@ def test_each_stage_waits_for_what_it_needs(client: TestClient, poses) -> None: 
 
 
 @needs_ffmpeg
+def test_a_part_the_user_can_correct_passes_on_its_warnings(client: TestClient) -> None:
+    incident, _ = _incident(client)
+    base = f"/api/incidents/{incident['id']}"
+    assert all(s["warnings"] == [] for s in _stages(client, base).values())
+
+    assert client.post(f"{base}/detection").status_code == 200
+    store = app.state.incident_store
+    record = store.get_detections(incident["id"])
+    warned = record.model_copy(update={"result": record.result.model_copy(update={"warnings": ["No roles.", "No roles."]})})
+    store.save_detections(warned, b"")
+    assert _stages(client, base)["people"]["warnings"] == ["No roles."]
+
+
+@needs_ffmpeg
 def test_bodies_made_before_a_jump_was_known(client: TestClient, poses, monkeypatch) -> None:  # noqa: F811
     incident, _ = _incident(client)
     base = f"/api/incidents/{incident['id']}"
@@ -94,7 +108,7 @@ def test_bodies_made_before_a_jump_was_known(client: TestClient, poses, monkeypa
     mesh = store.bodies_mesh_path(incident["id"], "appearance").read_bytes()
     store.save_bodies(record.model_copy(update={"landmarks_created_at": now_utc()}), mesh)
     assert _stages(client, base)["bodies"] | {"made_at": None} == {
-        "id": "bodies", "state": "done", "reason": None, "needs": [], "people": [], "made_at": None}
+        "id": "bodies", "state": "done", "reason": None, "needs": [], "people": [], "made_at": None, "warnings": []}
 
     # The tracks then find det_004 half a metre up.
     ground = {p.id: p for p in store.get_ground_positions(incident["id"]).result.positions}

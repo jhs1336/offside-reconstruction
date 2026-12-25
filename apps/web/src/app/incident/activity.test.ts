@@ -2,10 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import type { DetectionRecord } from '../../detection/detection-api';
 import type { PlayerTrackRecord } from '../../video/player-tracks-api';
-import { activityOf, type Situation } from './activity';
+import { activityOf, allLeft, type Situation } from './activity';
+import { JUST_STARTED } from './run';
+import type { Making } from './use-incident';
 import { refereesIn } from './use-referees';
 
-const situation = (s: Partial<Situation>): Situation => ({ step: 'players', part: null, progress: null, todo: [], byItself: true, missing: null, job: null, pitch: null, bodiesQueued: false, failed: [], ...s });
+const making = (id: Making['id'], label = ''): Making => ({ id, label, usual: null, run: JUST_STARTED });
+const situation = (s: Partial<Situation>): Situation => ({ step: 'players', part: null, run: JUST_STARTED, bodiesUsual: null, held: false, todo: [], byItself: true, missing: null, job: null, pitch: null, bodiesQueued: false, failed: [], ...s });
 
 describe('what is running', () => {
   it('is nothing when nothing runs and nothing is lined up', () => {
@@ -14,7 +17,7 @@ describe('what is running', () => {
     expect(activityOf(situation({ byItself: false, todo: ['camera', 'tracks'] }))).toBeNull();
   });
   it('can be several things at once, with what follows in order', () => {
-    const a = activityOf(situation({ part: 'moment', job: { id: 'detect', label: 'Finding everyone and the ball' }, todo: ['camera', 'tracks'], bodiesQueued: true }))!;
+    const a = activityOf(situation({ part: 'moment', job: making('detect', 'Finding everyone and the ball'), todo: ['camera', 'tracks'], bodiesQueued: true }))!;
     expect(a.now.map((d) => d.label)).toEqual(['Finding everyone and the ball', 'Checking the moment']);
     expect(a.next.map((n) => n.id)).toEqual(['camera', 'tracks', 'bodies']);
     expect(a.leaving).toMatch(/the rest starts when you come back/);
@@ -24,10 +27,10 @@ describe('what is running', () => {
     expect(on({ step: 'players' })).toBe(false);
     expect(on({ step: 'teams' })).toBe(false);
     expect(on({ step: 'bodies' })).toBe(false);
-    expect(on({ step: 'players', job: { id: 'detect', label: '' } })).toBe(true);
+    expect(on({ step: 'players', job: making('detect') })).toBe(true);
     expect(on({ step: 'pitch' })).toBe(false);
     expect(on({ step: 'pitch', pitch: 'around' })).toBe(true);
-    expect(on({ step: 'teams', job: { id: 'bodies', label: '' } })).toBe(true);
+    expect(on({ step: 'teams', job: making('bodies') })).toBe(true);
   });
   it('does not say that something is about to start when it cannot', () => {
     // Nobody was found: following the play has nobody to follow.
@@ -41,6 +44,24 @@ describe('what is running', () => {
     expect(a.failed).toEqual([{ id: 'moment', label: 'Checking the moment', message: 'Out of memory.' }]);
     expect(a.verdict.title).toBe('Nothing is running');
     expect(a.leaving).toBeNull();
+  });
+  it('says that it was stopped, what is left, and starts none of it', () => {
+    const a = activityOf(situation({ held: true, todo: ['camera', 'tracks'] }))!;
+    expect(a.held).toBe(true);
+    expect(a.verdict.title).toBe('Stopped');
+    expect(a.next.map((n) => [n.id, n.when])).toEqual([['camera', 'Not made yet'], ['tracks', 'Not made yet']]);
+    expect(a.leaving).toBeNull();
+    // Nothing is left to make, or a finished incident: there is nothing to continue.
+    expect(activityOf(situation({ held: true }))).toBeNull();
+    expect(activityOf(situation({ held: true, todo: ['camera'], byItself: false }))).toBeNull();
+  });
+  it('adds up what everything still takes, when all of it is known', () => {
+    const at = (share: number) => activityOf(situation({ part: 'camera', run: { ...JUST_STARTED, share }, todo: ['tracks', 'places'] }))!;
+    expect(allLeft(at(0), 0)).toBe(60 + 90 + 5);
+    expect(allLeft(at(0.5), 0)).toBe(30 + 90 + 5);
+    expect(allLeft(activityOf(situation({ part: 'camera', todo: ['tracks'], bodiesQueued: true }))!, 0)).toBeNull();
+    // What waits for the user has no end that can be told.
+    expect(allLeft(activityOf(situation({ part: 'camera', step: 'pitch', todo: ['tracks'] }))!, 0)).toBeNull();
   });
   it('says what waits for the user to go on', () => {
     const [moment, camera] = activityOf(situation({ step: 'pitch', pitch: 'fitting', todo: ['moment', 'camera'] }))!.next;

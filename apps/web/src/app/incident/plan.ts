@@ -16,6 +16,8 @@ export interface Stage {
   readonly needs: readonly StageId[];
   readonly people: readonly string[];
   readonly made_at: string | null;
+  /** As the backend words them; `warnings.ts` has what the user is told. */
+  readonly warnings: readonly string[];
 }
 export interface SuggestedMoment {
   readonly scan_id: string;

@@ -9,9 +9,10 @@ import {
 import type { TeamId } from '../../teams/teams-api';
 import { plural } from '../format';
 import { byNumber } from '../people';
-import { Alert, Button, Facts, IconButton, NameField, NumberField, Section, Setting, Working } from '../ui/controls';
+import { Alert, Button, Facts, IconButton, NameField, NumberField, Section, Setting } from '../ui/controls';
 import { FromAbove, PeopleRows, Sides, Who } from './parts';
 import { PART_LABEL, stageIn } from './plan';
+import { Running } from './Running';
 import type { Work, WorkProps } from './work';
 
 /** Below this score the person is worth a look (the detector's own thresholds are lower). */
@@ -31,6 +32,14 @@ function ballWords(work: Work): string {
 function Around({ work }: WorkProps) {
   const { follow, plan, video } = work;
   if (follow.running !== null && follow.running.part !== 'moment') return <p className="note">Being followed now. Who is off the ground, and how high the ball is, will show here.</p>;
+  if (follow.held) {
+    return (
+      <>
+        <p className="note">Stopped. Who is off the ground, and how high the ball is, may not be known.</p>
+        <div className="actions"><Button disabled={!follow.can} onClick={follow.start}>Continue</Button></div>
+      </>
+    );
+  }
   if (follow.error !== null) {
     return (
       <>
@@ -58,7 +67,9 @@ export function PlayersList({ work }: WorkProps) {
   if (selection === null) {
     return (
       <Section title="People">
-        {job !== null ? <Working label={job.label} usual={job.usual} /> : jobError ? <Alert tone="bad" title="Nobody could be found"><p>{jobError.message}</p><Button onClick={() => void work.detect()}>Try again</Button></Alert>
+        {job !== null ? <Running label={job.label} run={job.run} usual={job.usual} note={job.note} onStop={() => work.stop(job.id)} />
+          : work.stopped === 'detect' && !detections ? <><p className="note">Stopped before anyone was found.</p><div className="actions"><Button onClick={() => void work.detect()}>Find everyone</Button></div></>
+          : jobError ? <Alert tone="bad" title="Nobody could be found"><p>{jobError.message}</p><Button onClick={() => void work.detect()}>Try again</Button></Alert>
           : <p className="note">{detections ? (work.people.status?.reason ?? 'Loading') : 'Loading'}</p>}
       </Section>
     );
@@ -77,7 +88,7 @@ export function PlayersList({ work }: WorkProps) {
             </button>
           </li>
         </ul>
-        {job !== null ? <Working label={job.label} /> : null}
+        {job !== null ? <Running label={job.label} run={job.run} usual={job.usual} onStop={() => work.stop(job.id)} /> : null}
       </Section>
       <Section title="The seconds around it"><Around work={work} /></Section>
     </>

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
@@ -145,13 +146,17 @@ def person_record(person: PersonWindow, f: Fit, settings: GeometricSettings) -> 
 
 def reconstruct(people: list[PersonWindow], width: int, height: int, settings: GeometricSettings = GeometricSettings(),
                 window: int = 0, window_info: WindowInfo | None = None, landmark_model: str | None = None,
-                person_notes: dict[str, str] | None = None, proportions_model: str | None = None) -> GeometricResult:
-    """Approach B for one frame's people (each with their window)."""
+                person_notes: dict[str, str] | None = None, proportions_model: str | None = None,
+                progress: Callable[[str, int, int], None] | None = None) -> GeometricResult:
+    """Approach B for one frame's people (each with their window). ``progress``
+    is told before each person (``appearance.Progress``)."""
     start = time.perf_counter()
     skipped: list[SkippedPerson] = []
     out: list[PersonSkeleton] = []
     meshes: list[tuple[str, np.ndarray]] = []
-    for person in people:
+    for n, person in enumerate(people):
+        if progress is not None:
+            progress("fitting", n, len(people))
         frame = person.frames[person.centre]
         if frame.box[3] - frame.box[1] < MIN_BOX_HEIGHT:
             skipped.append(SkippedPerson(key=person.key, reason=f"shorter than {MIN_BOX_HEIGHT:.0f} px in the frame"))

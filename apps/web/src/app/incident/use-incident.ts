@@ -4,12 +4,13 @@ import { getBodies, type BodyApproach, type BodyPeople, type BodyStatus } from '
 import { getAutomaticStatus, getCalibration, warmUpAutomatic, type CalibrationRecord } from '../../calibration/calibration-api';
 import { getDetections, getDetectionStatus, resetRole, setRole, warmUpDetection, type DetectionRecord, type PersonRole } from '../../detection/detection-api';
 import { setMeasuredBodies } from '../../offside/offside-api';
-import { finished, projectOf, startDetection, startReconstruction } from '../../projects/projects-api';
+import { activeJobs, cancelJob, finished, projectOf, startDetection, startReconstruction, Stopped, type Job } from '../../projects/projects-api';
 import { useFinalScene } from '../../scene/use-final-scene';
 import { useSelection } from '../../selection/use-selection';
 import { ApiError } from '../../video/api';
 import { useIncidentSequence } from '../../video/use-incident-sequence';
 import { messageOf } from '../format';
+import { JUST_STARTED, runOf, type Run } from './run';
 
 export const APPROACHES: readonly BodyApproach[] = ['hybrid', 'appearance', 'geometric'];
 type Bodies = Readonly<Record<BodyApproach, BodyStatus>>;
@@ -26,6 +27,19 @@ const SECONDS_EACH: Readonly<Record<BodyApproach, number>> = { hybrid: 6.6, appe
 const LOADING_S = 10;
 /** And each of the frames around them, when those are used too. */
 const SECONDS_A_FRAME = 2;
+export const bodySeconds = (approach: BodyApproach, people: number, frames: number) => Math.round(LOADING_S + people * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME));
+
+export type JobId = 'detect' | 'feet' | 'bodies';
+/** Something being made in the frame, as the user is told of it. */
+export interface Making {
+  readonly id: JobId;
+  readonly label: string;
+  /** Seconds it usually takes, when that is known. */
+  readonly usual: number | null;
+  /** Said while the time is not known. */
+  readonly note?: string;
+  readonly run: Run;
+}
 
 export function useIncident(id: string) {
   const video = useIncidentSequence();
@@ -94,22 +108,48 @@ export function useIncident(id: string) {
   }, [status, reloadScene]);
 
   /** What is being worked on now, and what went wrong last. */
-  const [job, setJob] = useState<{ readonly id: 'detect' | 'feet' | 'bodies'; readonly label: string; readonly usual?: string } | null>(null);
-  const [jobError, setJobError] = useState<{ readonly id: 'detect' | 'feet' | 'bodies'; readonly message: string } | null>(null);
-
-  const detect = useCallback(async () => {
-    setJob({ id: 'detect', label: 'Finding everyone and the ball', usual: 'The first time takes longer' });
+  const [job, setJob] = useState<Making | null>(null);
+  const [jobError, setJobError] = useState<{ readonly id: JobId; readonly message: string } | null>(null);
+  /** What the user stopped last. */
+  const [stopped, setStopped] = useState<JobId | null>(null);
+  /** The backend's job behind it, once there is one. */
+  const behind = useRef<string | null>(null);
+  /** Have something made, and say how far it is. `start` gives the backend's job, `then` reads what it made. */
+  const make = useCallback(async (what: Omit<Making, 'run'>, start: () => Promise<Job>, then: () => Promise<unknown>, say: (job: Job) => Partial<Making> = () => ({})) => {
+    setJob({ ...what, run: JUST_STARTED });
     setJobError(null);
+    setStopped(null);
     try {
-      await finished(await startDetection(await projectOf(id)));
-      setDetections(await getDetections(id));
-      await reloadPeople();
+      const started = await start();
+      behind.current = started.id;
+      await finished(started, { onPoll: (j) => setJob({ ...what, run: runOf(j), ...say(j) }) });
+      behind.current = null;
+      // It is made: there is nothing left to stop.
+      setJob((now) => now && { ...now, run: { ...now.run, canStop: false } });
+      await then();
     } catch (err) {
-      setJobError({ id: 'detect', message: messageOf(err) });
+      if (err instanceof Stopped) setStopped(what.id);
+      else setJobError({ id: what.id, message: messageOf(err) });
     } finally {
+      behind.current = null;
       setJob(null);
     }
-  }, [id, reloadPeople]);
+  }, []);
+  /** It says that it is stopping until it has. */
+  const stopJob = useCallback(async () => {
+    if (behind.current === null) return;
+    setJob((now) => now && { ...now, run: { ...now.run, stopping: true } });
+    await cancelJob(behind.current).catch((err: unknown) => setError(messageOf(err)));
+  }, []);
+
+  const detectUnder = useCallback(
+    (start: () => Promise<Job>) => make({ id: 'detect', label: 'Finding everyone and the ball', usual: null, note: 'The first time takes longer' }, start, async () => {
+      setDetections(await getDetections(id));
+      await reloadPeople();
+    }),
+    [id, make, reloadPeople],
+  );
+  const detect = useCallback(() => detectUnder(async () => startDetection(await projectOf(id))), [id, detectUnder]);
   /** What someone is (null: back to what was found). Their team and part are then worked out again. */
   const [changing, setChanging] = useState(false);
   const changeRole = useCallback(
@@ -136,28 +176,36 @@ export function useIncident(id: string) {
   const staleBodies = byApproach.length > 0 && current.length === 0 ? (bodies![byApproach[0]].reason ?? 'Something they were made from changed.') : null;
 
   /** Rebuild everyone in 3D: first whatever the bodies rest on that is missing or out of date. */
-  const build = useCallback(
-    async (approach: BodyApproach, who: BodyPeople, count: number, frames: number) => {
-      setJobError(null);
-      try {
-        setJob({ id: 'bodies', label: 'Getting ready to rebuild' });
-        // The backend first makes what the bodies rest on: without the landmarks the arms and legs are far more of a guess.
-        await finished(await startReconstruction(await projectOf(id), { approach, people: who, frames }), { onStage: ({ stage, done, total }) =>
-          setJob(done === total - 1
-            ? { id: 'bodies', label: `Rebuilding ${count} people in 3D`, usual: String(Math.round(LOADING_S + count * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME))) }
-            : { id: 'bodies', label: stage! }) });
-        const usable = await loadBodies();
-        // The best method made is measured by itself: only another one has to be asked for.
-        await setMeasuredBodies(id, usable[0] === approach ? null : approach);
-        await reloadPeople();
-      } catch (err) {
-        setJobError({ id: 'bodies', message: messageOf(err) });
-      } finally {
-        setJob(null);
-      }
-    },
-    [id, loadBodies, reloadPeople],
+  const buildUnder = useCallback(
+    (approach: BodyApproach, start: () => Promise<Job>, last: Partial<Making>) => make({ id: 'bodies', label: 'Getting ready to rebuild', usual: null }, start, async () => {
+      const usable = await loadBodies();
+      // The best method made is measured by itself: only another one has to be asked for.
+      await setMeasuredBodies(id, usable[0] === approach ? null : approach);
+      await reloadPeople();
+      // The backend first makes what the bodies rest on: without the landmarks the arms and legs are far more of a guess.
+    }, ({ stage, stage_id }) => (stage === null ? {} : stage_id === 'bodies' ? { label: stage, ...last } : { label: stage })),
+    [id, make, loadBodies, reloadPeople],
   );
+  const build = useCallback(
+    (approach: BodyApproach, who: BodyPeople, count: number, frames: number) =>
+      buildUnder(approach, async () => startReconstruction(await projectOf(id), { approach, people: who, frames }), { label: `Rebuilding ${count} people in 3D`, usual: bodySeconds(approach, count, frames) }),
+    [id, buildUnder],
+  );
+
+  // Opened again while something is being made: it is waited for like something started here.
+  useEffect(() => {
+    const controller = new AbortController();
+    activeJobs(id, controller.signal).then((all) => {
+      const under = all.find((j) => j.kind === 'reconstruction' || j.kind === 'detection');
+      if (!under || behind.current !== null) return;
+      if (under.kind === 'detection') void detectUnder(async () => under);
+      else {
+        const made = new URLSearchParams(under.result_url.split('?')[1]).get('approach');
+        void buildUnder(APPROACHES.find((a) => a === made) ?? 'hybrid', async () => under, {});
+      }
+    }, () => undefined);
+    return () => controller.abort();
+  }, [id, detectUnder, buildUnder]);
 
   /** Look at, and measure, bodies already made another way. */
   const measureOn = useCallback(
@@ -190,6 +238,8 @@ export function useIncident(id: string) {
     bodyRecord: bodies?.[method].record ?? null,
     job,
     jobError,
+    stopped,
+    stopJob,
     /** Loading, or a request that failed outside any job. */
     error: error ?? (video.status === 'error' && video.incident === null ? video.error : null),
     detect,

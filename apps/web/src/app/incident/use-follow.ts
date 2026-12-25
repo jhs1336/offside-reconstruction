@@ -6,20 +6,19 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getTrackGround, type TrackGroundRecord } from '../../ground/ground-api';
-import { finished, projectOf, startTracking, type JobProgress, type TrackingPart } from '../../projects/projects-api';
-import { overallProgress } from '../../video/camera-track-api';
+import { activeJobs, cancelJob, finished, projectOf, startTracking, Stopped, type Job, type TrackingPart } from '../../projects/projects-api';
+import { overallProgress, stageText } from '../../video/camera-track-api';
 import { tracksVersion } from '../../video/player-tracks-api';
 import { useBallTrack } from '../../video/use-ball-track';
 import { useCameraTrack } from '../../video/use-camera-track';
 import { usePlayerTracks } from '../../video/use-player-tracks';
 import { messageOf } from '../format';
+import { useKept } from '../keep';
 import { attempt, getPipeline, PARTS, partsToDo, PART_LABEL, stageIn, type Part, type Pipeline } from './plan';
+import { JUST_STARTED, runOf, type Run } from './run';
 import { useMomentScan } from './use-moment-scan';
 
-interface Progress {
-  readonly value: number;
-  readonly max: number;
-}
+const FOLLOWED = ['camera', 'tracks', 'places', 'ball'] as const;
 
 export function useFollow({ incidentId, videoId, pts, frame, version, calibration, checkMoment, followPlay, onChange }: {
   readonly incidentId: string;
@@ -78,34 +77,43 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   const [asked, setAsked] = useState(false);
   /** What this has started and waits for, how far the backend says it is, and what went wrong. */
   const [making, setMaking] = useState<readonly Part[]>([]);
-  const [jobs, setJobs] = useState<Partial<Record<Part, JobProgress | null>>>({});
+  const [jobs, setJobs] = useState<Partial<Record<Part, Job | null>>>({});
   const [problems, setProblems] = useState<Partial<Record<Part, string>>>({});
+  /** The user stopped it: nothing more starts by itself until they go on with it, on this incident. */
+  const [held, keepHeld] = useKept(`held.${incidentId}`, false);
   const state = { camera: camera.status?.state, tracks: people.status?.state, ball: ball.status?.state };
   const loaded = state.camera !== undefined && state.tracks !== undefined && state.ball !== undefined;
   const running: Part | null =
     state.camera === 'running' ? 'camera' : state.tracks === 'running' ? 'tracks' : state.ball === 'running' ? 'ball' : moment.running ? 'moment' : (making[0] ?? null);
   const todo = partsToDo(plan, tried, calibration, running);
-  const next = !loaded || !fresh || running !== null || videoId === null ? null
+  const next = held || !loaded || !fresh || running !== null || videoId === null ? null
     // Where everyone ran takes a moment and needs nothing new: always.
     : (todo.find((p) => asked || (p === 'places' ? !todo.includes('camera') && !todo.includes('tracks') : p === 'moment' ? checkMoment : followPlay)) ?? null);
 
   const reload = { camera: camera.reload, tracks: people.reload, ball: ball.reload, places: async () => setPlaces((await getTrackGround(incidentId)).record) };
   const leaving = useRef<AbortController | null>(null);
+  /** Jobs this page waits for. */
+  const waiting = useRef(new Set<string>());
   useEffect(() => {
     const controller = new AbortController();
     leaving.current = controller;
     return () => controller.abort();
   }, [incidentId]);
-  /** Have one part made in the background, and read it once it is there. */
-  const follow = async (part: TrackingPart, useSaved = true) => {
+  /** It was not made, and nothing is wrong with it: it is still to do. */
+  const again = (part: Part) => setTried((t) => new Set([...t].filter((a) => !a.startsWith(`${part}|`))));
+  /** Have one part made in the background, and read it once it is there. `under`: the job that makes it already. */
+  const follow = async (part: TrackingPart, useSaved = true, under?: Job) => {
     const signal = leaving.current?.signal;
     setMaking((m) => [...m, part]);
     setProblems((p) => ({ ...p, [part]: undefined }));
     try {
-      const job = await startTracking(await projectOf(incidentId), { parts: [part], use_saved: useSaved });
-      await finished(job, { onPoll: (j) => setJobs((all) => ({ ...all, [part]: j.progress })), signal });
+      const job = under ?? (await startTracking(await projectOf(incidentId), { parts: [part], use_saved: useSaved }));
+      waiting.current.add(job.id);
+      await finished(job, { onPoll: (j) => setJobs((all) => ({ ...all, [part]: j })), signal });
     } catch (err) {
-      if (!signal?.aborted) setProblems((p) => ({ ...p, [part]: messageOf(err) }));
+      if (signal?.aborted) return;
+      if (err instanceof Stopped) again(part);
+      else setProblems((p) => ({ ...p, [part]: messageOf(err) }));
     }
     // Before it counts as made: what comes next is decided from what is there.
     if (!signal?.aborted) await reload[part]().catch(() => undefined);
@@ -127,6 +135,16 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   useEffect(() => {
     latest.current = { begin, plan, follow };
   });
+  // Opened again while a part is being made: its job is waited for like one of this page's own.
+  useEffect(() => {
+    const controller = new AbortController();
+    activeJobs(incidentId, controller.signal).then((all) => {
+      const job = all.find((j) => j.kind === 'tracking' && j.state === 'running');
+      const part = FOLLOWED.find((p) => p === job?.stage_id);
+      if (job && part && !waiting.current.has(job.id)) void latest.current.follow(part, true, job);
+    }, () => undefined);
+    return () => controller.abort();
+  }, [incidentId]);
   useEffect(() => {
     if (next === null) return;
     const stage = stageIn(latest.current.plan, next);
@@ -156,33 +174,47 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
     if (videoId !== null) await latest.current.follow('camera', false);
   }, [videoId]);
 
-  let progress: Progress | null = null;
+  let run: Run = JUST_STARTED;
   const job = running === null ? null : (jobs[running] ?? null);
-  // Without a job of this page's own, the page was opened while it ran.
-  const cameraAt = job !== null ? { stage: job.part ?? '', done: job.done, total: job.total } : (cameraStatus?.progress ?? null);
-  if (running === 'camera' && cameraAt !== null) progress = { value: overallProgress(cameraAt) * 100, max: 100 };
-  else if (running === 'moment') progress = moment.progress;
-  else if (running === 'tracks' || running === 'ball') {
-    const p = job ?? (running === 'tracks' ? people : ball).status?.progress;
-    if (p) progress = { value: p.done, max: p.total };
+  if (running === 'moment') {
+    run = { share: moment.share, since: moment.since, from: null, detail: moment.detail, canStop: moment.running, stopping: moment.stopping };
+  } else if (running !== null) {
+    // Without a job, something else started it (the developer tools): it can be watched, not stopped.
+    const p = job?.progress ?? (running === 'places' ? null : { camera, tracks: people, ball }[running].status?.progress) ?? null;
+    let share: number | null = null;
+    let detail: string | null = null;
+    const onCamera = (at: { readonly done: number; readonly total: number }, stage: string | null | undefined) => overallProgress({ stage: stage ?? 'queued', done: at.done, total: at.total });
+    if (p !== null && running === 'camera') {
+      const stage = (job === null ? cameraStatus?.progress?.stage : job.progress?.part) ?? 'queued';
+      share = onCamera(p, stage);
+      detail = stageText(stage);
+    } else if (p !== null && p.total > 1) {
+      share = p.done / p.total;
+      detail = `Frame ${p.done} of ${p.total}`;
+    }
+    run = job === null ? { ...JUST_STARTED, share, detail } : runOf(job, running === 'camera' ? (at) => onCamera(at, at.part) : undefined, detail);
   }
+  /** The backend remembers a part that was stopped as one that failed. */
+  const wrong = (error: string | null | undefined) => (error === new Stopped().message ? null : error);
   const failures: Readonly<Record<Part, string | null | undefined>> = {
     moment: moment.error,
-    camera: problems.camera ?? camera.error ?? (state.camera === 'failed' ? cameraStatus?.error : null),
-    tracks: problems.tracks ?? people.error ?? people.status?.error,
+    camera: problems.camera ?? camera.error ?? (state.camera === 'failed' ? wrong(cameraStatus?.error) : null),
+    tracks: problems.tracks ?? people.error ?? wrong(people.status?.error),
     places: problems.places,
-    ball: problems.ball ?? ball.error ?? ball.status?.error,
+    ball: problems.ball ?? ball.error ?? wrong(ball.status?.error),
   };
-  const failed = (['camera', 'tracks', 'places', 'ball'] as const).find((p) => failures[p] && ['missing', 'outdated'].includes(stageIn(plan, p)?.state ?? '')) ?? null;
+  const failed = FOLLOWED.find((p) => failures[p] && ['missing', 'outdated'].includes(stageIn(plan, p)?.state ?? '')) ?? null;
   /** Everything that was tried and is still not there, the moment check too. */
   const notMade = PARTS.flatMap((p) => (failures[p] && p !== running && !todo.includes(p) && ['missing', 'outdated'].includes(stageIn(plan, p)?.state ?? '') ? [{ part: p, message: failures[p]! }] : []));
   const result = places?.result ?? null;
   return {
     plan,
-    running: running === null ? null : { part: running, label: PART_LABEL[running], after: todo.filter((p) => p !== running && (p !== 'moment' || checkMoment)), progress },
+    running: running === null ? null : { part: running, label: PART_LABEL[running], after: todo.filter((p) => p !== running && (p !== 'moment' || checkMoment)), run },
     /** What is still to be made after that, in order, whether or not it may start yet. */
     todo: todo.filter((p) => p !== running),
     asked,
+    /** Stopped by the user, with something still to be made. */
+    held: held && running === null && todo.length > 0,
     failed: notMade,
     /** Everyone followed through the seconds around, as saved. */
     tracks: people.status?.record ?? null,
@@ -196,6 +228,21 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
     start: () => {
       setTried(new Set());
       setAsked(true);
+      keepHeld(() => false);
+    },
+    /** Stop what runs. `hold`: and start nothing after it, until the user goes on with it. */
+    stop: async (hold = true) => {
+      if (running === null) return;
+      // On a finished incident nothing starts by itself anyway.
+      if (hold) keepHeld(() => checkMoment || followPlay);
+      setAsked(false);
+      if (running === 'moment') {
+        again('moment');
+        await moment.stop();
+      } else if (job !== null) {
+        const stopping = await cancelJob(job.id).catch(() => null);
+        if (stopping !== null) setJobs((all) => (all[running] ? { ...all, [running]: stopping } : all));
+      }
     },
     /** The jobs themselves, with everything each has saved. */
     jobs: { camera, people, ball },

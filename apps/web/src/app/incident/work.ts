@@ -9,7 +9,7 @@ import type { AttackerMargin, EligiblePart, OpponentPosition } from '../../offsi
 import { cameraSide, scenePitch, sceneFigures, worldBodies } from '../../scene/incident-scene';
 import { systemBoundary } from '../../scene/offside-scene';
 import { BALL_KEY } from '../../selection/selection';
-import type { ScenePerson } from '../../selection/selection-api';
+import type { OffsideSelection, ScenePerson } from '../../selection/selection-api';
 import type { TeamId } from '../../teams/teams-api';
 import { sentence } from '../format';
 import { useKept } from '../keep';
@@ -26,11 +26,15 @@ import { othersOf } from './distances';
 import type { FlightKind } from './flight-path';
 import { useFlight } from './use-flight';
 import { useFollow } from './use-follow';
-import { useIncident } from './use-incident';
+import { bodySeconds, useIncident } from './use-incident';
 import { usePitch } from './use-pitch';
 import { useReferees } from './use-referees';
 import { VIEWS, type View } from './views';
 import type { Line3d } from './World';
+
+/** How many bodies there will be. */
+const bodiesOf = (selection: OffsideSelection | null, who: BodyPeople) =>
+  (who === 'all' ? selection?.people.filter((p) => p.origin === 'detection') : selection?.members.filter((m) => m.role !== null))?.length ?? 0;
 
 export const LINE_COLOURS = [['Amber', '#ffb224'], ['Red', '#ff5c4d'], ['Cyan', '#3dd3e8'], ['White', '#ffffff']] as const;
 export interface Display {
@@ -208,8 +212,7 @@ export function useWork(id: string, routeStep: StepId | null) {
     if (due.ifNeeded && bodiesState === 'done') return;
     // The first bodies of this incident are flown into when they are there, and so is its line.
     keepProgress((k) => ({ ...k, skippedBodies: false, flights: anyMade ? k.flights : ['bodies', 'offside'] }));
-    const count = due.who === 'all' ? (selection?.people.filter((p) => p.origin === 'detection').length ?? 0) : (selection?.members.filter((m) => m.role !== null).length ?? 0);
-    void build(due.approach, due.who, count, due.approach === 'hybrid' ? due.frames : 0);
+    void build(due.approach, due.who, bodiesOf(selection, due.who), due.approach === 'hybrid' ? due.frames : 0);
   }, [due, bodiesState, anyMade, build, selection, keepProgress]);
   const has3d = data.scene.scene !== null && (progress.bodies || kept.skippedBodies) && at >= stepIndex('teams') && !(building && data.bodies.made.length === 0);
 
@@ -319,6 +322,15 @@ export function useWork(id: string, routeStep: StepId | null) {
     /** Rebuild the bodies, as soon as nothing they rest on is still being made. */
     rebuild: (approach: BodyApproach, who: BodyPeople = 'all') => setQueued({ approach, who, frames: bodyFrames, ifNeeded: false }),
     queued: queued !== null,
+    /** Seconds the rebuild that is lined up usually takes. */
+    queuedUsual: queued === null ? null : bodySeconds(queued.approach, bodiesOf(selection, queued.who), queued.approach === 'hybrid' ? queued.frames : 0),
+    /** Stop something that runs, and what was to come after it. */
+    stop: (what: string) => {
+      if (what === data.job?.id) return void data.stopJob();
+      setQueued(null);
+      // Looked at for the pitch alone: following the play has not begun.
+      void follow.stop(!pitch.lookingAround);
+    },
     cancelRebuild: () => setQueued(null),
     /** Frames either side the bodies are fitted over too. */
     bodyFrames,

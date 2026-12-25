@@ -26,8 +26,10 @@ measured.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from typing import Protocol
 
 import numpy as np
@@ -62,7 +64,19 @@ class BodyEstimator(Protocol):
     def info(self) -> BodyModelInfo: ...
 
     def estimate(self, image_rgb: np.ndarray, intrinsics: np.ndarray, requests: list[BodyRequest],
-                 settings: PromptSettings) -> list[BodyEstimate]: ...
+                 settings: PromptSettings, progress: Callable[[int, int], None] | None = None) -> list[BodyEstimate]: ...
+
+
+#: Told how far a reconstruction is: the part in hand (``loading`` the body
+#: model, estimating the ``bodies``, ``fitting`` them to the image and the
+#: pitch), and how much of it is done, of how much. What it raises stops the
+#: work there.
+Progress = Callable[[str, int, int], None]
+
+
+def part_of(progress: Progress | None, part: str) -> Callable[[int, int], None] | None:
+    """``progress`` for one part."""
+    return None if progress is None else partial(progress, part)
 
 
 @dataclass(frozen=True)
@@ -146,9 +160,11 @@ class Estimated:
 
 
 def estimate(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], estimator: BodyEstimator,
-             settings: AppearanceSettings = AppearanceSettings()) -> Estimated:
+             settings: AppearanceSettings = AppearanceSettings(), progress: Progress | None = None) -> Estimated:
     """Steps 1-3 (inputs, prompts, body), shared by every approach that
     starts from the body model. Raises what the estimator raises."""
+    if progress is not None:
+        progress("loading", 0, 1)
     estimator.load()
     skipped = [SkippedPerson(key=p.key, reason=f"shorter than {MIN_BOX_HEIGHT:.0f} px in the frame")
                for p in people if p.box[3] - p.box[1] < MIN_BOX_HEIGHT]
@@ -157,7 +173,8 @@ def estimate(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], e
     boxes = np.array([p.box for p in people], np.float64).reshape(-1, 4)
     refined = refine_masks(boxes, [p.mask for p in people])
     requests = model_requests(frame, people, refined, settings)
-    estimates = estimator.estimate(frame.image, camera.intrinsic_matrix, requests, settings.prompts) if people else []
+    estimates = estimator.estimate(frame.image, camera.intrinsic_matrix, requests, settings.prompts,
+                                   progress=part_of(progress, "bodies")) if people else []
     return Estimated(people=people, skipped=skipped, frame=frame, boxes=boxes, refined=refined, requests=requests,
                      estimates=estimates, faces=np.asarray(estimator.faces, np.int64), info=estimator.info())
 
@@ -171,12 +188,13 @@ def prompt_info(settings: PromptSettings, info: BodyModelInfo, landmark_model: s
 
 
 def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], estimator: BodyEstimator,
-                settings: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None) -> AppearanceResult:
+                settings: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None,
+                progress: Progress | None = None) -> AppearanceResult:
     """Approach A for one frame (see the module docstring). Raises what the
     estimator raises when it cannot run (``sam3d.BodyModelUnavailable``)."""
     start = time.perf_counter()
     h, w = image_rgb.shape[:2]
-    est_all = estimate(image_rgb, camera, people, estimator, settings)
+    est_all = estimate(image_rgb, camera, people, estimator, settings, progress)
     people, skipped, refined, requests, estimates = (est_all.people, est_all.skipped, est_all.refined,
                                                      est_all.requests, est_all.estimates)
     faces, info = est_all.faces, est_all.info

@@ -4,24 +4,29 @@
  */
 import type { StepId } from '../route';
 import { PART_LABEL, type Part } from './plan';
+import { JUST_STARTED, timeLeft, type Run } from './run';
+import type { JobId, Making } from './use-incident';
 
-export type JobId = 'detect' | 'feet' | 'bodies';
 /** Everything the list is worked out from. */
 export interface Situation {
   readonly step: StepId;
   /** The part of following the play that is running, and how far it is. */
   readonly part: Part | null;
-  readonly progress: { readonly value: number; readonly max: number } | null;
+  readonly run: Run;
   /** Parts still to be made after it, in order. */
   readonly todo: readonly Part[];
   /** They start by themselves: the video is open, and there is no answer yet or the user asked for them. */
   readonly byItself: boolean;
   /** What following the play cannot start without, when that is not there. */
   readonly missing: 'people' | 'feet' | null;
-  readonly job: { readonly id: JobId; readonly label: string; readonly usual?: string } | null;
+  readonly job: Making | null;
   /** The pitch is being fitted for the first time, or looked at again with the frames around it. */
   readonly pitch: 'fitting' | 'around' | null;
   readonly bodiesQueued: boolean;
+  /** Seconds they usually take. */
+  readonly bodiesUsual: number | null;
+  /** The user stopped it: nothing starts until they go on with it. */
+  readonly held: boolean;
   /** Parts that were tried and did not work. */
   readonly failed: readonly { readonly part: Part; readonly message: string }[];
 }
@@ -31,7 +36,7 @@ export interface Doing {
   readonly label: string;
   /** What it gives. */
   readonly why: string;
-  readonly progress: { readonly value: number; readonly max: number } | null;
+  readonly run: Run;
   /** Seconds it usually takes. */
   readonly usual: number | null;
   /** The step that shows it itself. */
@@ -49,6 +54,8 @@ export interface Activity {
   readonly now: readonly Doing[];
   readonly next: readonly Next[];
   readonly failed: readonly { readonly id: string; readonly label: string; readonly message: string }[];
+  /** Stopped by the user, with something left to make. */
+  readonly held: boolean;
   /** Whether the open step has to wait. */
   readonly verdict: { readonly wait: boolean; readonly title: string; readonly text: string };
   /** What happens to all this when the incident is left (null: nothing is running). */
@@ -100,23 +107,31 @@ function verdictOf(s: Situation): Activity['verdict'] {
 /** Null: nothing is running and nothing is lined up. */
 export function activityOf(s: Situation): Activity | null {
   const now: Doing[] = [];
-  if (s.pitch === 'fitting') now.push({ id: 'pitch', label: 'Finding the pitch lines', why: 'Everything after it stands on the pitch.', progress: null, usual: null, shownOn: 'pitch' });
-  if (s.job !== null) now.push({ id: s.job.id, label: s.job.label, why: JOB_WHY[s.job.id], progress: null, usual: Number(s.job.usual) || null, shownOn: JOB_STEP[s.job.id] });
-  if (s.part !== null) now.push({ id: s.part, label: PART_LABEL[s.part], why: s.pitch === 'around' ? 'A second look at the pitch, from the frames around this one.' : WHY[s.part], progress: s.progress, usual: USUAL[s.part], shownOn: s.pitch === 'around' && s.part === 'camera' ? 'pitch' : undefined });
+  if (s.pitch === 'fitting') now.push({ id: 'pitch', label: 'Finding the pitch lines', why: 'Everything after it stands on the pitch.', run: JUST_STARTED, usual: null, shownOn: 'pitch' });
+  if (s.job !== null) now.push({ id: s.job.id, label: s.job.label, why: JOB_WHY[s.job.id], run: s.job.run, usual: s.job.usual, shownOn: JOB_STEP[s.job.id] });
+  if (s.part !== null) now.push({ id: s.part, label: PART_LABEL[s.part], why: s.pitch === 'around' ? 'A second look at the pitch, from the frames around this one.' : WHY[s.part], run: s.run, usual: USUAL[s.part], shownOn: s.pitch === 'around' && s.part === 'camera' ? 'pitch' : undefined });
   const early = s.step === 'moment' || s.step === 'pitch';
   const held = early ? 'Starts when you go on to Players' : s.missing === 'people' ? 'Starts when everyone has been found' : s.missing === 'feet' ? 'Starts when it is known where everyone stands' : null;
-  const next: Next[] = !s.byItself ? [] : s.todo.map((p) => ({ id: p, label: PART_LABEL[p], why: WHY[p], usual: USUAL[p], when: p === 'moment' ? null : held }));
-  if (s.bodiesQueued) next.push({ id: 'bodies', label: 'Rebuilding everyone in 3D', why: JOB_WHY.bodies, usual: null, when: null });
+  const next: Next[] = !s.byItself ? [] : s.todo.map((p) => ({ id: p, label: PART_LABEL[p], why: WHY[p], usual: USUAL[p], when: s.held ? 'Not made yet' : p === 'moment' ? null : held }));
+  if (s.bodiesQueued) next.push({ id: 'bodies', label: 'Rebuilding everyone in 3D', why: JOB_WHY.bodies, usual: s.bodiesUsual, when: null });
   const failed = s.failed.map((f) => ({ id: f.part, label: PART_LABEL[f.part], message: f.message }));
   const idle = now.length === 0 && !next.some((n) => n.when === null);
-  if (idle && failed.length === 0) return null;
+  const stopped = s.held && next.length > 0;
+  if (idle && failed.length === 0 && !stopped) return null;
   return {
-    now, next, failed,
-    verdict: idle ? { wait: false, title: 'Nothing is running', text: 'You can go on without what did not work, or try it again.' } : verdictOf(s),
+    now, next, failed, held: stopped && idle,
+    verdict: idle && stopped ? { wait: false, title: 'Stopped', text: 'Nothing more starts by itself until you continue. You can go on without it, but who is in the air and how high the ball is may then not be known.' } : idle ? { wait: false, title: 'Nothing is running', text: 'You can go on without what did not work, or try it again.' } : verdictOf(s),
     leaving: idle ? null : s.pitch !== null
       ? 'You can look at other steps, but the pitch is only saved when you go on from here.'
       : next.length > 0
       ? 'You can move between the steps. If you leave this incident, what is running finishes and the rest starts when you come back.'
       : 'You can move between the steps, or leave this incident: it finishes by itself.',
   };
+}
+
+/** Seconds until all of it is done, one after another (null: not known, or it waits for the user). */
+export function allLeft({ now, next }: Pick<Activity, 'now' | 'next'>, at: number): number | null {
+  if (next.length === 0 || next.some((n) => n.when !== null)) return null;
+  const left = [...now.map((d) => timeLeft(d.run, d.usual, at)), ...next.map((n) => n.usual)];
+  return left.some((s) => s === null) ? null : left.reduce<number>((sum, s) => sum + s!, 0);
 }

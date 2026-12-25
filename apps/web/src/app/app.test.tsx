@@ -39,12 +39,13 @@ let have: {
   /** The recording camera is known: the 3D can be flown into. */
   camera: boolean;
   /** Stages that are not simply there or missing. */
-  stages: Partial<Record<string, { state: string; reason: string }>>;
+  stages: Partial<Record<string, { state?: string; reason?: string; warnings?: string[] }>>;
   /** det_003 is a referee to those who follow them, though this frame has a player. */
   referee: boolean;
   suggested: { scan_id: string; touch_id: string; frame_index: number; offset: number; confidence: number } | null;
 };
 let calls: string[];
+const JOB = { id: 'job_1', kind: 'tracking', state: 'running', cancelling: false, stage: null, stage_id: null, stage_started_at: null, done: 0, total: 1, progress: null as object | null, first_progress: null, first_progress_at: null, error: null, result_url: '' };
 
 const NEEDS: Record<string, string[]> = { places: ['camera', 'tracks'], bodies: ['people', 'pitch'] };
 const pipeline = () => {
@@ -53,7 +54,7 @@ const pipeline = () => {
   return {
     incident_id: ID, suggested_moment: have.suggested,
     stages: ['moment', 'pitch', 'people', 'teams', 'feet', 'camera', 'tracks', 'places', 'ball', 'landmarks', 'bodies'].map((id) => ({
-      id, state: done(id) ? 'done' : 'missing', reason: null, needs: (NEEDS[id] ?? []).filter((n) => !done(n)), people: [], made_at: done(id) ? `${id} made` : null, ...have.stages[id],
+      id, state: done(id) ? 'done' : 'missing', reason: null, needs: (NEEDS[id] ?? []).filter((n) => !done(n)), people: [], made_at: done(id) ? `${id} made` : null, warnings: [], ...have.stages[id],
     })),
   };
 };
@@ -94,7 +95,7 @@ const scene = () => ({
 
 function answer(method: string, url: string, body: { parts?: string[] } = {}): [number, unknown] {
   const at = url.replace(`/api/incidents/${ID}`, '~').replace('/api/projects/prj_1', '^').split('?')[0];
-  const job = { id: 'job_1', state: 'done', stage: null, done: 1, total: 1, error: null };
+  const job = { ...JOB, state: 'done' };
   const jobs: Record<string, [string, object]> = {
     '~/camera-track': ['camera', { track: { status: 'ok' } }],
     '~/player-tracks': ['tracks', { incident_frame_index: 312, result: { frames: [], observations: have.referee ? [{ track_id: 1, frame_index: 312, detection: { box: BOX } }] : [], tracks: [{ track_id: 1, observations: 150, class_votes: { referee: 80, player: 40 } }] } }],
@@ -118,6 +119,7 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
   }
   if (jobs[at]) return [200, followed(...jobs[at])];
   switch (at) {
+    case '/api/jobs': return [200, []];
     case '/api/dev/session': return [200, { open: true }];
     case '/api/calibration/template': return [200, TEMPLATE];
     case '~/pipeline': return [200, pipeline()];
@@ -267,7 +269,7 @@ describe('everything we can find out', () => {
     const real = fetch;
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       if (!String(init?.body).includes('"camera"')) return real(input, init);
-      return { ok: true, status: 202, statusText: '', json: async () => ({ id: 'job_1', state: 'failed', stage: null, done: 0, total: 1, progress: null, error: 'No model here.' }) };
+      return { ok: true, status: 202, statusText: '', json: async () => ({ ...JOB, state: 'failed', error: 'No model here.' }) };
     }));
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/players`);
@@ -303,6 +305,80 @@ describe('everything we can find out', () => {
     expect(screen.getByRole('button', { name: 'Moment, worth a look' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Mine is right' }));
     await waitFor(() => expect(screen.queryByText(/3 frames earlier/)).not.toBeInTheDocument());
+  });
+});
+
+describe('something that runs', () => {
+  /** One job that goes on until it is stopped, in place of the ones that are done at once. */
+  let running: (typeof JOB & Record<string, unknown>) | null;
+  const jobs = (more: object, listed = false) => {
+    running = listed ? { ...JOB, ...more } : null;
+    const real = fetch;
+    const say = (body: unknown) => ({ ok: true, status: 200, statusText: '', json: async () => body });
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/tracking') && init?.method === 'POST' && running === null) {
+        calls.push(`POST ^/tracking ${JSON.parse(String(init.body)).parts}`);
+        return say((running = { ...JOB, ...more }));
+      }
+      if (url.startsWith('/api/jobs?')) return say(running?.state === 'running' ? [running] : []);
+      if (url === '/api/jobs/job_1/cancel') {
+        calls.push('POST cancel');
+        running = { ...running!, state: 'cancelled' };
+        return say({ ...running, state: 'running', cancelling: true });
+      }
+      return url === '/api/jobs/job_1' ? say(running) : real(input, init);
+    }));
+  };
+  const bar = () => screen.findByRole('region', { name: 'What is running' });
+  const tracking = () => calls.filter((c) => c.startsWith('POST ^/tracking'));
+
+  it('says how far it is, and once stopped starts nothing more until asked', async () => {
+    have = { ...have, bodies: 'none', video: true, made: ['moment'] };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    localStorage.setItem('offside.activity', 'true');
+    jobs({ stage_id: 'camera', progress: { done: 1, total: 2, part: 'keyframes', share: null } });
+    const page = open(`#/incident/${ID}/players`);
+    const stop = await within(await bar()).findByRole('button', { name: 'Stop' });
+    expect(await bar()).toHaveTextContent('Calibrating keyframes');
+    expect(await bar()).toHaveTextContent(/about \d+ s left/);
+    expect(within(await bar()).getByRole('progressbar')).toHaveValue(0.675);
+    fireEvent.click(stop);
+    expect(await within(await bar()).findByRole('button', { name: 'Stop' })).toBeDisabled();
+    await waitFor(async () => expect(await bar()).toHaveTextContent('Nothing more starts by itself until you continue'), { timeout: 3000 });
+    expect(await bar()).not.toHaveTextContent('did not work');
+    expect(tracking()).toEqual(['POST ^/tracking camera']);
+    // Still so when the page is opened again.
+    page.unmount();
+    open(`#/incident/${ID}/players`);
+    fireEvent.click(await within(await bar()).findByRole('button', { name: 'Continue' }));
+    await waitFor(() => expect(have.made).toEqual(['moment', 'camera', 'tracks', 'places', 'ball']));
+  });
+
+  it('is found again when the page is opened while the bodies are being made, and can be stopped', async () => {
+    have = { ...have, video: true };
+    jobs({ kind: 'reconstruction', stage: 'Rebuilding everyone in 3D', stage_id: 'bodies', result_url: '/x/bodies?approach=hybrid', progress: { done: 7, total: 14, part: 'bodies', share: 0.35 } }, true);
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 5 }));
+    open(`#/incident/${ID}/bodies`);
+    await within(right()).findByText('Rebuilding everyone in 3D');
+    expect(right()).toHaveTextContent('Estimating the bodies');
+    fireEvent.click(within(right()).getByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(within(right()).queryByText('Rebuilding everyone in 3D')).not.toBeInTheDocument(), { timeout: 3000 });
+    expect(calls).toContain('POST cancel');
+    // Those made before are still there, and nothing went wrong.
+    expect(right()).not.toHaveTextContent('The bodies were not made');
+    expect(screen.getByRole('button', { name: 'Continue to Offside' })).toBeEnabled();
+  });
+
+  it('leaves the warnings the user can do something about with the answer, and no others', async () => {
+    have = { ...have, stages: {
+      teams: { warnings: ['The two kits found are much alike: perhaps only one team is in view.', "1 goalkeeper without a team: a goalkeeper's kit matches neither team, so set it by hand."] },
+      pitch: { warnings: ['Some of the markings the network recognised do not line up with the fit.'] },
+    } };
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click(await within(right()).findByText('Warnings'));
+    expect(right()).toHaveTextContent('Teams: The two kits look much alike. Check who is in which team.');
+    expect(right()).not.toHaveTextContent(/markings|goalkeeper without/);
   });
 });
 
@@ -505,7 +581,7 @@ describe('what is running', () => {
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/players`);
     const bar = await screen.findByRole('region', { name: 'What is running' });
-    await waitFor(() => expect(bar).toHaveTextContent('Following the camera3 after this'));
+    await waitFor(() => expect(bar).toHaveTextContent(/^Following the camera ?about 1 min left, 3 after this/));
     fireEvent.click(within(bar).getByRole('button'));
     expect(bar).toHaveTextContent('No need to wait here');
     expect(within(bar).getAllByRole('listitem').map((l) => (l.querySelector('p') ?? l).firstChild!.textContent)).toEqual(['Following the camera', 'Following the players', 'Working out where everyone ran', 'Following the ball']);

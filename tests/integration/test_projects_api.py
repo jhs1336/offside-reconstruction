@@ -329,6 +329,42 @@ def test_a_deleted_project_can_be_put_back(api: TestClient, incident: dict) -> N
 
 
 @needs_ffmpeg
+def test_a_rebuild_says_how_far_it_is_and_stops_inside_the_body_model(api: TestClient, incident: dict) -> None:
+    url = _calibrated_and_detected(api, incident)
+    half, go, passes = threading.Event(), threading.Event(), []
+
+    class Slow(PosableBox):
+        def estimate(self, image_rgb, intrinsics, requests, settings, progress=None):
+            for n in range(1, 5):
+                progress(n, 4)
+                passes.append(n)
+                if n == 2:
+                    half.set()
+                    assert go.wait(30)
+            return super().estimate(image_rgb, intrinsics, requests, settings)
+
+    api.app.state.bodies = BodyService(factory=Slow)
+    try:
+        response = api.post(f"{url}/reconstruction")
+        assert half.wait(30)
+        job = api.get(f"/api/jobs/{response.json()['id']}").json()
+        assert (job["stage_id"], job["stage"], job["done"]) == ("bodies", "Rebuilding everyone in 3D", 3)
+        assert job["progress"] == {"done": 2, "total": 4, "part": "bodies", "share": pytest.approx(0.175)}
+        assert job["first_progress"]["done"] == 1 and job["first_progress_at"] >= job["stage_started_at"]
+        assert api.post(f"/api/jobs/{job['id']}/cancel").json()["cancelling"]
+    finally:
+        go.set()
+    job = _ended(api, response)
+    assert job["state"] == "cancelled" and job["error"] is None and passes == [1, 2]
+    # What it rests on was made and stays; there are no bodies, and it can be asked for again.
+    stages = _stages(api.get(url).json())
+    assert stages["landmarks"] == "done" and stages["bodies"] == "missing"
+    api.app.state.bodies = BodyService(factory=PosableBox)
+    again = _ended(api, api.post(f"{url}/reconstruction"))
+    assert (again["state"], again["total"]) == ("done", 1)
+
+
+@needs_ffmpeg
 def test_cancelling_and_deleting_while_a_model_runs(api: TestClient, incident: dict) -> None:
     url = _project_of(api, incident)
     started, go, plain = threading.Event(), threading.Event(), api.detector

@@ -272,7 +272,7 @@ class ToyEstimator:
         return BodyModelInfo(name="toy", weights="none", licence="none", body_model="toy", device="cpu",
                              vertices=75, faces=4, uses_mask=False, max_clicks=0)
 
-    def estimate(self, image, K, requests, settings):
+    def estimate(self, image, K, requests, settings, progress=None):
         out = []
         for (camera, truth, est, v_cam, t) in self.scenes[:len(requests)]:
             v = v_cam + t
@@ -328,6 +328,26 @@ def test_reconstruct_a_frame():
     FrameHybrid.model_validate_json(bodies.model_dump_json())
     _, meshes, faces = read_glb(write_glb(result.meshes, result.faces))
     assert set(meshes) == {"det_000", "det_001"} and faces.shape == (4, 3)
+
+
+def test_the_fit_says_how_far_it_is_and_can_be_stopped():
+    scenes = [_scene(truth_pose=(0.3, 0.0), size=0.9)]
+    camera, truth, est, v_cam, t = scenes[0]
+    target, _ = _target(camera, truth, est, v_cam, t)
+    told = []
+    plain = fit(lambda rows: est, camera, [target], HybridSettings()).people[0]
+    watched = fit(lambda rows: est, camera, [target], HybridSettings(), progress=lambda done, total: told.append(done / total))
+    assert told == sorted(told) and 0 < told[0] < 0.1 and told[-1] == 1.0
+    np.testing.assert_allclose(watched.people[0].vertices, plain.vertices)
+
+    class Stop(Exception):
+        pass
+
+    def stop(done, total):
+        raise Stop
+
+    with pytest.raises(Stop):
+        fit(lambda rows: est, camera, [target], HybridSettings(), progress=stop)
 
 
 def test_the_stored_similarity_rebuilds_the_mesh():

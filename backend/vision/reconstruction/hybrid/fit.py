@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -410,7 +411,7 @@ class _Batch:
         per = {k: (v.double() ** 2).sum(1).cpu().numpy() for k, v in r.items()}
         return [{k: float(per[k][i]) for k in TERMS} for i in range(self.N)]
 
-    def fit(self) -> tuple[torch.Tensor, int]:
+    def fit(self, told: Callable[[int], None] = lambda n: None) -> tuple[torch.Tensor, int]:
         P = torch.zeros((self.N, self.size), device=self.dev, requires_grad=True)
         opt = torch.optim.LBFGS([P], lr=1.0, max_iter=self.s.max_iterations, history_size=20,
                                 line_search_fn="strong_wolfe", tolerance_grad=1e-5, tolerance_change=1e-7)
@@ -421,12 +422,14 @@ class _Batch:
             e = sum((v ** 2).sum() for v in self.residuals(P).values())
             e.backward()
             count[0] += 1
+            told(count[0])
             return e
 
         opt.step(closure)
         return P.detach(), count[0]
 
-    def spreads(self, P: torch.Tensor) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def spreads(self, P: torch.Tensor, told: Callable[[int], None] = lambda n: None
+                ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Laplace one-sigma of the stature, of the pivot along its camera
         ray and of its horizontal position, per person: the inverse of
         ``J^T J`` from forward differences (one body evaluation per unknown)."""
@@ -439,6 +442,7 @@ class _Batch:
                 Q = P.clone()
                 Q[:, c] += steps[c]
                 J[:, :, c] = (torch.cat(list(self.residuals(Q).values()), 1).double() - r0) / steps[c]
+                told(c + 1)
         J = J.cpu().numpy()
         H = np.einsum("nri,nrj->nij", J, J) + np.eye(n) * 1e-9
         cov = np.linalg.inv(H)
@@ -461,13 +465,14 @@ def _is_oom(exc: BaseException) -> bool:
 
 
 def fit(make_body, camera: Camera, targets: list[FitTarget], settings: HybridSettings = HybridSettings(),
-        fallback_2d: list[np.ndarray] | None = None) -> FitResult:
+        fallback_2d: list[np.ndarray] | None = None, progress: Callable[[int, int], None] | None = None) -> FitResult:
     """Fit every person (see the module docstring). ``make_body(rows)``
     gives the ``PosableBodies`` of those people (row indices of
     ``targets``); ``fallback_2d`` is each person's start projection,
     canonical ``(26, 2)`` frame pixels, used where they have no 2D
     landmarks. People are fitted ``batch_size`` at a time, fewer if the
-    device runs out of memory."""
+    device runs out of memory. ``progress(done, total)`` is told after every
+    evaluation, in thousandths of the people; what it raises stops the fit."""
     start = time.perf_counter()
     fallback_2d = fallback_2d or [np.full((len(LANDMARKS), 2), np.nan)] * len(targets)
     out: list[PersonFit | None] = [None] * len(targets)
@@ -476,9 +481,14 @@ def fit(make_body, camera: Camera, targets: list[FitTarget], settings: HybridSet
     i = 0
     while i < len(targets):
         rows = list(range(i, min(i + size, len(targets))))
+
+        def told(share: float, before: int = i, people: int = len(rows)) -> None:
+            if progress is not None:
+                progress(round(1000 * (before + people * share)), 1000 * len(targets))
+
         try:
             fits, n = _fit_batch(make_body(rows), camera, [targets[r] for r in rows], settings,
-                                 [fallback_2d[r] for r in rows])
+                                 [fallback_2d[r] for r in rows], told)
         except Exception as exc:
             if not _is_oom(exc) or size == 1:
                 raise
@@ -491,19 +501,25 @@ def fit(make_body, camera: Camera, targets: list[FitTarget], settings: HybridSet
     return FitResult([f for f in out if f is not None], evaluations, time.perf_counter() - start)
 
 
+#: The solver's share of a batch's progress; the spreads are the rest.
+SOLVING = 0.7
+
+
 def _fit_batch(body: PosableBodies, camera: Camera, targets: list[FitTarget], settings: HybridSettings,
-               fallback_2d: list[np.ndarray]) -> tuple[list[PersonFit], int]:
+               fallback_2d: list[np.ndarray], told: Callable[[float], None] = lambda share: None
+               ) -> tuple[list[PersonFit], int]:
     b = _Batch(body, camera, targets, settings, fallback_2d)
     zero = torch.zeros((b.N, b.size), device=b.dev)
     e0 = b.energies(zero)
-    P, n = b.fit()
+    # The solver usually stops before its last iteration, and may need several evaluations for one.
+    P, n = b.fit(lambda k: told(SOLVING * min(1.0, k / settings.max_iterations)))
     e1 = b.energies(P)
     with torch.no_grad():
         V, KP, v, kp = b.world(P)
         V0, KP0, _, _ = b.world(zero, posed=(b.v0, b.k0))
         delta, w, l, tau = b.split(P)
         Rr = rotation_matrix(w)
-    sigmas = b.spreads(P) if settings.uncertainty else None
+    sigmas = b.spreads(P, lambda k: told(SOLVING + (1 - SOLVING) * k / b.size)) if settings.uncertainty else None
     if sigmas is not None:
         n += b.size
     Rcam = camera.rotation

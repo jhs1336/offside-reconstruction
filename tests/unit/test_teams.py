@@ -292,6 +292,27 @@ def test_a_track_that_switches_to_a_player_of_the_other_team_changes_team_part_w
     assert with_corrections(fixed, {}).member("1").team == swapped.team
 
 
+def test_nobody_tracked_gives_no_teams_and_a_warning() -> None:
+    colours = TrackColours()
+    colours.observe(0, paint([]), [])
+    result = colours.classify_tracks(tracking_of([[]], [[]]))
+    assert not result.members and not result.teams
+    assert any("Too few" in w for w in result.warnings)
+
+
+def test_tracks_without_readable_clothing_get_no_team_and_the_reason() -> None:
+    detections = [person("a", "player", 100), person("b", "player", 300)]
+    colours = TrackColours()
+    for f in range(4):
+        colours.observe(f, paint([]), detections)  # nothing but grass in their boxes
+    tracking = tracking_of([detections] * 4, [[1, 2]] * 4)
+    result = colours.classify_tracks(tracking, {"2": 1}, {"1": 0, "2": 1})
+    first, second = result.member("1"), result.member("2")
+    assert (first.team, first.reason, first.observations) == (None, "no_colour", 0)
+    assert (second.team, second.source) == (1, "corrected")  # set by hand: kept all the same
+    assert not result.teams and any("Too few" in w for w in result.warnings)
+
+
 # ------------------------------------------------------------ carrying over
 
 def test_frame_corrections_follow_the_new_detections() -> None:

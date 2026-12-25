@@ -103,6 +103,9 @@ class PipelineStage(_Model):
     #: The people the reason is about.
     people: list[str] = []
     made_at: datetime | None = None
+    #: Its record's warnings, of the parts that the user can correct
+    #: (``pitch``, ``people``, ``teams`` and ``feet``).
+    warnings: list[str] = []
 
 
 class SuggestedMoment(_Model):
@@ -338,9 +341,13 @@ def build(store: IncidentStore, videos: VideoStore, incident_id: str) -> Pipelin
 
     stages = [moment, pitch, people, teams, feet, camera, tracks, places, ball, landmarks, bodies]
     usable = {s.id for s in stages if s.state in ("done", "improvable")}
+    fit = calibration and (calibration.automatic or calibration.fit)
+    warnings = {stage: list(dict.fromkeys(made.warnings)) for stage, made in (
+        ("pitch", fit), ("people", detections and detections.result), ("teams", teams_record and teams_record.result),
+        ("feet", ground_record and ground_record.result)) if made}
     return Pipeline(incident_id=incident_id, suggested_moment=suggested,
-                    stages=[s.model_copy(update={"needs": [n for n in NEEDS.get(s.id, ()) if n not in usable]})
-                            for s in stages])
+                    stages=[s.model_copy(update={"needs": [n for n in NEEDS.get(s.id, ()) if n not in usable],
+                                                  "warnings": warnings.get(s.id, [])}) for s in stages])
 
 
 @router.get("/api/incidents/{incident_id}/pipeline")

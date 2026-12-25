@@ -256,7 +256,7 @@ class FakeEstimator:
         return BodyModelInfo(name="fake", weights="none", licence="none", body_model="box", device="cpu",
                              vertices=8, faces=12, uses_mask=True, max_clicks=4)
 
-    def estimate(self, image_rgb, intrinsics, requests, settings):
+    def estimate(self, image_rgb, intrinsics, requests, settings, progress=None):
         self.requests = requests
         np.testing.assert_allclose(intrinsics, self.camera.intrinsic_matrix)
         cam_v = _to_camera_frame(self.camera, self.verts, 0.75)

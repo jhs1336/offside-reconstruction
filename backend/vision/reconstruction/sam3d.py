@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import io
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -281,14 +282,23 @@ class SamBodyEstimator:
     # --- inference -------------------------------------------------------
 
     def estimate(self, image_rgb: np.ndarray, intrinsics: np.ndarray, requests: list[BodyRequest],
-                 settings: PromptSettings) -> list[BodyEstimate]:
+                 settings: PromptSettings, progress: Callable[[int, int], None] | None = None) -> list[BodyEstimate]:
+        """``progress(done, total)`` is told after every pass of the model, in
+        people times passes; what it raises stops the work there."""
         self.load()
+        passes = 1 + (min(settings.max_clicks, self.max_clicks) if settings.mode == "worst" else 0)
         out: list[BodyEstimate] = []
         size = self.batch_size
         start = 0
         while start < len(requests):
+            batch = requests[start:start + size]
+
+            def told(n: int, before: int = start, people: int = len(batch)) -> None:
+                if progress is not None:
+                    progress(before * passes + people * min(n, passes), len(requests) * passes)
+
             try:
-                out += self._estimate_batch(image_rgb, intrinsics, requests[start:start + size], settings)
+                out += self._estimate_batch(image_rgb, intrinsics, batch, settings, told)
             except Exception as exc:
                 if not _is_oom(exc):
                     raise
@@ -300,11 +310,12 @@ class SamBodyEstimator:
                 size = max(1, size // 2)  # fewer people at a time
                 log.warning("SAM 3D Body ran out of GPU memory; retrying %d people at a time.", size)
                 continue
+            told(passes)
             start += size
         return out
 
     def _estimate_batch(self, image_rgb, intrinsics, requests: list[BodyRequest],
-                        settings: PromptSettings) -> list[BodyEstimate]:
+                        settings: PromptSettings, told: Callable[[int], None]) -> list[BodyEstimate]:
         import torch
 
         from third_party.sam_3d_body.data.utils.prepare_batch import prepare_batch
@@ -326,6 +337,7 @@ class SamBodyEstimator:
             output = model.forward_step(batch, decoder_type="body")
             n = len(requests)
             final = [self._person(output["mhr"], i) for i in range(n)]
+            told(1)
             clicks: list[list[int]] = [[] for _ in range(n)]
             limit = min(settings.max_clicks, self.max_clicks)
             if settings.mode == "all" and self.max_clicks > 0:
@@ -337,7 +349,7 @@ class SamBodyEstimator:
                     final = [self._person(output["mhr"], i) for i in range(n)]
             elif settings.mode == "worst":
                 active = [not r.candidates.empty for r in requests]
-                for _ in range(limit):
+                for k_pass in range(limit):
                     added = False
                     for i, r in enumerate(requests):
                         if not active[i]:
@@ -356,6 +368,7 @@ class SamBodyEstimator:
                     for i in range(n):
                         if active[i]:
                             final[i] = self._person(output["mhr"], i)
+                    told(2 + k_pass)
             heights = self._rest_heights(model, final)
         return [BodyEstimate(vertices=f["vertices"], keypoints=f["keypoints"], keypoints_2d=f["keypoints_2d"],
                              rest_height_m=h, clicks=tuple(r.candidates.names[k] for k in c), params=f["params"],

@@ -10,7 +10,7 @@ function plan(states: Partial<Record<StageId, StageState>>, reasons: Partial<Rec
   const usable = (id: StageId) => state(id) === 'done' || state(id) === 'improvable';
   return {
     incident_id: 'inc', suggested_moment: null,
-    stages: IDS.map((id): Stage => ({ id, state: state(id), reason: reasons[id] ?? null, needs: (NEEDS[id] ?? []).filter((n) => !usable(n)), people: [], made_at: state(id) === 'missing' ? null : 't' })),
+    stages: IDS.map((id): Stage => ({ id, state: state(id), reason: reasons[id] ?? null, needs: (NEEDS[id] ?? []).filter((n) => !usable(n)), people: [], warnings: [], made_at: state(id) === 'missing' ? null : 't' })),
   };
 }
 const NONE: ReadonlySet<string> = new Set();

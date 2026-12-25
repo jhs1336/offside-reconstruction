@@ -132,6 +132,7 @@ Interactive API docs, with every route, are at `http://127.0.0.1:8000/docs` (Swa
 | --- | --- | --- |
 | `OFFSIDE_MEDIA_ROOTS` | `data/` | The folders videos may be opened from, separated by `;` |
 | `OFFSIDE_INCIDENTS_DIR` | `data/incidents/` | Where incidents and their results are saved |
+| `OFFSIDE_PROJECTS_DIR` | `data/projects/` | Where projects are saved |
 | `OFFSIDE_VIDEOS_DIR` | `data/videos/` | Where each video's ground settings and pass searches are saved |
 | `OFFSIDE_GROUND_POSE` | `rtmpose-l-halpe26` | The [ground positions](#ground-positions)' pose network; `synthpose-b` is the one used before |
 | `OFFSIDE_DEV_TOOLS_KEY` | none: off | Turns on the [developer tools](#developer-tools), and opens them. The only one that can also be in a `.env` file |
@@ -183,6 +184,33 @@ Every frame is addressed by its own timestamp (PTS), so videos with a variable f
 | `POST /api/incidents` | Save an incident: `{"video_id": ..., "pts": ...}` |
 | `GET /api/incidents`, `GET /api/incidents/{id}` | All incidents; one incident |
 | `POST /api/incidents/{id}/open` | Open the incident's video again, which tracking needs |
+
+### Projects and jobs
+
+A project is one video and the one moment of it that is analysed. Its routes go from a video to an offside margin in order; the moment is an incident, so every route under `/api/incidents/{id}` works on it too, to correct any part by hand.
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /api/projects` | Make a project: `{"name": ...}`, or `{"incident_id": ...}` for an incident that has none |
+| `GET /api/projects` | Every project, the newest first |
+| `GET /api/projects/{id}` | The project: its video, its moment, the state of each part and its jobs |
+| `DELETE /api/projects/{id}` | Delete it. Its moment, with everything made for it, goes to `data/incidents/.trash/`, from where the [developer tools](#developer-tools) can put it back. Its video stays, an uploaded one too |
+| `POST /api/projects/{id}/video` | A form with `path` (a video in an allowed folder, read where it is) or `file` (an upload, kept in `uploads/` in the first allowed folder). Its frames are then timed in the background: ready when `video.status` is |
+| `GET /api/projects/{id}/frames` | Every frame's timestamp, and where to get its picture |
+| `PUT /api/projects/{id}/moment` | Choose the frame the ball is played at: `{"pts": ...}`. Another frame starts afresh |
+| `POST /api/projects/{id}/calibration` | **Job.** Fit and save the pitch: `{"points": [...], "lines": [...]}`, or `{"method": "automatic", "points": []}` |
+| `POST /api/projects/{id}/detection` | **Job.** Find the people and the ball |
+| `POST /api/projects/{id}/tracking` | **Job.** Follow the camera, the players and the ball through the seconds around, and work out where everyone ran: who is in the air, and how high the ball is. Makes what is missing or out of date; `{"parts": ["camera", "tracks", "places", "ball"], "before_s": 4, "after_s": 4}` makes the parts named |
+| `POST /api/projects/{id}/reconstruction` | **Job.** Rebuild the people in 3D, and first whatever that rests on in the frame: `{"approach": "hybrid", "people": "all", "frames": 0}`. Best after the tracking, and refused while it runs |
+| `GET /api/projects/{id}/analysis` | The offside line and every attacker's margin, from what is saved now |
+| `GET /api/projects/{id}/scene` | The 3D scene, with the offside line and the margins too |
+| `GET /api/jobs` | The jobs since the backend started, the newest first; `?incident_id=` for one incident's, `&active=true` for those that still run or wait |
+| `GET /api/jobs/{id}` | How far a job is: `queued`, `running` (with its `stage`, and its `progress` in it when it can say), `done`, `failed` (with its `error`) or `cancelled` |
+| `POST /api/jobs/{id}/cancel` | Stop a job: at once while it is queued, else before its next stage, between two frames while it follows the video, and between two passes of the body model. What its earlier stages saved stays |
+
+What runs a model answers `202` with a job at once. Two threads of the backend run them, each in the order they were asked for ([`jobs.py`](./backend/api/jobs.py)): one for tracking, which takes minutes, and one for everything else, which so never waits for it. They are kept in memory only: a restart forgets the job, not what it saved. A step asked for too early answers `409` and says what comes first.
+
+The app finds the people, follows the play and rebuilds the bodies through these jobs. The search for a pass (`/api/videos/{video_id}/pass-scans`) has its own, which can be stopped and resumed. The automatic pitch preview and the ground positions of one frame are still answered directly, when the model is done.
 
 ## Automatic pitch-marking detection (classical, experimental)
 

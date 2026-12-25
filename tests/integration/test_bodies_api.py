@@ -39,8 +39,10 @@ class BoxModel:
         return BodyModelInfo(name="box", weights="none", licence="none", body_model="box", device="cpu",
                              vertices=8, faces=12, uses_mask=True, max_clicks=3)
 
-    def estimate(self, image_rgb, intrinsics, requests, settings):
+    def estimate(self, image_rgb, intrinsics, requests, settings, progress=None):
         self.calls += 1
+        if progress is not None:
+            progress(len(requests), len(requests))
         k_inv = np.linalg.inv(intrinsics)
         out = []
         for r in requests:

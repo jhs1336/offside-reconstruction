@@ -345,7 +345,8 @@ def submit_calibration(project_id: str, body: SaveCalibrationRequest, request: R
     project, incident = _with_moment(request, project_id)
     check_marks(request, incident, body)
     return _start(request, "calibration", project, incident,
-                  lambda _: [("Fitting the pitch", partial(save_calibration, incident.id, body, request))],
+                  lambda control: [("Fitting the pitch", partial(_making, control, "pitch", partial(
+                      save_calibration, incident.id, body, request)))],
                   "calibration", body)
 
 
@@ -358,14 +359,20 @@ def start_detection(project_id: str, request: Request) -> Job:
         bodies_aside(request)
         detect_incident(incident.id, request)
 
-    return _start(request, "detection", project, incident, lambda _: [("Finding everyone and the ball", detect)],
-                  "detection")
+    return _start(request, "detection", project, incident, lambda control: [(
+        "Finding everyone and the ball", partial(_making, control, "people", detect))], "detection")
 
 
 FOLLOW_LABEL: dict[TrackingPart, str] = {
     "camera": "Following the camera", "tracks": "Following the players",
     "places": "Working out where everyone ran", "ball": "Following the ball",
 }
+
+
+def _making(control: JobControl, stage: pipeline_api.StageId, make: Callable[[], object]) -> None:
+    """Make one part, saying which it is."""
+    control.at(stage)
+    make()
 
 
 def _follow(request: Request, control: JobControl, name: str, incident_id: str, start: Callable[[], object]) -> None:
@@ -421,7 +428,7 @@ def start_tracking(project_id: str, request: Request, options: TrackingOptions =
             # One that cannot be made does not keep the others from being made.
             try:
                 if options.parts is not None or due(part):
-                    make[part]()
+                    _making(control, part, make[part])
             except HTTPException as exc:
                 problems.append(str(exc.detail))
             except JobError as exc:
@@ -448,17 +455,25 @@ def start_reconstruction(project_id: str, request: Request,
         raise _conflict("The camera, the players or the ball are still being followed, which tells who is in the air. "
                         "Wait until that has ended, or cancel it.")
 
-    def steps(_: JobControl) -> list[Step]:
+    def steps(control: JobControl) -> list[Step]:
+        making = partial(_making, control)
         made = pipeline_api.build(store, request.app.state.video_store, incident.id)
         due = {s.id for s in made.stages if s.state in ("missing", "outdated")}
-        before: list[tuple[str, Step]] = [
-            ("teams", ("Telling the teams apart", partial(classify_incident_teams, incident.id, request))),
-            ("feet", ("Working out where everyone stands", partial(estimate_ground_positions, incident.id, request))),
-            ("landmarks", ("Finding heads, hands and feet", partial(estimate_landmarks, incident.id, request))),
+        before: list[tuple[pipeline_api.StageId, str, Callable[[str, Request], object]]] = [
+            ("teams", "Telling the teams apart", classify_incident_teams),
+            ("feet", "Working out where everyone stands", estimate_ground_positions),
+            ("landmarks", "Finding heads, hands and feet", estimate_landmarks),
         ]
+
+        def watch(part: str, done: int, total: int, share: float) -> None:
+            control.go_on()
+            control.progress(done, total, part, share)
+
         bodies = partial(reconstruct_bodies, incident.id, request, approach=options.approach, people=options.people,
-                         frames=options.frames)
-        return [step for stage, step in before if stage in due] + [("Rebuilding everyone in 3D", bodies)]
+                         frames=options.frames, watch=watch)
+        return [(label, partial(making, stage, partial(work, incident.id, request)))
+                for stage, label, work in before if stage in due] + [
+            ("Rebuilding everyone in 3D", partial(making, "bodies", bodies))]
 
     return _start(request, "reconstruction", project, incident, steps, f"bodies?approach={options.approach}", options)
 

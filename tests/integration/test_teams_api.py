@@ -20,6 +20,7 @@ from backend.api.detection_service import DetectionService
 from backend.api.main import app
 from backend.api.player_tracking import PlayerTrackingService
 from backend.vision.detection import BoundingBox, Detection, DetectorInfo, FrameDetections, ImageInfo, ModelInfo
+from backend.vision.teams import TrackColours
 from backend.vision.video import pixel_sha256
 
 FFMPEG = shutil.which("ffmpeg")
@@ -193,3 +194,35 @@ def test_tracking_puts_the_tracks_in_teams(client: TestClient) -> None:
     again = client.get(f"{url}/teams").json()
     corrected = [m for m in again["result"]["members"] if m["source"] == "corrected"]
     assert len(corrected) == 1 and corrected[0]["team"] == other
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_team_set_by_hand_outlives_a_run_with_no_readable_clothing(client: TestClient,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    incident, video_id = _incident(client)
+    url = f"/api/incidents/{incident['id']}/player-tracks"
+
+    def track() -> dict:
+        assert client.post(url, json={"video_id": video_id, "before_s": 0.2, "after_s": 0.2}).status_code == 202
+        deadline = time.monotonic() + 60
+        while (body := client.get(url).json())["state"] == "running":
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        assert body["state"] == "done", body
+        teams = client.get(f"{url}/teams").json()
+        assert teams["tracks_created_at"] == body["record"]["created_at"]
+        return teams["result"]
+
+    def by_hand(result: dict) -> list:
+        return [m["team"] for m in result["members"] if m["source"] == "corrected"]
+
+    member = next(m for m in track()["members"] if m["class_name"] == "player")
+    other = 1 - member["team"]
+    assert client.put(f"{url}/teams/tracks/{member['key']}", json={"team": other}).status_code == 200
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(TrackColours, "observe", lambda self, *args: None)
+        result = track()
+    assert by_hand(result) == [other]
+    others = [m for m in result["members"] if m["class_name"] == "player" and m["source"] != "corrected"]
+    assert len(others) == 7 and {(m["team"], m["reason"]) for m in others} == {(None, "no_colour")}
+    assert by_hand(track()) == [other]

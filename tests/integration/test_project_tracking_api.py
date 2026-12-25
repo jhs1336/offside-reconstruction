@@ -73,6 +73,7 @@ def _ended(api: TestClient, job: dict, seen: set | None = None) -> dict:
         assert time.monotonic() < deadline, job
         if seen is not None:
             seen.add((job["stage"], (job["progress"] or {}).get("total")))
+            seen.add(job["stage_id"])
         time.sleep(0.02)
         job = api.get(f"/api/jobs/{job['id']}").json()
     return job
@@ -96,6 +97,7 @@ def test_everything_is_followed_then_only_what_is_due(api: TestClient, url: str)
     assert job["kind"] == "tracking" and api.get(job["result_url"]).status_code == 200
     # How far each was, counted in its frames (10 either side of the moment).
     assert ("Following the players", 21) in seen
+    assert {"tracks", "ball"} <= seen
     made = _stages(api, url)
     assert {s for s, _ in made.values()} == {"done"}
     assert made["camera"][1] < made["tracks"][1] < made["places"][1] < made["ball"][1]
@@ -146,6 +148,11 @@ def test_it_stops_between_two_frames_and_keeps_what_was_made(api: TestClient, ur
     assert api.delete(url).status_code == 409
     asked = api.post(f"/api/jobs/{job['id']}/cancel").json()
     assert asked["cancelling"] and asked["stage"] == "Following the players"
+    # A page opened now finds it, and nothing that has ended.
+    incident = job["incident_id"]
+    listed = api.get("/api/jobs", params={"incident_id": incident, "active": True}).json()
+    assert job["id"] in [j["id"] for j in listed] and {j["state"] for j in listed} <= {"queued", "running"}
+    assert api.get("/api/jobs", params={"incident_id": "inc_other"}).json() == []
     time.sleep(0.5)  # the job passes it on
     api.people.go.set()
     job = _ended(api, job)

@@ -305,6 +305,31 @@ In the app this happens in the selection (`team_from: "tracks"` on a person); `t
 
 Team A of the incident frame and team A of the tracks come from separate classifications, and need not be the same team. The selection matches the two before it uses the tracks' teams.
 
+## Fixed bug: no readable clothing in any track
+
+**Found and fixed:** 2026-12-25. Tracking ended as `failed` when not one tracked person's clothing could be read in any frame:
+
+> The people were tracked, but their teams could not be found: cannot reshape array of size 0 into shape (0,newaxis)
+
+**When it happened**
+
+- Nobody was tracked in the window at all.
+- People were tracked, but too few of their pixels were left once the grass was taken out (`ColourSettings.min_pixels`, 8). In a synthetic image, a person 12 px tall could be read and one 10 px tall could not.
+
+One readable person in one frame was enough to avoid it, so it should have been rare in match footage. It was found with a stand-in detector, not on a real clip. None of the 26 saved incidents with tracks shows it (one has no teams, but its tracks are older than this feature).
+
+**Cause.** `TrackColours.classify_tracks` (`backend/vision/teams/assign.py`) put the readable observations in an array with `.reshape(n, -1)`. With `n = 0`, NumPy cannot work out the `-1` and raises `ValueError`. The incident frame was not affected: `classify` already handled these cases.
+
+**What it did**
+
+- The tracks, keypoints and positions were saved, but not `player_track_teams.json`.
+- Track teams set by hand were lost. They are carried over only from the run just before, and that run had saved none. The next good run started without them and gave no warning.
+- A project's tracking job ended `failed`. Started again, it ended `done` with the teams still missing, because the tracks themselves were up to date.
+
+**Now.** An empty array gets a width of 1. Tracking ends `done` and saves the teams: each player's track has none, for the reason `no_colour`, with the usual "too few players" warning. Teams set by hand carry over. Two tests in `tests/unit/test_teams.py` cover the two cases, and one in `tests/integration/test_teams_api.py` covers the teams set by hand.
+
+**Still true.** If finding the teams ever fails for another reason, the last two effects above come back: the tracks are saved without teams, so corrections are not carried over and a second project job does not try again.
+
 ## Limits and next steps
 
 - **Overlaps.** One box covering two players of different teams has mixed colours, and the same overlap makes the tracker switch identities. The track view flags a track whose team changes. Splitting tracks at such changes would help both tracking and teams.
