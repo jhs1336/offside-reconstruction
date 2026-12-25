@@ -2,10 +2,11 @@
  * What runs behind the user while they work: the moment checked, then the
  * camera, the players, where they ran and the ball followed through the
  * seconds round it, one after another, as the plan says is still to do.
- * The backend runs each job; this starts the next when one is done.
+ * The backend runs each as a job; this starts the next when one is done.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { estimateTrackGround, getTrackGround, type TrackGroundRecord } from '../../ground/ground-api';
+import { getTrackGround, type TrackGroundRecord } from '../../ground/ground-api';
+import { finished, projectOf, startTracking, type JobProgress, type TrackingPart } from '../../projects/projects-api';
 import { overallProgress } from '../../video/camera-track-api';
 import { tracksVersion } from '../../video/player-tracks-api';
 import { useBallTrack } from '../../video/use-ball-track';
@@ -41,8 +42,6 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   const ball = useBallTrack(incidentId);
   const moment = useMomentScan(videoId, pts, frame);
   const [places, setPlaces] = useState<TrackGroundRecord | null>(null);
-  const [placing, setPlacing] = useState(false);
-  const [placesError, setPlacesError] = useState<string | null>(null);
 
   const cameraMade = camera.status?.record?.created_at ?? null;
   const tracksMade = tracksVersion(people.status?.record);
@@ -77,43 +76,62 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   const [tried, setTried] = useState<ReadonlySet<string>>(new Set());
   /** The user asked for all of it, on an incident that has an answer already. */
   const [asked, setAsked] = useState(false);
-  const [sending, setSending] = useState<Part | null>(null);
+  /** What this has started and waits for, how far the backend says it is, and what went wrong. */
+  const [making, setMaking] = useState<readonly Part[]>([]);
+  const [jobs, setJobs] = useState<Partial<Record<Part, JobProgress | null>>>({});
+  const [problems, setProblems] = useState<Partial<Record<Part, string>>>({});
   const state = { camera: camera.status?.state, tracks: people.status?.state, ball: ball.status?.state };
   const loaded = state.camera !== undefined && state.tracks !== undefined && state.ball !== undefined;
   const running: Part | null =
-    state.camera === 'running' ? 'camera' : state.tracks === 'running' ? 'tracks' : state.ball === 'running' ? 'ball' : moment.running ? 'moment' : placing ? 'places' : sending;
+    state.camera === 'running' ? 'camera' : state.tracks === 'running' ? 'tracks' : state.ball === 'running' ? 'ball' : moment.running ? 'moment' : (making[0] ?? null);
   const todo = partsToDo(plan, tried, calibration, running);
   const next = !loaded || !fresh || running !== null || videoId === null ? null
     // Where everyone ran takes a moment and needs nothing new: always.
     : (todo.find((p) => asked || (p === 'places' ? !todo.includes('camera') && !todo.includes('tracks') : p === 'moment' ? checkMoment : followPlay)) ?? null);
 
-  const begin: Readonly<Record<Part, () => Promise<unknown>>> = {
-    moment: moment.start,
-    camera: () => camera.start({ video_id: videoId! }),
-    tracks: () => people.start({ video_id: videoId! }),
-    ball: () => ball.start({ video_id: videoId! }),
-    places: async () => {
-      setPlacing(true);
-      setPlacesError(null);
-      try {
-        setPlaces(await estimateTrackGround(incidentId));
-      } catch (err) {
-        setPlacesError(messageOf(err));
-      } finally {
-        setPlacing(false);
-      }
-    },
-  };
-  const latest = useRef({ begin, plan });
+  const reload = { camera: camera.reload, tracks: people.reload, ball: ball.reload, places: async () => setPlaces((await getTrackGround(incidentId)).record) };
+  const leaving = useRef<AbortController | null>(null);
   useEffect(() => {
-    latest.current = { begin, plan };
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => controller.abort();
+  }, [incidentId]);
+  /** Have one part made in the background, and read it once it is there. */
+  const follow = async (part: TrackingPart, useSaved = true) => {
+    const signal = leaving.current?.signal;
+    setMaking((m) => [...m, part]);
+    setProblems((p) => ({ ...p, [part]: undefined }));
+    try {
+      const job = await startTracking(await projectOf(incidentId), { parts: [part], use_saved: useSaved });
+      await finished(job, { onPoll: (j) => setJobs((all) => ({ ...all, [part]: j.progress })), signal });
+    } catch (err) {
+      if (!signal?.aborted) setProblems((p) => ({ ...p, [part]: messageOf(err) }));
+    }
+    // Before it counts as made: what comes next is decided from what is there.
+    if (!signal?.aborted) await reload[part]().catch(() => undefined);
+    setJobs((all) => ({ ...all, [part]: null }));
+    setMaking((m) => m.filter((p) => p !== part));
+  };
+  const begin: Readonly<Record<Part, () => Promise<unknown>>> = {
+    moment: async () => {
+      setMaking((m) => [...m, 'moment']);
+      await moment.start();
+      setMaking((m) => m.filter((p) => p !== 'moment'));
+    },
+    camera: () => follow('camera'),
+    tracks: () => follow('tracks'),
+    ball: () => follow('ball'),
+    places: () => follow('places'),
+  };
+  const latest = useRef({ begin, plan, follow });
+  useEffect(() => {
+    latest.current = { begin, plan, follow };
   });
   useEffect(() => {
     if (next === null) return;
     const stage = stageIn(latest.current.plan, next);
     if (stage !== null) setTried((t) => new Set([...t, attempt(stage, calibration)]));
-    setSending(next);
-    void latest.current.begin[next]().finally(() => setSending(null));
+    void latest.current.begin[next]();
   }, [next, calibration]);
   if (asked && fresh && loaded && next === null && running === null) setAsked(false);
 
@@ -131,26 +149,29 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   }, [loaded, plan, tracksMade, placesMade, placesAt, ballMade]);
 
   // --- the camera from the frames around alone, for a pitch this frame leaves in doubt -------
-  const { start: startCamera, status: cameraStatus } = camera;
+  const { status: cameraStatus } = camera;
   const cameraRecord = cameraStatus?.record ?? null;
   const alone = cameraRecord !== null && cameraRecord.track.status === 'ok' && cameraStatus?.stale === false && (cameraRecord.calibration_updated_at === null || cameraRecord.request.use_saved === false);
   const followAlone = useCallback(async () => {
-    if (videoId !== null) await startCamera({ video_id: videoId, use_saved: false });
-  }, [videoId, startCamera]);
+    if (videoId !== null) await latest.current.follow('camera', false);
+  }, [videoId]);
 
   let progress: Progress | null = null;
-  if (running === 'camera' && cameraStatus?.progress) progress = { value: overallProgress(cameraStatus.progress) * 100, max: 100 };
+  const job = running === null ? null : (jobs[running] ?? null);
+  // Without a job of this page's own, the page was opened while it ran.
+  const cameraAt = job !== null ? { stage: job.part ?? '', done: job.done, total: job.total } : (cameraStatus?.progress ?? null);
+  if (running === 'camera' && cameraAt !== null) progress = { value: overallProgress(cameraAt) * 100, max: 100 };
   else if (running === 'moment') progress = moment.progress;
   else if (running === 'tracks' || running === 'ball') {
-    const p = (running === 'tracks' ? people : ball).status?.progress;
+    const p = job ?? (running === 'tracks' ? people : ball).status?.progress;
     if (p) progress = { value: p.done, max: p.total };
   }
   const failures: Readonly<Record<Part, string | null | undefined>> = {
     moment: moment.error,
-    camera: camera.error ?? (state.camera === 'failed' ? cameraStatus?.error : null),
-    tracks: people.error ?? people.status?.error,
-    places: placesError,
-    ball: ball.error ?? ball.status?.error,
+    camera: problems.camera ?? camera.error ?? (state.camera === 'failed' ? cameraStatus?.error : null),
+    tracks: problems.tracks ?? people.error ?? people.status?.error,
+    places: problems.places,
+    ball: problems.ball ?? ball.error ?? ball.status?.error,
   };
   const failed = (['camera', 'tracks', 'places', 'ball'] as const).find((p) => failures[p] && ['missing', 'outdated'].includes(stageIn(plan, p)?.state ?? '')) ?? null;
   /** Everything that was tried and is still not there, the moment check too. */
@@ -178,7 +199,7 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
     },
     /** The jobs themselves, with everything each has saved. */
     jobs: { camera, people, ball },
-    alone: { madeAt: alone ? cameraMade : null, running: state.camera === 'running', start: followAlone },
+    alone: { madeAt: alone ? cameraMade : null, running: state.camera === 'running' || making.includes('camera'), start: followAlone },
     /** Jumps seen anywhere in the seconds followed. */
     jumps: result?.airborne.length ?? null,
     seconds: people.status?.record ? people.status.record.result.frames.length / (ball.status?.record?.result.fps ?? 25) : null,

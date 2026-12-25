@@ -32,6 +32,7 @@ from .ball_tracking_models import BallTrackRecord
 from .body_models import BodyRecord
 from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
+from .files import move_into_place
 from .player_tracking_models import PlayerTrackRecord
 from .team_models import FrameTeamRecord, TrackTeamRecord
 from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
@@ -127,7 +128,7 @@ class IncidentStore:
             )
             if folder.exists():
                 raise FileExistsError(f"Incident {record.id} already exists.")
-            os.replace(staging, folder)
+            move_into_place(staging, folder)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise

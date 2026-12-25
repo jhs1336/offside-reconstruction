@@ -36,6 +36,7 @@ from .ball_tracking_models import BallFrame, BallTrackProgress, BallTrackRecord,
 from .gpu import bodies_aside, give_back
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .jobs import JobCancelled
 from .player_tracking import _cuts
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
 
@@ -78,6 +79,8 @@ class _Job:
     progress: BallTrackProgress
     running: bool = True
     error: str | None = None
+    #: Set to stop it at the next frame.
+    stop: bool = False
 
 
 class BallTrackingService:
@@ -145,6 +148,8 @@ class BallTrackingService:
             job.progress = BallTrackProgress(done=0, total=last - first + 1)
 
             def progress(done: int, total: int) -> None:
+                if job.stop:
+                    raise JobCancelled
                 job.progress = BallTrackProgress(done=done, total=total)
 
             detector, threshold, warning = self._load()
@@ -155,6 +160,8 @@ class BallTrackingService:
             store.save_ball_track(BallTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
                 incident_frame_index=centre, cuts=cuts, people_masked=people is not None, result=result))
+        except JobCancelled:
+            job.error = "It was stopped."
         except BallDetectorUnavailable as exc:
             job.error = str(exc)
         except FrameNotFoundError:

@@ -520,6 +520,18 @@ def _manual_record(request: Request, incident: IncidentRecord, body: SaveCalibra
     )
 
 
+def check_marks(request: Request, incident: IncidentRecord, body: SaveCalibrationRequest) -> None:
+    """A 422 for points and lines that cannot be used (unknown, given twice,
+    outside the frame), before anything is fitted to them."""
+    w, h = incident.frame_image.width, incident.frame_image.height
+    football = None if body.method == "automatic" else _football_standard(request, incident)
+    try:
+        resolve_points(body.points, body.dimensions, w, h)
+        resolve_lines(body.lines, body.dimensions, w, h, football)
+    except ValueError as exc:
+        raise HTTPException(_UNPROCESSABLE, str(exc)) from None
+
+
 @router.put("/api/incidents/{incident_id}/calibration")
 def save_calibration(
     incident_id: str, body: SaveCalibrationRequest, request: Request

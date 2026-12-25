@@ -56,6 +56,7 @@ from .gpu import bodies_aside, give_back
 from .ground_position_models import DetectionPose, TrackPose, TrackPoseRecord
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .jobs import JobCancelled
 from .player_tracking_models import (
     PlayerTrackProgress,
     PlayerTrackRecord,
@@ -98,6 +99,8 @@ class _Job:
     progress: PlayerTrackProgress
     error: str | None = None
     running: bool = True
+    #: Set to stop it at the next frame.
+    stop: bool = False
 
 
 class PlayerTrackingService:
@@ -205,6 +208,8 @@ class PlayerTrackingService:
             job.progress = PlayerTrackProgress(done=0, total=last - first + 1)
 
             def progress(done: int, total: int) -> None:
+                if job.stop:
+                    raise JobCancelled
                 job.progress = PlayerTrackProgress(done=done, total=total)
 
             earlier = _stored(store, incident.id)
@@ -236,6 +241,8 @@ class PlayerTrackingService:
                     job.error = f"The people were tracked, but their keypoints could not be saved: {exc}"
             elif pose_error:
                 job.error = f"The people were tracked, but not their keypoints: {pose_error}"
+        except JobCancelled:
+            job.error = "It was stopped."
         except DetectionUnavailable as exc:
             job.error = str(exc)
         except FrameNotFoundError:

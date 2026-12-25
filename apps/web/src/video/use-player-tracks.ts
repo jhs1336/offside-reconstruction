@@ -19,6 +19,8 @@ export interface PlayerTracksState {
   /** A request that failed (not a failed track, which is in `status`). */
   readonly error: string | null;
   readonly start: (body: PlayerTrackRequest) => Promise<void>;
+  /** Read it again: something else has made it. */
+  readonly reload: () => Promise<void>;
   /** Put a detection on a track by hand; resolves true once saved. */
   readonly correct: (body: TrackCorrectionRequest) => Promise<boolean>;
   readonly undoLast: () => Promise<void>;
@@ -69,6 +71,13 @@ export function usePlayerTracks(incidentId: string | null): PlayerTracksState {
     };
   }, [incidentId, round]);
 
+  const reload = useCallback(async () => {
+    if (incidentId === null) return;
+    const status = await getPlayerTracks(incidentId);
+    setAnswer({ incidentId, status, error: null });
+    if (status.state === 'running') setRound((r) => r + 1);
+  }, [incidentId]);
+
   const start = useCallback(
     async (body: PlayerTrackRequest) => {
       if (incidentId === null) return;
@@ -113,6 +122,7 @@ export function usePlayerTracks(incidentId: string | null): PlayerTracksState {
     status: mine ? answer.status : null,
     error: mine ? answer.error : null,
     start,
+    reload,
     correct,
     undoLast,
     undoAll,

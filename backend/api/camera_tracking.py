@@ -52,6 +52,7 @@ from .field_settings import line_filter_for, pitch_for
 from .gpu import bodies_aside, give_back
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .jobs import JobCancelled
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
 
 router = APIRouter(tags=["camera tracking"])
@@ -69,6 +70,8 @@ class _Job:
     progress: CameraTrackProgress
     error: str | None = None
     running: bool = True
+    #: Set to stop it at the next frame.
+    stop: bool = False
 
 
 class CameraTrackingService:
@@ -103,6 +106,8 @@ class CameraTrackingService:
     def _run(self, job: _Job, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry,
              body: CameraTrackRequest, calibrator: Callable[[], KeyframeCalibrator]) -> None:
         def progress(stage: str, done: int, total: int) -> None:
+            if job.stop:
+                raise JobCancelled
             job.progress = CameraTrackProgress(stage=stage, done=done, total=total)
 
         try:
@@ -119,6 +124,8 @@ class CameraTrackingService:
             store.save_camera_track(CameraTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
                 calibration_updated_at=None if saved_record is None else saved_record.updated_at, track=track))
+        except JobCancelled:
+            job.error = "It was stopped."
         except AutomaticCalibrationUnavailable as exc:
             job.error = str(exc)
         except FrameNotFoundError:

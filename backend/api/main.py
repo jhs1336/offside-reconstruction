@@ -25,6 +25,8 @@ from .ground_positions import CONTACT_NETWORK, PoseService
 from .ground_positions import router as ground_positions_router
 from .incident_store import IncidentStore
 from .incidents import router as incidents_router
+from .jobs import JobManager
+from .jobs import router as jobs_router
 from .pass_scan import PassScanService
 from .pose_landmarks import LandmarkService
 from .pose_landmarks import router as pose_landmarks_router
@@ -40,6 +42,8 @@ from .player_tracking import PlayerTrackingService, default_embedder
 from .offside import router as offside_router
 from .pipeline import router as pipeline_router
 from .player_tracking import router as player_tracking_router
+from .project_store import ProjectStore
+from .projects import router as projects_router
 from .scene import router as scene_router
 from .selection import router as selection_router
 from .teams import router as teams_router
@@ -51,6 +55,7 @@ from .world import router as world_router
 
 INCIDENTS_DIR_ENV = "OFFSIDE_INCIDENTS_DIR"
 VIDEOS_DIR_ENV = "OFFSIDE_VIDEOS_DIR"
+PROJECTS_DIR_ENV = "OFFSIDE_PROJECTS_DIR"
 
 
 def default_incidents_dir() -> Path:
@@ -63,6 +68,11 @@ def default_videos_dir() -> Path:
     return Path(raw).expanduser().resolve() if raw else REPO_ROOT / "data" / "videos"
 
 
+def default_projects_dir() -> Path:
+    raw = os.environ.get(PROJECTS_DIR_ENV, "").strip()
+    return Path(raw).expanduser().resolve() if raw else REPO_ROOT / "data" / "projects"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The developer tools, where their key is set (dev_access). Elsewhere None, and nothing of them runs.
@@ -70,7 +80,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.dev_log = DevLog().start() if app.state.dev_access is not None else None
     app.state.media_roots = default_media_roots()
     app.state.incident_store = IncidentStore(default_incidents_dir())
+    app.state.projects = ProjectStore(default_projects_dir())
     app.state.video_registry = VideoRegistry()
+    # Runs what a project starts and does not wait for.
+    app.state.jobs = JobManager()
     # Loads its model on the first automatic calibration, not here.
     app.state.automatic_calibration = AutomaticCalibrationService()
     app.state.camera_tracking = CameraTrackingService()
@@ -101,6 +114,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        app.state.jobs.close()
         app.state.camera_tracking.close()
         app.state.player_tracking.close()
         app.state.ball_tracking.close()
@@ -116,6 +130,8 @@ app = FastAPI(
     description="Backend for the offside reconstruction pipeline.",
     lifespan=lifespan,
 )
+app.include_router(projects_router)
+app.include_router(jobs_router)
 app.include_router(videos_router)
 app.include_router(incidents_router)
 app.include_router(calibration_router)

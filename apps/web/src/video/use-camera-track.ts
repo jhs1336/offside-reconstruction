@@ -14,6 +14,8 @@ export interface CameraTrackState {
   /** A request that failed (not a failed track, which is in `status`). */
   readonly error: string | null;
   readonly start: (body: CameraTrackRequest) => Promise<void>;
+  /** Read it again: something else has made it. */
+  readonly reload: () => Promise<void>;
 }
 
 interface Answer {
@@ -56,6 +58,13 @@ export function useCameraTrack(incidentId: string | null): CameraTrackState {
     };
   }, [incidentId, round]);
 
+  const reload = useCallback(async () => {
+    if (incidentId === null) return;
+    const status = await getCameraTrack(incidentId);
+    setAnswer({ incidentId, status, error: null });
+    if (status.state === 'running') setRound((r) => r + 1);
+  }, [incidentId]);
+
   const start = useCallback(
     async (body: CameraTrackRequest) => {
       if (incidentId === null) return;
@@ -72,5 +81,5 @@ export function useCameraTrack(incidentId: string | null): CameraTrackState {
   );
 
   const mine = answer.incidentId === incidentId;
-  return { status: mine ? answer.status : null, error: mine ? answer.error : null, start };
+  return { status: mine ? answer.status : null, error: mine ? answer.error : null, start, reload };
 }

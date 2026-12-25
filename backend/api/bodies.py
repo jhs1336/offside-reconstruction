@@ -51,7 +51,7 @@ import importlib.util
 import logging
 import threading
 from dataclasses import replace
-from typing import Literal
+from typing import Annotated, Literal
 
 import cv2
 import numpy as np
@@ -88,6 +88,7 @@ from . import selection as selection_api
 from .automatic_calibration import read_frame
 from .body_models import BodyModelEntry, BodyRecord, BodyStatus
 from .body_windows import _LOOSE_SYNTHPOSE, PersonEntry, TrackSources, build_windows, ground_evidence
+from .calibration_models import CalibrationRecord
 from .gpu import release_others
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .pose_landmarks import is_current as landmarks_current
@@ -97,6 +98,8 @@ router = APIRouter(tags=["3D bodies"])
 #: Packages the vendored SAM 3D Body code needs (the ``body3d`` extra).
 _NEEDS = ("torch", "roma", "yacs", "omegaconf", "einops", "timm")
 log = logging.getLogger(__name__)
+
+Weight = Annotated[float, Query(ge=0, le=100)]
 
 
 class BodyService:
@@ -192,6 +195,19 @@ def body_meshes(incident_id: str, approach: Approach, request: Request) -> FileR
     return FileResponse(path, media_type="model/gltf-binary", headers={"Cache-Control": "no-cache"})
 
 
+def frame_camera(calibration: CalibrationRecord):
+    """The calibration's full camera; a 409 when it has none."""
+    try:
+        camera = camera_of(calibration.camera) if calibration.camera is not None else None
+    except ValueError:
+        camera = None
+    if camera is None:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "The calibration has no full camera (position, rotation, focal length): the bodies "
+                            "are put on the pitch through it. Calibrate the incident frame again.")
+    return camera
+
+
 @router.post("/api/incidents/{incident_id}/bodies")
 def reconstruct_bodies(
     incident_id: str,
@@ -202,18 +218,18 @@ def reconstruct_bodies(
     placement: Literal["contact", "anchored"] = "contact",
     people: Literal["all", "roles"] = "all",
     mask: bool = True,
-    window: int = Query(3, ge=0, le=10),
+    window: Annotated[int, Query(ge=0, le=10)] = 3,
     hypotheses: bool = True,
     proportions: Literal["measured", "template"] = "measured",
-    w_reprojection: float = Query(1.0, ge=0, le=100),
-    w_bone: float = Query(1.0, ge=0, le=100),
-    w_ground: float = Query(1.0, ge=0, le=100),
-    w_pose: float = Query(1.0, ge=0, le=100),
-    w_temporal: float = Query(1.0, ge=0, le=100),
-    w_stature: float = Query(1.0, ge=0, le=100),
-    w_upright: float = Query(1.0, ge=0, le=100),
+    w_reprojection: Weight = 1.0,
+    w_bone: Weight = 1.0,
+    w_ground: Weight = 1.0,
+    w_pose: Weight = 1.0,
+    w_temporal: Weight = 1.0,
+    w_stature: Weight = 1.0,
+    w_upright: Weight = 1.0,
     offsets: Literal["measured", "none"] = "measured",
-    frames: int = Query(0, ge=0, le=8),
+    frames: Annotated[int, Query(ge=0, le=8)] = 0,
 ) -> BodyRecord:
     """Reconstruct the incident frame's people in 3D and save them.
     ``model``, ``prompts`` and ``mask`` are approach A's and C's,
@@ -225,14 +241,7 @@ def reconstruct_bodies(
     store = _store(request)
     ctx = selection_api._ready(store, incident_id)
     calibration = ctx.calibration
-    try:
-        camera = camera_of(calibration.camera) if calibration.camera is not None else None
-    except ValueError:
-        camera = None
-    if camera is None:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            "The calibration has no full camera (position, rotation, focal length): the bodies "
-                            "are put on the pitch through it. Calibrate the incident frame again.")
+    camera = frame_camera(calibration)
     selection = selection_api._status(ctx).selection
     scene = {p.key: p for p in selection.people if p.origin == "detection"}
     wanted = set(scene)

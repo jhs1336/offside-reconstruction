@@ -35,6 +35,7 @@ from .dev_log import LogLine
 from .gpu import give_back, release_others
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore
+from .jobs import is_worked_on
 from .media import MEDIA_ROOTS_ENV, REPO_ROOT
 from .video_registry import VideoNotFoundError
 from .video_store import VideoStore
@@ -70,7 +71,7 @@ def _try(act: Callable[..., T], *args) -> T:
 
 
 class Job(_Model):
-    kind: Literal["camera", "tracks", "ball", "scan"]
+    kind: Literal["camera", "tracks", "ball", "scan", "calibration", "detection", "tracking", "reconstruction"]
     #: The incident's ID; a scan's own.
     id: str
     state: Literal["running", "failed", "done"]
@@ -98,14 +99,19 @@ def _jobs(app) -> list[Job]:
         out.append(Job(kind="scan", id=key, state="running" if going else "failed" if view.error else "done",
                        stage=view.progress.stage, done=view.progress.done_frames, total=view.progress.total_frames,
                        error=view.error))
+    # A project's jobs: the latest of each kind for an incident.
+    latest = {(j.kind, j.incident_id): j for j in reversed(app.state.jobs.list())}
+    out += [Job(kind=j.kind, id=j.incident_id, state="running" if j.active else "done" if j.state == "done" else "failed",
+                stage="queued" if j.state == "queued" else j.stage, done=j.done, total=j.total,
+                error="It was stopped." if j.state == "cancelled" else j.error) for j in latest.values()]
     return sorted(out, key=lambda j: j.state != "running")
 
 
 def _not_while_followed(request: Request, incident_id: str) -> None:
     """A job saves its result when it ends: what is removed meanwhile would come back."""
-    if any(j.id == incident_id and j.state == "running" for j in _jobs(request.app)):
+    if is_worked_on(request.app, incident_id):
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            "The camera, the players or the ball are being followed for this incident. Wait for that.")
+                            "Something is still being worked out for this incident. Wait for that.")
 
 
 @router.get("/jobs")

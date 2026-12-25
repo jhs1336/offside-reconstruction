@@ -1,0 +1,251 @@
+"""Background jobs: work a request starts and does not wait for.
+
+``JobManager.start`` queues a job and returns at once. Two worker threads
+run them, each in the order they were asked for: one follows the camera,
+the players and the ball through the video, which takes minutes, and the
+other does what looks at the chosen frame, so that it never waits for that.
+
+``GET /api/jobs/{id}`` says how far one is: ``queued``, ``running`` (with the
+``stage`` it is at), ``done``, ``failed`` (with the reason in ``error``) or
+``cancelled``. ``POST /api/jobs/{id}/cancel`` stops one: at once while it is
+queued, else before its next stage, and between two frames of the video.
+What its earlier stages saved stays.
+
+Jobs are kept in memory. What a job makes is saved with its incident, so a
+restart forgets the job but not its result.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import uuid
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict
+
+from .gpu import give_back
+from .incident_store import now_utc
+
+router = APIRouter(tags=["jobs"])
+log = logging.getLogger(__name__)
+
+JobKind = Literal["calibration", "detection", "tracking", "reconstruction"]
+#: Finished jobs remembered, the newest.
+KEEP = 100
+#: ``app.state`` services that follow something through the video. Their own
+#: routes start them too, outside any job.
+FOLLOWING = ("camera_tracking", "player_tracking", "ball_tracking")
+
+
+class JobProgress(BaseModel):
+    """How far the stage in hand is, when it can say."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    done: int
+    total: int
+    #: Which part of the stage this counts, when it has several.
+    part: str | None = None
+
+
+class Job(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    kind: JobKind
+    project_id: str
+    #: The project's moment when the job started: what its result belongs to.
+    incident_id: str
+    state: Literal["queued", "running", "done", "failed", "cancelled"] = "queued"
+    #: Asked to stop, and will as soon as it can.
+    cancelling: bool = False
+    #: What it is doing, in words; the last one it reached once it has ended.
+    stage: str | None = None
+    #: Stages finished, and how many there are (0 until it runs).
+    done: int = 0
+    total: int = 0
+    progress: JobProgress | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    error: str | None = None
+    #: Where its result is, once it is done.
+    result_url: str
+
+    @property
+    def active(self) -> bool:
+        return self.state in ("queued", "running")
+
+
+class JobConflict(RuntimeError):
+    """The same kind of job is under way for the incident, with other
+    settings; the message is for the user."""
+
+
+class JobError(RuntimeError):
+    """Why a job cannot be done; the message is for the user."""
+
+
+class JobCancelled(Exception):
+    """Raised inside a job's work to stop there."""
+
+
+class JobControl:
+    """What a job's work sees of the job."""
+
+    def __init__(self, manager: JobManager, job_id: str) -> None:
+        self._manager, self._id = manager, job_id
+
+    @property
+    def cancelled(self) -> bool:
+        return self._manager.get(self._id).cancelling
+
+    @property
+    def closed(self) -> bool:
+        """The backend is stopping: wait for nothing more."""
+        return self._manager.closed
+
+    def progress(self, done: int, total: int, part: str | None = None) -> None:
+        self._manager._update(self._id, progress=JobProgress(done=done, total=total, part=part))
+
+
+#: One stage of a job: what it does, in words, and the work itself.
+Step = tuple[str, Callable[[], object]]
+Steps = Callable[[JobControl], Sequence[Step]]
+
+
+class JobManager:
+    def __init__(self, after: Callable[[], None] = give_back) -> None:
+        """``after`` runs when a job ends, whether or not it worked."""
+        self._after = after
+        self.closed = False
+        self._jobs: dict[str, Job] = {}  # the oldest first
+        self._settings: dict[str, object] = {}
+        self._futures: dict[str, Future] = {}
+        self._lock = threading.Lock()
+        self._video = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job-video")
+        self._frame = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job-frame")
+
+    def close(self) -> None:
+        self.closed = True
+        for worker in (self._video, self._frame):
+            worker.shutdown(wait=False, cancel_futures=True)
+
+    def start(self, kind: JobKind, project_id: str, incident_id: str, steps: Steps, result_url: str,
+              settings: object = None) -> Job:
+        """Queue a job. ``steps`` is asked for its stages when the job's turn
+        comes, so that they fit what earlier jobs made. Asking again for a
+        job that is under way returns that one. With other settings it is
+        refused, except for tracking, which is queued: following the ball
+        goes with following the players."""
+        with self._lock:
+            for job in self._jobs.values():
+                if job.active and not job.cancelling and job.kind == kind and job.incident_id == incident_id:
+                    if self._settings[job.id] == settings:
+                        return job
+                    if kind != "tracking":
+                        raise JobConflict(f"A {kind} with other settings is still {job.state} (job {job.id}). "
+                                          "Wait until it has ended, or cancel it.")
+            job = Job(id="job_" + uuid.uuid4().hex, kind=kind, project_id=project_id, incident_id=incident_id,
+                      created_at=now_utc(), result_url=result_url)
+            self._jobs[job.id] = job
+            self._settings[job.id] = settings
+            for old in [j.id for j in self._jobs.values() if not j.active][:-KEEP]:
+                del self._jobs[old], self._settings[old], self._futures[old]
+            worker = self._video if kind == "tracking" else self._frame
+            self._futures[job.id] = worker.submit(self._run, job.id, steps)
+        return job
+
+    def cancel(self, job_id: str) -> Job | None:
+        """Stop a job as soon as it can be. One that has ended stays as it is."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is not None and job.active:
+                if self._futures[job_id].cancel():  # its turn had not come
+                    job = job.model_copy(update={"state": "cancelled", "finished_at": now_utc()})
+                else:
+                    job = job.model_copy(update={"cancelling": True})
+                self._jobs[job_id] = job
+            return job
+
+    def get(self, job_id: str) -> Job | None:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def list(self, incident_id: str | None = None) -> list[Job]:
+        """Every job, or an incident's, the newest first."""
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if incident_id in (None, j.incident_id)]
+        return jobs[::-1]
+
+    def _update(self, job_id: str, **changes) -> None:
+        with self._lock:
+            self._jobs[job_id] = self._jobs[job_id].model_copy(update=changes)
+
+    def _run(self, job_id: str, steps: Steps) -> None:
+        control = JobControl(self, job_id)
+        self._update(job_id, state="running", started_at=now_utc())
+        state, error = "failed", "It was interrupted."
+        try:
+            todo = steps(control)
+            for n, (stage, work) in enumerate(todo):
+                if control.cancelled:
+                    raise JobCancelled
+                self._update(job_id, stage=stage, done=n, total=len(todo), progress=None)
+                work()
+            self._update(job_id, done=len(todo))
+            state, error = "done", None
+        except JobCancelled:
+            state, error = "cancelled", None
+        except HTTPException as exc:  # how the API's own functions say why not
+            error = str(exc.detail)
+        except JobError as exc:
+            error = str(exc)
+        except Exception as exc:  # report, never leave a job running forever
+            log.exception("Job %s failed.", job_id)
+            error = f"Something went wrong: {exc}"
+        finally:
+            try:
+                self._after()
+            finally:
+                self._update(job_id, state=state, error=error, cancelling=False, progress=None, finished_at=now_utc())
+
+
+def is_followed(app, incident_id: str) -> bool:
+    """Whether the camera, the players or the ball are being followed for an
+    incident, or are about to be."""
+    if any(j.active and j.kind == "tracking" for j in app.state.jobs.list(incident_id)):
+        return True
+    jobs = (getattr(app.state, name).job(incident_id) for name in FOLLOWING)
+    return any(j is not None and j.running for j in jobs)
+
+
+def is_worked_on(app, incident_id: str) -> bool:
+    """Whether something will still be saved for an incident."""
+    return is_followed(app, incident_id) or any(j.active for j in app.state.jobs.list(incident_id))
+
+
+def _known(job: Job | None) -> Job:
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown job id. Jobs are forgotten when the backend restarts; "
+                                                       "the project says what was made.")
+    return job
+
+
+@router.get("/api/jobs/{job_id}")
+def get_job(job_id: str, request: Request) -> Job:
+    """How far a job is. Ask again until it is ``done``, ``failed`` or ``cancelled``."""
+    return _known(request.app.state.jobs.get(job_id))
+
+
+@router.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, request: Request) -> Job:
+    """Stop a job. One that runs says ``cancelling`` until it has stopped; a
+    model in the middle of one frame is not interrupted, so a job in its last
+    stage may still be ``done``. One that has ended stays as it is."""
+    return _known(request.app.state.jobs.cancel(job_id))

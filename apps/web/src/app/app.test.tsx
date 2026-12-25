@@ -92,8 +92,9 @@ const scene = () => ({
   world: { dimensions: DIMENSIONS, camera: have.camera ? CAMERA : null, goals: [], approach: null, objects: [], warnings: [] },
 });
 
-function answer(method: string, url: string): [number, unknown] {
-  const at = url.replace(`/api/incidents/${ID}`, '~').split('?')[0];
+function answer(method: string, url: string, body: { parts?: string[] } = {}): [number, unknown] {
+  const at = url.replace(`/api/incidents/${ID}`, '~').replace('/api/projects/prj_1', '^').split('?')[0];
+  const job = { id: 'job_1', state: 'done', stage: null, done: 1, total: 1, error: null };
   const jobs: Record<string, [string, object]> = {
     '~/camera-track': ['camera', { track: { status: 'ok' } }],
     '~/player-tracks': ['tracks', { incident_frame_index: 312, result: { frames: [], observations: have.referee ? [{ track_id: 1, frame_index: 312, detection: { box: BOX } }] : [], tracks: [{ track_id: 1, observations: 150, class_votes: { referee: 80, player: 40 } }] } }],
@@ -104,17 +105,14 @@ function answer(method: string, url: string): [number, unknown] {
     if (at === '~/detection/detections/det_003/role') role = method === 'DELETE' ? { class_name: 'player', source: 'automatic' } : { class_name: 'referee', source: 'corrected' };
     if (at === '~/detection/detections/det_003/role') return [200, detection()];
     if (at === '~/open') return have.video ? [200, { id: 'vid_1', status: 'ready', error: null, details: null }] : [409, { detail: 'gone' }];
-    if (jobs[at]) make(jobs[at][0]);
-    if (jobs[at]) return [202, followed(...jobs[at])];
+    if (at === '^/tracking') body.parts!.forEach(make);
     if (at === '/api/videos/vid_1/pass-scans') make('moment');
     if (at === '/api/videos/vid_1/pass-scans') return [202, scan('done')];
-    if (at === '~/player-tracks/ground-positions') make('places');
-    if (at === '~/player-tracks/ground-positions') return [200, { incident_id: ID, created_at: 'places made', result: { positions: [], airborne: [{}] } }];
-    if (at === '~/pose-landmarks') return [200, {}];
-    if (at === '~/bodies') have = { ...have, bodies: 'current', built: have.built + 1, stages: {} };
-    if (at === '~/detection') have.detections = true;
+    if (at === '/api/projects') return [200, { id: 'prj_1' }];
+    if (at === '^/reconstruction') have = { ...have, bodies: 'current', built: have.built + 1, stages: {} };
+    if (at === '^/detection') have.detections = true;
     if (at === '~/ground-positions') have.placement = 'ground_positions';
-    if (at === '~/detection') return [200, detection()];
+    if (at.startsWith('^/')) return [202, job];
     if (at.startsWith('~/offside/')) have.offside = correctedStatus();
     return [200, selectionStatus()];
   }
@@ -155,8 +153,8 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
-    calls.push(`${method} ${String(input).replace(`/api/incidents/${ID}`, '~')}`);
-    const [status, body] = answer(method, String(input));
+    calls.push(`${method} ${String(input).replace(`/api/incidents/${ID}`, '~').replace('/api/projects/prj_1', '^')}${String(input).endsWith('/tracking') ? ` ${JSON.parse(String(init?.body)).parts}` : ''}`);
+    const [status, body] = answer(method, String(input), typeof init?.body === 'string' ? JSON.parse(init.body) : undefined);
     return { ok: status < 400, status, statusText: '', json: async () => body };
   }));
   Element.prototype.scrollIntoView = () => undefined;
@@ -232,7 +230,7 @@ describe('the steps', () => {
     open(`#/incident/${ID}/players`);
     await screen.findByRole('button', { name: /Player 4 *Check/ });
     await waitFor(() => expect(calls).toContain('POST ~/ground-positions'));
-    expect(calls.filter((c) => c === 'POST ~/detection')).toHaveLength(1);
+    expect(calls.filter((c) => c === 'POST ^/detection')).toHaveLength(1);
     expect(calls.filter((c) => c === 'POST ~/ground-positions')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Offside' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Continue to Teams' }));
@@ -253,7 +251,7 @@ describe('the steps', () => {
 });
 
 describe('everything we can find out', () => {
-  const started = () => calls.filter((c) => c.startsWith('POST ')).map((c) => c.slice(5)).filter((c) => /track|pass-scans|bodies/.test(c));
+  const started = () => calls.filter((c) => c.startsWith('POST ')).map((c) => c.slice(5)).filter((c) => /track|pass-scans|reconstruction/.test(c));
   it('is found by itself, each part after what helps it, and the bodies wait for it', async () => {
     have = { ...have, bodies: 'none', video: true, made: [] };
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
@@ -262,7 +260,23 @@ describe('everything we can find out', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
     await screen.findByRole('button', { name: 'Continue to Offside' });
     await waitFor(() => expect(have.bodies).toBe('current'));
-    expect(started()).toEqual(['/api/videos/vid_1/pass-scans', '~/camera-track', '~/player-tracks', '~/player-tracks/ground-positions', '~/ball-track', '~/bodies?approach=hybrid&people=all']);
+    expect(started()).toEqual(['/api/videos/vid_1/pass-scans', '^/tracking camera', '^/tracking tracks', '^/tracking places', '^/tracking ball', '^/reconstruction']);
+  });
+  it('goes on with what does not need a part that did not work, and says why it did not', async () => {
+    have = { ...have, bodies: 'none', video: true, made: ['moment'] };
+    const real = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (!String(init?.body).includes('"camera"')) return real(input, init);
+      return { ok: true, status: 202, statusText: '', json: async () => ({ id: 'job_1', state: 'failed', stage: null, done: 0, total: 1, progress: null, error: 'No model here.' }) };
+    }));
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/players`);
+    await waitFor(() => expect(have.made).toEqual(['moment', 'tracks', 'ball']));
+    const bar = await screen.findByRole('region', { name: 'What is running' });
+    await waitFor(() => expect(bar).toHaveTextContent('Following the camera did not work'));
+    fireEvent.click(within(bar).getByRole('button'));
+    expect(bar).toHaveTextContent('No model here.');
+    expect(within(bar).getByRole('button', { name: 'Try again' })).toBeEnabled();
   });
   it('leaves a finished answer alone until it is asked to better it', async () => {
     have = { ...have, video: true, made: ['moment'], stages: {} };
@@ -272,14 +286,14 @@ describe('everything we can find out', () => {
     // Nobody turned out to be in the air: the bodies are as good as they were.
     await waitFor(() => expect(screen.queryByText(/Following|Working out/)).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Follow the play' })).not.toBeInTheDocument();
-    expect(started()).toEqual(['~/camera-track', '~/player-tracks', '~/player-tracks/ground-positions', '~/ball-track']);
+    expect(started()).toEqual(['^/tracking camera', '^/tracking tracks', '^/tracking places', '^/tracking ball']);
   });
   it('rebuilds bodies that were made before a jump was known', async () => {
     have = { ...have, video: true, stages: { bodies: { state: 'improvable', reason: 'det_001 is in the air, which was not known when the bodies were made.' } } };
     open(`#/incident/${ID}/offside`);
     expect(await screen.findByText(/^Player 2 is in the air/, { selector: '.stale p' })).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Rebuild in 3D' })[0]);
-    await waitFor(() => expect(started()).toEqual(['~/bodies?approach=hybrid&people=all']));
+    await waitFor(() => expect(started()).toEqual(['^/reconstruction']));
     await waitFor(() => expect(screen.queryByText(/is in the air/)).not.toBeInTheDocument());
   });
   it('says when the ball was touched at another frame, before anything rests on it', async () => {
@@ -388,7 +402,7 @@ describe('referees', () => {
     open(`#/incident/${ID}/bodies`);
     fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
     await waitFor(() => expect(have.bodies).toBe('current'));
-    const order = ['POST ~/player-tracks', 'PUT ~/detection/detections/det_003/role', 'POST ~/bodies?approach=hybrid&people=all'];
+    const order = ['POST ^/tracking tracks', 'PUT ~/detection/detections/det_003/role', 'POST ^/reconstruction'];
     expect(calls.filter((c) => order.includes(c))).toEqual(order);
   });
   it('are only pointed out in a finished incident', async () => {
@@ -487,7 +501,7 @@ describe('what is running', () => {
     have = { ...have, bodies: 'none', video: true, made: ['moment'] };
     // The camera is never done, so that what comes after it stays lined up.
     const real = fetch;
-    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (init?.method === 'POST' && String(input).endsWith('/camera-track') ? new Promise(() => undefined) : real(input, init))));
+    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (init?.method === 'POST' && String(input).endsWith('/tracking') ? new Promise(() => undefined) : real(input, init))));
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/players`);
     const bar = await screen.findByRole('region', { name: 'What is running' });

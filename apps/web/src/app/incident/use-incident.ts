@@ -1,10 +1,10 @@
 /** Everything one incident has saved, kept up to date as it changes, and the jobs that make it. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { getBodies, reconstructBodies, type BodyApproach, type BodyPeople, type BodyStatus } from '../../bodies/bodies-api';
+import { getBodies, type BodyApproach, type BodyPeople, type BodyStatus } from '../../bodies/bodies-api';
 import { getAutomaticStatus, getCalibration, warmUpAutomatic, type CalibrationRecord } from '../../calibration/calibration-api';
-import { getDetections, getDetectionStatus, resetRole, runDetection, setRole, warmUpDetection, type DetectionRecord, type PersonRole } from '../../detection/detection-api';
+import { getDetections, getDetectionStatus, resetRole, setRole, warmUpDetection, type DetectionRecord, type PersonRole } from '../../detection/detection-api';
 import { setMeasuredBodies } from '../../offside/offside-api';
-import { estimateFrameLandmarks, getFrameLandmarks } from '../../pose/pose-api';
+import { finished, projectOf, startDetection, startReconstruction } from '../../projects/projects-api';
 import { useFinalScene } from '../../scene/use-final-scene';
 import { useSelection } from '../../selection/use-selection';
 import { ApiError } from '../../video/api';
@@ -101,7 +101,8 @@ export function useIncident(id: string) {
     setJob({ id: 'detect', label: 'Finding everyone and the ball', usual: 'The first time takes longer' });
     setJobError(null);
     try {
-      setDetections(await runDetection(id));
+      await finished(await startDetection(await projectOf(id)));
+      setDetections(await getDetections(id));
       await reloadPeople();
     } catch (err) {
       setJobError({ id: 'detect', message: messageOf(err) });
@@ -139,11 +140,12 @@ export function useIncident(id: string) {
     async (approach: BodyApproach, who: BodyPeople, count: number, frames: number) => {
       setJobError(null);
       try {
-        setJob({ id: 'bodies', label: 'Finding heads, hands and feet' });
-        // The landmarks guide the bodies: without them the arms and legs are far more of a guess.
-        if ((await getFrameLandmarks(id)).state !== 'current') await estimateFrameLandmarks(id);
-        setJob({ id: 'bodies', label: `Rebuilding ${count} people in 3D`, usual: String(Math.round(LOADING_S + count * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME))) });
-        await reconstructBodies(id, approach, { people: who, ...(frames > 0 ? { frames } : null) });
+        setJob({ id: 'bodies', label: 'Getting ready to rebuild' });
+        // The backend first makes what the bodies rest on: without the landmarks the arms and legs are far more of a guess.
+        await finished(await startReconstruction(await projectOf(id), { approach, people: who, frames }), { onStage: ({ stage, done, total }) =>
+          setJob(done === total - 1
+            ? { id: 'bodies', label: `Rebuilding ${count} people in 3D`, usual: String(Math.round(LOADING_S + count * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME))) }
+            : { id: 'bodies', label: stage! }) });
         const usable = await loadBodies();
         // The best method made is measured by itself: only another one has to be asked for.
         await setMeasuredBodies(id, usable[0] === approach ? null : approach);

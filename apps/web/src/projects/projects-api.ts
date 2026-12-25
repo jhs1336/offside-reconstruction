@@ -1,0 +1,96 @@
+/**
+ * Projects and their jobs (`backend/api/projects.py`, `jobs.py`). Work that
+ * takes a model runs in the background: starting it answers at once with a
+ * job, which is then asked about until it has ended.
+ */
+import type { BodyApproach, BodyPeople } from '../bodies/bodies-api';
+import { requestJson } from '../video/api';
+
+/** How far the stage in hand is, when it can say; `part`: which part of it this counts. */
+export interface JobProgress {
+  readonly done: number;
+  readonly total: number;
+  readonly part: string | null;
+}
+
+export interface Job {
+  readonly id: string;
+  readonly kind: 'calibration' | 'detection' | 'tracking' | 'reconstruction';
+  readonly project_id: string;
+  readonly incident_id: string;
+  readonly state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  /** Asked to stop, and will as soon as it can. */
+  readonly cancelling: boolean;
+  /** What it is doing, in words. */
+  readonly stage: string | null;
+  /** Stages finished, of how many (0 until it runs). */
+  readonly done: number;
+  readonly total: number;
+  readonly progress: JobProgress | null;
+  readonly created_at: string;
+  readonly started_at: string | null;
+  readonly finished_at: string | null;
+  readonly error: string | null;
+  /** Where its result is, once it is done. */
+  readonly result_url: string;
+}
+
+export type TrackingPart = 'camera' | 'tracks' | 'places' | 'ball';
+export interface TrackingOptions {
+  /** What to make, whether or not it is there already. */
+  readonly parts: readonly TrackingPart[];
+  /** Whether the camera rests on the saved pitch, or on the frames around alone. */
+  readonly use_saved?: boolean;
+}
+
+export interface ReconstructionOptions {
+  readonly approach: BodyApproach;
+  readonly people: BodyPeople;
+  /** Neighbouring frames used on each side (`hybrid` only). */
+  readonly frames: number;
+}
+
+const POLL_MS = 700;
+const post = (body?: unknown): RequestInit =>
+  body === undefined ? { method: 'POST' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+const projectUrl = (id: string) => `/api/projects/${encodeURIComponent(id)}`;
+
+/** The project of an incident, made if it has none. */
+export async function projectOf(incidentId: string): Promise<string> {
+  return (await requestJson<{ readonly id: string }>('/api/projects', post({ incident_id: incidentId }))).id;
+}
+
+export const startDetection = (projectId: string) => requestJson<Job>(`${projectUrl(projectId)}/detection`, post());
+
+/** Follow the camera, the players or the ball through the seconds around the moment. */
+export const startTracking = (projectId: string, options: TrackingOptions) => requestJson<Job>(`${projectUrl(projectId)}/tracking`, post(options));
+
+/** Rebuild the people in 3D, and first whatever the bodies rest on that is missing or out of date. */
+export const startReconstruction = (projectId: string, options: ReconstructionOptions) =>
+  requestJson<Job>(`${projectUrl(projectId)}/reconstruction`, post(options));
+
+export const getJob = (id: string) => requestJson<Job>(`/api/jobs/${encodeURIComponent(id)}`);
+
+interface Waiting {
+  /** Told of every stage the job reaches. */
+  readonly onStage?: (job: Job) => void;
+  /** Told how far it is, every time it is asked. */
+  readonly onPoll?: (job: Job) => void;
+  /** Stop waiting. The job itself goes on. */
+  readonly signal?: AbortSignal;
+}
+
+/** Wait until a job is done; throws what went wrong. */
+export async function finished(started: Job, { onStage, onPoll, signal }: Waiting = {}): Promise<void> {
+  let stage: string | null = null;
+  for (let job = started; ; job = await getJob(job.id)) {
+    if (job.state === 'done') return;
+    if (job.state === 'failed') throw new Error(job.error ?? 'It did not work.');
+    if (job.state === 'cancelled') throw new Error('It was stopped.');
+    onPoll?.(job);
+    if (job.stage !== null && job.stage !== stage) onStage?.(job);
+    stage = job.stage;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    signal?.throwIfAborted();
+  }
+}

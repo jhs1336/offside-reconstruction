@@ -9,6 +9,8 @@ export interface BallTrackState {
   /** A request that failed (not a failed track, which is in `status`). */
   readonly error: string | null;
   readonly start: (body: BallTrackRequest) => Promise<void>;
+  /** Read it again: something else has made it. */
+  readonly reload: () => Promise<void>;
 }
 
 interface Answer {
@@ -49,6 +51,13 @@ export function useBallTrack(incidentId: string | null): BallTrackState {
     };
   }, [incidentId, round]);
 
+  const reload = useCallback(async () => {
+    if (incidentId === null) return;
+    const status = await getBallTrack(incidentId);
+    setAnswer({ incidentId, status, error: null });
+    if (status.state === 'running') setRound((r) => r + 1);
+  }, [incidentId]);
+
   const start = useCallback(
     async (body: BallTrackRequest) => {
       if (incidentId === null) return;
@@ -65,5 +74,5 @@ export function useBallTrack(incidentId: string | null): BallTrackState {
   );
 
   const mine = answer.incidentId === incidentId;
-  return { status: mine ? answer.status : null, error: mine ? answer.error : null, start };
+  return { status: mine ? answer.status : null, error: mine ? answer.error : null, start, reload };
 }
