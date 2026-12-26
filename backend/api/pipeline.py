@@ -30,6 +30,10 @@ States: ``missing``; ``outdated``: made from something that has changed;
 ``improvable``: usable, but something known now would better it; ``failed``:
 tried on the current inputs and not found, so trying again gives the same;
 ``done``. ``reason`` says why in one sentence, naming people by their keys.
+
+``models_state`` says whether the models that made a stage are still the ones
+in use (``model_versions``). It does not change the state: what an earlier
+model found is not wrong, and is made again only when the user asks for it.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.vision.passes.models import TouchRecord
 
+from . import model_versions
 from . import selection as selection_api
 from .bodies import _stale_reason
 from .calibration import TRACK_TRIED_NOTE
@@ -57,8 +62,10 @@ from .incident_store import (
     IncidentNotFoundError,
     IncidentStore,
 )
+from .model_use import ModelUse
 from .player_tracking import _cuts
 from .pose_landmarks import is_current as landmarks_current
+from .stage_cache import NO_CACHE, StageCache
 from .video_store import VideoStore
 from .world import choose_approach
 
@@ -106,6 +113,10 @@ class PipelineStage(_Model):
     #: Its record's warnings, of the parts that the user can correct
     #: (``pitch``, ``people``, ``teams`` and ``feet``).
     warnings: list[str] = []
+    #: The models that made it, and whether they are still the ones in use;
+    #: ``None``: no model did, or that was not asked.
+    models: list[ModelUse] = []
+    models_state: model_versions.ModelsState | None = None
 
 
 class SuggestedMoment(_Model):
@@ -297,7 +308,9 @@ def _bodies(store: IncidentStore, incident_id: str, ctx: selection_api.Context) 
 # --- all of them --------------------------------------------------------------------
 
 
-def build(store: IncidentStore, videos: VideoStore, incident_id: str) -> Pipeline:
+def build(store: IncidentStore, videos: VideoStore, incident_id: str,
+          models: dict[str, list[ModelUse]] | None = None, cache: StageCache = NO_CACHE) -> Pipeline:
+    """``models``: the ones in use now (``model_versions.now``), to compare with."""
     try:
         incident = store.get(incident_id)
     except IncidentNotFoundError:
@@ -345,6 +358,12 @@ def build(store: IncidentStore, videos: VideoStore, incident_id: str) -> Pipelin
     warnings = {stage: list(dict.fromkeys(made.warnings)) for stage, made in (
         ("pitch", fit), ("people", detections and detections.result), ("teams", teams_record and teams_record.result),
         ("feet", ground_record and ground_record.result)) if made}
+    if models is not None:
+        approach = choose_approach(store, incident_id, ready, "auto") if ready is not None else None
+        made = model_versions.made_with(store, incident_id, approach, cache)
+        stages = [s if s.id not in made else s.model_copy(update={
+            "models": made[s.id], "models_state": model_versions.compare(made[s.id], models.get(s.id, []))})
+            for s in stages]
     return Pipeline(incident_id=incident_id, suggested_moment=suggested,
                     stages=[s.model_copy(update={"needs": [n for n in NEEDS.get(s.id, ()) if n not in usable],
                                                   "warnings": warnings.get(s.id, [])}) for s in stages])
@@ -353,4 +372,5 @@ def build(store: IncidentStore, videos: VideoStore, incident_id: str) -> Pipelin
 @router.get("/api/incidents/{incident_id}/pipeline")
 def pipeline(incident_id: str, request: Request) -> Pipeline:
     """What the incident has, what is out of date and what would better it."""
-    return build(request.app.state.incident_store, request.app.state.video_store, incident_id)
+    state = request.app.state
+    return build(state.incident_store, state.video_store, incident_id, model_versions.now(state), state.stage_cache)

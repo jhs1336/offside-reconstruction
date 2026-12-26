@@ -606,7 +606,8 @@ class FrameHybrid(_Model):
     #: The whole reconstruction, and the fit alone (body model excluded).
     elapsed_s: float
     fit_elapsed_s: float
-    #: Energy evaluations the fit used (all people together).
+    #: Energy evaluations the fit used (all people together). Both are of the
+    #: people fitted this time: 0 when everyone's fit was known already.
     evaluations: int
     #: Fitted over neighbouring frames (``frames`` > 0), or why not.
     sequence: SequenceInfo | None = None

@@ -8,6 +8,9 @@ import time
 import pytest
 from fastapi import HTTPException
 
+from backend.api import job_history
+from backend.api.database import ProjectDatabase
+from backend.api.job_history import INTERRUPTED, JobHistory
 from backend.api.jobs import KEEP, Job, JobCancelled, JobConflict, JobError, JobManager
 
 
@@ -210,3 +213,82 @@ def test_cancelled_too_late_is_done(jobs: JobManager) -> None:
     go.set()
     ended = _wait(jobs, job)
     assert ended.state == "done" and not ended.cancelling
+
+
+# --- what has run, written down --------------------------------------------------------
+
+
+@pytest.fixture
+def database(tmp_path):
+    made = ProjectDatabase(tmp_path)
+    yield made
+    made.close()
+
+
+def test_what_ran_is_known_after_a_restart(database) -> None:
+    before = JobManager(after=lambda: None, history=JobHistory(database))
+
+    def steps(control):
+        def bodies():
+            control.at("bodies")
+            raise JobError("The graphics card ran out of memory.")
+
+        return [("Teams", lambda: control.at("teams")), ("Bodies", bodies)]
+
+    failed = _wait(before, before.start("reconstruction", "prj_1", "inc_1", steps, "/result"))
+    done = _wait(before, _start(before, ("One", lambda: time.sleep(0.02))))
+    other = _wait(before, _start(before, ("One", lambda: None), incident="inc_2"))
+    before.close()
+
+    after = JobManager(after=lambda: None, history=JobHistory(database))
+    assert [j.id for j in after.past()] == [other.id, done.id, failed.id] and after.list() == []
+    assert [j.id for j in after.past("inc_1")] == [done.id, failed.id] and len(after.past(limit=1)) == 1
+    again = after.find(failed.id)
+    assert (again.state, again.error) == ("failed", "The graphics card ran out of memory.")
+    teams, bodies = again.stages
+    assert (teams.label, teams.id, bodies.label, bodies.id) == ("Teams", "teams", "Bodies", "bodies")
+    assert teams.started_at <= teams.finished_at <= bodies.started_at and bodies.finished_at is None
+    only, = after.find(done.id).stages
+    assert (only.finished_at - only.started_at).total_seconds() >= 0.015
+    # What has ended stays as it is, and what runs now comes with the rest.
+    assert after.cancel(failed.id).state == "failed" and after.find("job_nope") is None
+    new = _wait(after, _start(after, ("One", lambda: None)))
+    assert [j.id for j in after.past("inc_1")] == [new.id, done.id, failed.id]
+    after.close()
+
+
+def test_one_that_was_cut_off_says_so(database) -> None:
+    go, started = threading.Event(), threading.Event()
+    before = JobManager(after=lambda: None, history=JobHistory(database))
+    running = _start(before, ("Long", lambda: (started.set(), go.wait(10))))
+    queued = _start(before, ("Later", lambda: None), incident="inc_2")
+    assert started.wait(10) and before.past()[0].state == "queued"
+    before.close()  # the app is closed
+    after = JobManager(after=lambda: None, history=JobHistory(database))
+    for job in (running, queued):
+        found = after.find(job.id)
+        assert found.state == "failed" and found.error == INTERRUPTED and not found.active
+    go.set()
+    _wait(before, running)
+    assert after.find(running.id).error == INTERRUPTED  # nothing is written down once it was closed
+    after.close()
+
+
+def test_a_job_does_not_need_its_history(tmp_path) -> None:
+    (tmp_path / "projects.db").write_bytes(b"not a database, " * 100)
+    jobs = JobManager(after=lambda: None, history=JobHistory(ProjectDatabase(tmp_path)))
+    job = _wait(jobs, _start(jobs, ("One", lambda: None)))
+    assert job.state == "done" and [j.id for j in jobs.past()] == [job.id]
+    jobs.close()
+
+
+def test_an_incidents_newest_jobs_are_kept(database, monkeypatch) -> None:
+    monkeypatch.setattr(job_history, "KEEP", 3)
+    history = JobHistory(database)
+    jobs = JobManager(after=lambda: None, history=history)
+    made = [_wait(jobs, _start(jobs, ("One", lambda: None))) for _ in range(5)]
+    other = _wait(jobs, _start(jobs, ("One", lambda: None), incident="inc_2"))
+    jobs.close()
+    assert [j.id for j in history.list("inc_1")] == [j.id for j in made[:1:-1]]
+    history.forget("inc_1")
+    assert [j.id for j in history.list()] == [other.id]

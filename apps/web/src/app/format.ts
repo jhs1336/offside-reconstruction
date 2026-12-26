@@ -33,6 +33,19 @@ export const VERDICT: Readonly<Record<Classification, string>> = {
   indeterminate: 'Too close to tell',
 };
 
+/** What a person decided, once they had seen the answer. */
+export const DECISION = { offside: 'Offside', onside: 'Onside', unclear: 'Too close to call' } as const;
+
+/** 14:32 today, else 24 Dec, 14:32. */
+export function whenText(iso: string, today = new Date()): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return at.toDateString() === today.toDateString() ? time : `${at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+/** 38 MB, 1.2 GB. */
+export const fileSize = (bytes: number) => (bytes > 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
+
 /** "leicester_60s.mkv" -> "leicester_60s". */
 export const videoName = (file: string) => file.replace(/\.[a-z0-9]{2,4}$/i, '');
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

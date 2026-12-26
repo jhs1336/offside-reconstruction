@@ -208,13 +208,16 @@ class HybridKeyframes:
     line_colours: object | None = None
     known: PitchDimensions | None = None
     known_size: tuple[bool, bool] = (False, False)
+    #: Runs the detectors on frames as they see them (BGR); default: the
+    #: calibrator's ``prepare_batch``.
+    prepare: Callable[[Sequence[np.ndarray]], list] | None = None
 
     def __call__(self, images: Sequence[np.ndarray], dims: PitchDimensions | None, fixed_size: bool,
                  position_m: tuple[float, float, float] | None) -> list[KeyframeCalibration | None]:
         import cv2
 
         from ..camera_model.refine import CameraPrior
-        from ..hybrid_calibration.calibrator import fit_prepared, known_size_settings, prepare_from
+        from ..hybrid_calibration.calibrator import fit_prepared, known_size_settings
         from ..line_colours import apply_line_colours
         from ..pitch_model import DEFAULT_PITCH
 
@@ -234,11 +237,7 @@ class HybridKeyframes:
             chunk = [apply_line_colours(cv2.cvtColor(np.ascontiguousarray(im), cv2.COLOR_RGB2BGR), self.line_colours)
                      for im in images[start:start + self.batch]]
             with self.lock or _NoLock():
-                heat = cal.detector.heatmaps(chunk)
-                for bgr, (probs, scale) in zip(chunk, heat):
-                    h, w = bgr.shape[:2]
-                    detection = cal.detector.decode(probs, scale, w, h)
-                    frame = prepare_from(bgr, probs, scale, detection, cal.classical)
+                for frame in (self.prepare or cal.prepare_batch)(chunk):
                     result = fit_prepared(frame, dims or DEFAULT_PITCH, hybrid, cal.rules, camera_prior=prior)
                     out.append(keyframe_from_hybrid(result, self.settings))
         return out

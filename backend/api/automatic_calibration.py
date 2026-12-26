@@ -1,9 +1,10 @@
 """Automatic calibration of stored incident frames, with the hybrid calibrator.
 
 The semantic network loads on the first request (a few seconds) and stays
-loaded. Both detectors' output for the last few frames is kept, so a user's
-correction refits in a fraction of a second instead of running the
-detectors again. PyTorch is imported only when the network is first needed.
+loaded. Both detectors' output for the last few frames is kept in memory, so
+a user's correction refits in a fraction of a second instead of running the
+detectors again, and for every frame in the cache (``stage_cache``), the
+camera track's keyframes included. PyTorch is imported only when the network is first needed.
 
 The same detections validate every calibration of the frame, manual ones
 included (:meth:`AutomaticCalibrationService.detections`). Without the
@@ -30,8 +31,12 @@ from backend.vision.calibration import PitchDimensions
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
 from backend.vision.calibration.line_colours import LineColourFilter, apply_line_colours
 
+from .cached_models import cached_lines, line_detector_key
+from .model_use import ModelUse
+from .model_versions import of_lines
 from .calibration_models import AutomaticCalibrationStatus, CalibrationLine, CalibrationPoint
 from .media import REPO_ROOT
+from .stage_cache import NO_CACHE, StageCache
 
 if TYPE_CHECKING:
     from backend.vision.calibration.camera_model.refine import CameraPrior
@@ -72,7 +77,8 @@ class AutomaticCalibrationService:
     """Loads the calibrator on first use and keeps recent frames' detections."""
 
     def __init__(self, checkpoint: Path | None = None, device: str | None = None,
-                 cache_size: int = CACHE_SIZE) -> None:
+                 cache_size: int = CACHE_SIZE, cache: StageCache = NO_CACHE) -> None:
+        self._cache = cache
         self.checkpoint = checkpoint or DEFAULT_CHECKPOINT
         self.device = device
         self.cache_size = cache_size
@@ -108,6 +114,9 @@ class AutomaticCalibrationService:
                      f"(expected at {self.checkpoint}). Calibrate manually, or see the README to train it."),
         )
 
+    def models(self) -> list[ModelUse]:
+        return of_lines(self.checkpoint) if self.checkpoint.is_file() else []
+
     def _load(self) -> HybridCalibrator:
         if self._calibrator is None:
             status = self.status()
@@ -119,6 +128,7 @@ class AutomaticCalibrationService:
                 self._calibrator = HybridCalibrator(self.checkpoint, device=self.device)
             except Exception as exc:  # a corrupt or incompatible checkpoint
                 raise AutomaticCalibrationUnavailable(f"The pitch-marking model could not be loaded: {exc}") from exc
+            self.models()  # which it is, while its file is the one loaded
         return self._calibrator
 
     def warm_up(self) -> AutomaticCalibrationStatus:
@@ -155,17 +165,28 @@ class AutomaticCalibrationService:
         with self._lock:
             calibrator = self._load()
         return HybridKeyframes(calibrator, lock=self._lock, line_colours=line_filter, known=known,
-                               known_size=known_size)
+                               known_size=known_size, prepare=self._lines if self._cache.on else None)
+
+    def _lines(self, images: Sequence[np.ndarray]) -> list[PreparedFrame]:
+        """The detectors' output for frames as they see them, from the cache
+        where they were seen before. The caller holds the lock."""
+        def run(new: Sequence[np.ndarray]) -> list[PreparedFrame]:
+            calibrator = self._load()
+            return [calibrator.prepare(new[0])] if len(new) == 1 else calibrator.prepare_batch(new)
+
+        return cached_lines(self._cache, line_detector_key(self.checkpoint), images, run)
 
     def prepare(self, key: str, frame_path: Path, line_filter: LineColourFilter | None = None) -> PreparedFrame:
         """Both detectors' output for a frame, from the cache when present."""
         key = _cache_key(key, line_filter)
         with self._lock:
+            if not self.status().available:
+                self._load()  # says why
             frame = self._frames.get(key)
             if frame is not None:
                 self._frames.move_to_end(key)
                 return frame
-            frame = self._load().prepare(detector_frame(frame_path, line_filter))
+            frame = self._lines([detector_frame(frame_path, line_filter)])[0]
             self._frames[key] = frame
             while len(self._frames) > self.cache_size:
                 self._frames.popitem(last=False)

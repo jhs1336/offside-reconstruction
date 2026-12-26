@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse
 from backend.vision.detection.overlay import png
 
 from .automatic_calibration import read_frame
+from .cached_models import same_but_for_time
 from .calibration_models import CalibrationRecord
 from .detection_corrections import CorrectionError, carry_over, set_role
 from .detection_models import DetectionFrame, DetectionRecord, DetectionStatus, RoleChange
@@ -32,6 +33,8 @@ from .detection_service import DetectionService, DetectionUnavailable, pitch_fra
 from .gpu import bodies_aside
 from .incident_models import IncidentRecord
 from .incident_store import DETECTIONS_DEBUG_NAME, IncidentNotFoundError, IncidentStore, now_utc
+from . import verdict
+from .workspace import follow_people, new_keys
 
 router = APIRouter(tags=["detection"])
 
@@ -84,6 +87,14 @@ def detect_incident(incident_id: str, request: Request) -> DetectionRecord:
             note = (f"{lost} earlier role correction{'s' if lost > 1 else ''} could not be matched to the new "
                     f"detections and {'were' if lost > 1 else 'was'} dropped.")
             result = result.model_copy(update={"warnings": [*result.warnings, note]})
+        moved = new_keys(previous.result, result)
+        request.app.state.answer_history.follow_people(incident_id, moved)
+        verdict.follow_people(store, incident_id, moved)
+        nameless = follow_people(store, incident_id, moved)
+        if nameless:
+            result = result.model_copy(update={"warnings": [*result.warnings, (
+                f"{nameless} name{'s' if nameless > 1 else ''} you gave could not be matched to anyone found now and "
+                f"{'were' if nameless > 1 else 'was'} dropped.")]})
     record = DetectionRecord(
         incident_id=incident_id,
         created_at=now_utc(),
@@ -94,6 +105,10 @@ def detect_incident(incident_id: str, request: Request) -> DetectionRecord:
         corrected_at=corrected_at,
         result=result,
     )
+    if previous is not None and same_but_for_time(
+            previous, record.model_copy(update={"calibration_updated_at": previous.calibration_updated_at})):
+        # The same people again keep their time, so that nothing made from them is taken for out of date.
+        record = record.model_copy(update={"created_at": previous.created_at})
     debug = png(read_frame(frame_path), result)
     return store.save_detections(record, debug)
 

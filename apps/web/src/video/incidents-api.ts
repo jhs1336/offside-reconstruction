@@ -93,6 +93,10 @@ export interface IncidentSummary {
   readonly note_preview: string;
   readonly point_count: number;
   readonly selection_method?: IncidentRecord['selection_method'];
+  /** What the user decided (null: nothing yet). */
+  readonly decision?: 'offside' | 'onside' | 'unclear' | null;
+  /** What the user called its project (null: nothing). */
+  readonly name?: string | null;
 }
 
 export interface IncidentVerification {

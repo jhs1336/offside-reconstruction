@@ -462,10 +462,11 @@ def _cut_warning(scan_: Scan, shot: Shot) -> list[str]:
 
 def track_incident(source: FrameSource, incident: int, calibrator: KeyframeCalibrator,
                    settings: TrackingSettings = TrackingSettings(), saved: KeyframeCalibration | None = None,
-                   progress: Progress | None = None) -> CameraTrack:
-    """The camera through the continuous shot around the incident frame."""
+                   progress: Progress | None = None, scan_with: Callable[..., Scan] | None = None) -> CameraTrack:
+    """The camera through the continuous shot around the incident frame.
+    ``scan_with`` stands in for :func:`scan` (one that remembers, say)."""
     first, last = window(source, incident, settings)
-    s = scan(source, first, last, settings, progress)
+    s = (scan_with or scan)(source, first, last, settings, progress)
     shots = split_shots(first, last, s.boundaries, incident)
     shot = next(sh for sh in shots if sh.contains_incident)
     track = track_shot(source, s, shot, incident, calibrator, settings, saved, progress)

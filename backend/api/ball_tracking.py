@@ -33,11 +33,15 @@ from backend.vision.tracking import source_frames
 from backend.vision.video import FrameNotFoundError
 
 from .ball_tracking_models import BallFrame, BallTrackProgress, BallTrackRecord, BallTrackRequest, BallTrackStatus
+from .cached_models import CachedBall, ball_detector_key
 from .gpu import bodies_aside, give_back
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .jobs import JobCancelled
+from .model_use import ModelUse
+from .model_versions import ball_installed, of_ball
 from .player_tracking import _cuts
+from .stage_cache import NO_CACHE, StageCache
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
 
 router = APIRouter(tags=["ball tracking"])
@@ -87,7 +91,10 @@ class BallTrackingService:
     """One ball-tracking job at a time in the background; the detector is
     made on the first job and kept."""
 
-    def __init__(self, detector: Callable[[], tuple[BallDetector, float | None, str | None]] | None = None) -> None:
+    def __init__(self, detector: Callable[[], tuple[BallDetector, float | None, str | None]] | None = None,
+                 cache: StageCache = NO_CACHE) -> None:
+        """``cache`` keeps what the app's own detector finds in each frame."""
+        self._cache = cache
         self._factory = detector or default_ball_detector
         self._detector: tuple[BallDetector, float | None, str | None] | None = None
         self._jobs: dict[str, _Job] = {}
@@ -106,6 +113,9 @@ class BallTrackingService:
                 return []
             self._detector = None
             return ["ball detector"]
+
+    def models(self) -> list[ModelUse]:
+        return ball_installed() if self._factory is default_ball_detector else []
 
     def job(self, incident_id: str) -> _Job | None:
         with self._lock:
@@ -133,6 +143,7 @@ class BallTrackingService:
                 self._detector = self._factory()
             except Exception as exc:  # missing package or weights
                 raise BallDetectorUnavailable(f"The ball detector could not be loaded: {exc}") from exc
+            of_ball(self._detector[0])  # which it is, while its file is the one loaded
         return self._detector
 
     def _run(self, job: _Job, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry,
@@ -153,13 +164,19 @@ class BallTrackingService:
                 job.progress = BallTrackProgress(done=done, total=total)
 
             detector, threshold, warning = self._load()
+            models = of_ball(detector)
+            if self._cache.on and self._factory is default_ball_detector:
+                key = ball_detector_key(detector)
+                if key is not None:
+                    detector = CachedBall(self._cache, key, detector)
             result = track_ball(source_frames(source, first, last), detector, fps=fps, cuts=cuts or (),
                                 people=people, total=last - first + 1, progress=progress, threshold=threshold)
             if warning:
                 result = result.model_copy(update={"warnings": [warning, *result.warnings]})
             store.save_ball_track(BallTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
-                incident_frame_index=centre, cuts=cuts, people_masked=people is not None, result=result))
+                incident_frame_index=centre, cuts=cuts, people_masked=people is not None, result=result,
+                models=models))
         except JobCancelled:
             job.error = "It was stopped."
         except BallDetectorUnavailable as exc:

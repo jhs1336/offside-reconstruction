@@ -38,7 +38,7 @@ class ProjectVideo(_Model):
 
 
 class ProjectRecord(_Model):
-    """What is stored (``project.json``)."""
+    """What is stored of the project itself (``project_store``)."""
 
     schema_version: Literal[1] = 1
     id: str
@@ -54,6 +54,11 @@ class CreateProjectRequest(_Model):
     #: An incident saved without a project, to make one for. The project that
     #: has it already is returned instead, if there is one.
     incident_id: Annotated[str, Field(max_length=64)] | None = None
+
+
+class RenameRequest(_Model):
+    #: ``null``: back to its video and moment.
+    name: Name | None
 
 
 class MomentInput(_Model):
@@ -107,7 +112,7 @@ class Project(_Model):
     #: What has been made for the moment, what is missing and what is out of
     #: date (``pipeline``); empty without a moment.
     stages: list[PipelineStage]
-    #: The moment's jobs since the backend started, the newest first.
+    #: The moment's latest jobs, the newest first.
     jobs: list[Job]
 
 
@@ -116,6 +121,8 @@ class ProjectSummary(_Model):
 
     id: str
     name: str
+    #: The user called it that; else it is its video and the moment in it.
+    named: bool
     created_at: datetime
     updated_at: datetime
     video_file_name: str | None

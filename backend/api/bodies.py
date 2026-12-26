@@ -63,11 +63,11 @@ from backend.vision.calibration.camera_model.models import camera_of
 from backend.vision.detection.masks import decode
 from backend.vision.reconstruction.appearance import AppearanceSettings, PersonInput, Progress, reconstruct
 from backend.vision.pose.landmarks import to_landmarks
-from backend.vision.reconstruction.geometric import GeometricSettings, Weights
+from backend.vision.reconstruction.geometric import GeometricResult, GeometricSettings, Weights
 from backend.vision.reconstruction.geometric.proportions import load as load_proportions
 from backend.vision.reconstruction.geometric import reconstruct as reconstruct_geometric
 from backend.vision.reconstruction.glb import write_glb
-from backend.vision.reconstruction.hybrid import HybridSettings
+from backend.vision.reconstruction.hybrid import HybridResult, HybridSettings
 from backend.vision.reconstruction.hybrid import Weights as HybridWeights
 from backend.vision.reconstruction.hybrid import reconstruct as reconstruct_hybrid
 from backend.vision.reconstruction.hybrid.offsets import load as load_offsets
@@ -88,16 +88,22 @@ from backend.vision.reconstruction.sam3d import (
 from . import selection as selection_api
 from .automatic_calibration import read_frame
 from .body_models import BodyModelEntry, BodyRecord, BodyStatus
+from .cached_models import CachedBodyModel, CachedFits, body_model_key, cached_bodies
 from .body_windows import _LOOSE_SYNTHPOSE, PersonEntry, TrackSources, build_windows, ground_evidence
 from .calibration_models import CalibrationRecord
 from .gpu import release_others
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .pose_landmarks import is_current as landmarks_current
+from .stage_cache import NO_CACHE, StageCache
 
 router = APIRouter(tags=["3D bodies"])
 
 #: Packages the vendored SAM 3D Body code needs (the ``body3d`` extra).
 _NEEDS = ("torch", "roma", "yacs", "omegaconf", "einops", "timm")
+#: What fits everyone's frames together (``cached_bodies``).
+FITTING_CODE = ("backend/vision/reconstruction", "backend/vision/calibration/camera_model/camera.py",
+                "backend/vision/pose/landmarks.py")
+
 log = logging.getLogger(__name__)
 
 Weight = Annotated[float, Query(ge=0, le=100)]
@@ -133,7 +139,10 @@ def _unwatched() -> None:
 class BodyService:
     """Holds the body models, each loaded on first use (one reconstruction at a time)."""
 
-    def __init__(self, factory=None) -> None:
+    def __init__(self, factory=None, cache: StageCache = NO_CACHE) -> None:
+        """``cache`` keeps each person's body and fit: only those something
+        changed for are made again."""
+        self.cache = cache
         self._factory = factory or SamBodyEstimator
         self._models: dict[str, object] = {}
         self.lock = threading.Lock()
@@ -142,7 +151,10 @@ class BodyService:
         if name not in VARIANTS:
             raise KeyError(name)
         if name not in self._models:
-            self._models[name] = self._factory(name)
+            model = self._factory(name)
+            if self.cache.on and self._factory is SamBodyEstimator and (key := body_model_key(name)) is not None:
+                model = CachedBodyModel(self.cache, key, model)
+            self._models[name] = model
         return self._models[name]
 
     def release_models(self) -> list[str]:
@@ -195,9 +207,12 @@ def body_models() -> list[BodyModelEntry]:
 
 def _stale_reason(record: BodyRecord, ctx: selection_api.Context) -> str | None:
     d = ctx.detections
-    if (record.detections_created_at != d.created_at or record.detections_corrected_at != d.corrected_at
-            or record.pixel_sha256 != d.frame.pixel_sha256):
+    if record.detections_created_at != d.created_at or record.pixel_sha256 != d.frame.pixel_sha256:
         return "The detections changed since the bodies were made."
+    # A role says how tall someone probably is. It matters to those who have a body, and only while it differs.
+    roles = {p.id: p.class_name for p in d.result.detections}
+    if any(roles.get(p.key) != p.class_name for p in record.result.people):
+        return "Someone's role changed since the bodies were made."
     if record.calibration_updated_at != ctx.calibration.updated_at:
         return "The calibration changed since the bodies were made."
     return None
@@ -288,7 +303,8 @@ def reconstruct_bodies(
             weights=Weights(reprojection=w_reprojection, bone=w_bone, ground=w_ground, pose=w_pose,
                             temporal=w_temporal), hypotheses=hypotheses)
         return _geometric(store, incident_id, ctx, camera, scene, wanted, landmark_record, settings, window, people,
-                          measured_proportions=proportions == "measured", progress=progress)
+                          measured_proportions=proportions == "measured", progress=progress,
+                          cache=request.app.state.bodies.cache)
     inputs = _appearance_inputs(ctx, scene, wanted, landmark_record)
     appearance = AppearanceSettings(prompts=PromptSettings(mode=prompts), placement=placement, use_mask=mask)
     image = cv2.cvtColor(read_frame(store.frame_path(incident_id)), cv2.COLOR_BGR2RGB)
@@ -305,8 +321,10 @@ def reconstruct_bodies(
 
         def run():
             if frames <= 0:
-                return reconstruct_hybrid(image, camera, inputs, service.model(model), grounds, settings, appearance,
-                                          landmark_model, offsets_model, progress)
+                body_model = service.model(model)
+                fits = CachedFits(service.cache, body_model.key) if isinstance(body_model, CachedBodyModel) else None
+                return reconstruct_hybrid(image, camera, inputs, body_model, grounds, settings, appearance,
+                                          landmark_model, offsets_model, progress, fits)
             return _temporal(request, store, incident_id, image, camera, inputs, service.model(model), grounds,
                              settings, appearance, landmark_model, offsets_model, frames, progress)
     else:
@@ -364,7 +382,9 @@ def _temporal(request: Request, store: IncidentStore, incident_id: str, image, c
     from .body_sequences import neighbour_frames
 
     def load_pose():
-        return request.app.state.pose_landmarks.model(landmark_model or DEFAULT_MODEL)
+        found = request.app.state.pose_landmarks.model(landmark_model or DEFAULT_MODEL)
+        found.load()  # now: without it the frames are not used
+        return found
 
     detection = getattr(request.app.state, "detection", None)
     detect = getattr(detection, "detect_image", None)
@@ -376,8 +396,16 @@ def _temporal(request: Request, store: IncidentStore, incident_id: str, image, c
                                     offsets_model, progress)
         return replace(result, bodies=result.bodies.model_copy(update={"sequence": info}))
     temporal = TemporalSettings(hybrid=replace(settings, uncertainty=False))
-    return reconstruct_sequence(image, camera, inputs, estimator, grounds, fi, ti, neighbours, temporal, appearance,
-                                landmark_model, offsets_model, info, progress=progress)
+
+    def fit():
+        return reconstruct_sequence(image, camera, inputs, estimator, grounds, fi, ti, neighbours, temporal, appearance,
+                                    landmark_model, offsets_model, info, progress=progress)
+
+    if not isinstance(estimator, CachedBodyModel):
+        return fit()
+    return cached_bodies(request.app.state.bodies.cache, (
+        "temporal", estimator.key, image, camera, inputs, grounds, fi, ti, neighbours, temporal, appearance,
+        landmark_model, offsets_model, info), FITTING_CODE, HybridResult, fit)
 
 
 def _appearance_inputs(ctx, scene, wanted: set[str], landmark_record) -> list[PersonInput]:
@@ -425,19 +453,27 @@ def _ground_evidence(ctx, scene, wanted: set[str]) -> dict:
     return out
 
 
+def _make_room(request: Request, estimator) -> None:
+    needs_room = getattr(estimator, "needs_room", None)
+    if needs_room is not None and needs_room():
+        released = release_others(request.app)
+        if released:
+            log.info("Released %s to make room for the body model.", ", ".join(released))
+
+
 def _on_gpu(request: Request, service: BodyService, run, estimator=None):
     """``run()`` with the body model, once more after the other services
     let the GPU go if it did not fit; a 503 when the model cannot run. On a
     small GPU they let it go first: by now the people, the ball and the
     camera have been followed, and trying to fit beside their models takes
-    longer than loading them again for the next incident."""
-    needs_room = getattr(estimator, "needs_room", None)
+    longer than loading them again for the next incident. A model behind the
+    cache may not have to load, and makes room only when it does."""
     try:
         with service.lock:
-            if needs_room is not None and needs_room():
-                released = release_others(request.app)
-                if released:
-                    log.info("Released %s to make room for the body model.", ", ".join(released))
+            if isinstance(estimator, CachedBodyModel):
+                estimator.before_load = lambda: _make_room(request, estimator)
+            else:
+                _make_room(request, estimator)
             try:
                 return run()
             except GpuMemoryError as exc:
@@ -459,7 +495,7 @@ def _on_gpu(request: Request, service: BodyService, run, estimator=None):
 
 def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wanted: set[str], landmark_record,
                settings: GeometricSettings, window: int, people: str, measured_proportions: bool = True,
-               progress: Progress | None = None) -> BodyRecord:
+               progress: Progress | None = None, cache: StageCache = NO_CACHE) -> BodyRecord:
     """Approach B: each wanted person's skeleton fitted over their window
     (``body_windows``), saved with its mannequin meshes."""
     landmarks: dict[str, np.ndarray] = {}
@@ -489,8 +525,12 @@ def _geometric(store: IncidentStore, incident_id: str, ctx, camera, scene, wante
     measured = load_proportions(landmark_model) if measured_proportions else None
     if measured and settings.proportions is None:
         settings = replace(settings, proportions=measured)
-    result = reconstruct_geometric(windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes,
-                                   proportions_model=landmark_model if measured else None, progress=progress)
+    proportions_model = landmark_model if measured else None
+    result = cached_bodies(
+        cache, ("geometric", windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes,
+                proportions_model), FITTING_CODE, GeometricResult,
+        lambda: reconstruct_geometric(windows, ctx.width, ctx.height, settings, window, info, landmark_model, notes,
+                                      proportions_model=proportions_model, progress=progress))
     annotated = annotate(result.bodies, result.meshes, camera, _frame_people(ctx, None, landmarks),
                          mannequin.vertex_parts())
     record = BodyRecord(

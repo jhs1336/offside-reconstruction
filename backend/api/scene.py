@@ -29,6 +29,7 @@ from backend.vision.reconstruction.models import Approach
 from backend.vision.world.coherence import check_scene
 from backend.vision.world.models import AlignMode, WorldScene
 
+from . import answers
 from . import selection as selection_api
 from .incident_models import IncidentRecord
 from .incident_store import (
@@ -209,7 +210,8 @@ def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, ali
 @router.get("/api/incidents/{incident_id}/scene")
 def final_scene(incident_id: str, request: Request, approach: SceneApproach = "auto",
                 align: AlignMode = "image") -> FinalSceneStatus:
-    return _build(_store(request), incident_id, approach, align)
+    return answers.scene(request.app, incident_id, approach, align,
+                         lambda: _build(_store(request), incident_id, approach, align))
 
 
 @router.post("/api/incidents/{incident_id}/scene")

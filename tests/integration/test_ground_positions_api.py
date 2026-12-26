@@ -92,6 +92,13 @@ def test_frame_positions_need_detections_and_calibration_and_go_stale(client: Te
     # The ground point is where the feet are, drawn back into the image.
     assert first["image"][1] == pytest.approx(139.0, abs=2.0)
     assert client.get(url).json()["state"] == "current"
+    # Someone's role moves nobody.
+    assert client.put(f"{base}/detection/detections/det_000/role", json={"class_name": "referee"}).status_code == 200
+    assert client.get(url).json()["state"] == "current"
+    # Detecting again and finding the same leaves everything made from it as it is.
+    assert client.post(f"{base}/detection").status_code == 200
+    assert client.get(url).json()["state"] == "current"
+    client.detector.shift = 1.0  # type: ignore[attr-defined]
     assert client.post(f"{base}/detection").status_code == 200
     assert client.get(url).json()["state"] == "stale"
 

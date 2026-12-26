@@ -52,6 +52,7 @@ export function StagesTab({ work, active }: { readonly work: Work; readonly acti
           { head: 'State', cell: (s) => <span className={STATE[s.state]}>{s.state === 'done' || s.state === 'failed' ? s.state : <em>{s.state}</em>}</span> },
           { head: 'Made', cell: (s) => (s.made_at === null ? '' : when(s.made_at)) },
           { head: 'Why', long: true, cell: (s) => [s.reason, s.needs.length > 0 ? `Needs ${s.needs.map((n) => STAGE[n].label.toLowerCase()).join(', ')}.` : null].filter(Boolean).join(' ') },
+          { head: 'Models', long: true, cell: (s) => <>{s.models_state === 'current' || !s.models_state ? null : <em>{s.models_state}: </em>}{(s.models ?? []).map((m) => [m.weights.split('/').at(-1), m.version?.slice(0, 8)].filter(Boolean).join(' ') || `${m.part} not recorded`).join(', ')}</> },
           {
             head: '', right: true, cell: (s) => {
               const { make } = STAGE[s.id];

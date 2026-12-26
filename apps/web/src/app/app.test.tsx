@@ -39,13 +39,27 @@ let have: {
   /** The recording camera is known: the 3D can be flown into. */
   camera: boolean;
   /** Stages that are not simply there or missing. */
-  stages: Partial<Record<string, { state?: string; reason?: string; warnings?: string[] }>>;
+  stages: Partial<Record<string, { state?: string; reason?: string; warnings?: string[]; models_state?: string }>>;
   /** det_003 is a referee to those who follow them, though this frame has a player. */
   referee: boolean;
   suggested: { scan_id: string; touch_id: string; frame_index: number; offset: number; confidence: number } | null;
 };
 let calls: string[];
+/** What the backend has saved of the user's names and progress. */
+/** The answers it has had, and the jobs that have run. */
+let history: object[];
+let ran: object[];
+/** What the user decided, what projects are called, what is in the trash, and what older models made. */
+let verdict: { verdict: object | null; now: object | null; changed: boolean };
+let projects: { id: string; name: string; named: boolean; moment: { incident_id: string } }[];
+let deleted: object[];
+/** When the pitch was saved. */
+let pitchAt: string;
+let replaced: object[];
+let workspace: { names: Record<string, string>; [key: string]: unknown } | null;
 const JOB = { id: 'job_1', kind: 'tracking', state: 'running', cancelling: false, stage: null, stage_id: null, stage_started_at: null, done: 0, total: 1, progress: null as object | null, first_progress: null, first_progress_at: null, error: null, result_url: '' };
+
+const DECIDED = { key: 'det_001', margin_m: 0.08, range_m: 0.15, classification: 'indeterminate', line_goal_distance_m: 16.6 };
 
 const NEEDS: Record<string, string[]> = { places: ['camera', 'tracks'], bodies: ['people', 'pitch'] };
 const pipeline = () => {
@@ -76,7 +90,7 @@ const selection = () => ({
 });
 const selectionStatus = () =>
   have.calibration && have.detections
-    ? { state: 'ready', reason: null, corrected_at: null, lost: 0, selection: selection(), inputs: { detections_created_at: 'd1', detections_corrected_at: null, teams_created_at: 't1', calibration_updated_at: 'c1', placement: have.placement, ground_positions_created_at: null } }
+    ? { state: 'ready', reason: null, corrected_at: null, lost: 0, selection: selection(), inputs: { detections_created_at: 'd1', detections_corrected_at: null, teams_created_at: 't1', calibration_updated_at: pitchAt, placement: have.placement, ground_positions_created_at: null } }
     : { state: 'unavailable', reason: 'Detect the people first.', corrected_at: null, lost: 0, selection: null, inputs: null };
 let role: { class_name: string; source: string };
 const BOX = { x_min: 850, y_min: 250, x_max: 880, y_max: 300 };
@@ -102,6 +116,31 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
     '~/ball-track': ['ball', { result: { fps: 25, points: [] } }],
   };
   const scan = (state: string) => ({ scan: { id: 'scan_1', state, progress: { stage_done: 0, stage_total: 0 } }, record: {}, touches: [], cuts: [] });
+  if (method === 'PATCH' && at === '~/workspace') {
+    const { names, ...rest } = body as { names?: Record<string, string> };
+    workspace = { confirmed: 1, skipped_bodies: false, moment_kept: false, referees: [], flights: [], held: false, ...workspace, ...rest, names: { ...workspace?.names, ...names } };
+    return [200, workspace];
+  }
+  if (at === '~/verdict' && method !== 'GET') {
+    const { decision, note } = body as { decision?: string; note?: string };
+    verdict = { verdict: method === 'DELETE' ? null : { decided_at: '2026-12-20T10:00:00Z', decision, note, answer: DECIDED }, now: null, changed: false };
+    return [200, verdict];
+  }
+  if (at === '^' && method === 'PATCH') {
+    const { name } = body as { name: string | null };
+    projects = [{ id: 'prj_1', name: name ?? 'match.mkv, 12.48 s', named: name !== null, moment: { incident_id: ID } }];
+    return [200, projects[0]];
+  }
+  if (at === '^' && method === 'DELETE') {
+    deleted = [{ id: 'gone_1', incident_id: ID, name: 'match.mkv, 0:12.48', size_bytes: 35_000_000, deleted_at: '2026-12-20T10:00:00Z' }];
+    return [200, deleted[0]];
+  }
+  if (at.startsWith('/api/projects/deleted/')) return [200, (deleted = [])];
+  if (at === '~/offside/history/1/return') {
+    have.offside = offsideStatus();
+    pitchAt = 'c2';
+    return [200, { changed: ['pitch', 'selection'], lost: 1 }];
+  }
   if (method !== 'GET') {
     if (at === '~/detection/detections/det_003/role') role = method === 'DELETE' ? { class_name: 'player', source: 'automatic' } : { class_name: 'referee', source: 'corrected' };
     if (at === '~/detection/detections/det_003/role') return [200, detection()];
@@ -119,24 +158,30 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
   }
   if (jobs[at]) return [200, followed(...jobs[at])];
   switch (at) {
-    case '/api/jobs': return [200, []];
+    case '/api/jobs': return [200, url.includes('active=true') ? [] : ran];
+    case '~/offside/history': return [200, history];
+    case '~/verdict': return [200, verdict];
+    case '/api/projects': return [200, projects];
+    case '/api/projects/deleted': return [200, deleted];
+    case '/api/models/replaced': return [200, replaced];
     case '/api/dev/session': return [200, { open: true }];
     case '/api/calibration/template': return [200, TEMPLATE];
+    case '~/workspace': return [200, workspace];
     case '~/pipeline': return [200, pipeline()];
     case '~/player-tracks/ground-positions': return [200, { state: 'current', reason: null, record: { incident_id: ID, created_at: 'places made', result: { positions: [], airborne: [{}] } } }];
     case '~/pose-landmarks': return [200, { state: 'current', record: null }];
     case '~/verify': return [200, { status: 'matches', messages: [] }];
     case '/api/videos/vid_1/frames': return [200, { pts: Array.from({ length: 700 }, (_, i) => i), time_base: { numerator: 1, denominator: 25 }, start_pts: 0 }];
-    case '/api/incidents': return [200, [
-      { id: ID, created_at: '2026-12-20T10:00:00Z', file_name: 'match.mkv', pts: 1, time_s: 12.48, frame_index: 312, note_preview: 'Through ball', point_count: 0 },
+    case '/api/incidents': return [200, deleted.length > 0 ? [] : [
+      { id: ID, created_at: '2026-12-20T10:00:00Z', file_name: 'match.mkv', pts: 1, time_s: 12.48, frame_index: 312, note_preview: 'Through ball', point_count: 0, name: projects[0]?.named ? projects[0].name : null, decision: (verdict.verdict as { decision?: string } | null)?.decision ?? null },
       { id: 'inc_other', created_at: '2026-12-21T10:00:00Z', file_name: 'cup.mkv', pts: 1, time_s: 61, frame_index: 1525, note_preview: '', point_count: 0 },
     ]];
     case '/api/scenes': return [200, [{ id: ID, calibration: true, detections: true, bodies: ['hybrid'] }]];
     case '~': return [200, {
-      id: ID, created_at: '', selection_method: 'manual_frame_selection', video: { video_id: 'vid_1', file_name: 'match.mkv', source_path: 'C:/match.mkv' },
+      id: ID, created_at: '', selection_method: 'manual_frame_selection', video: { video_id: 'vid_1', file_name: 'match.mkv', source_path: 'C:/match.mkv', size_bytes: 38_400_000 },
       timing: { pts: 1, time_s: 12.48, frame_index: 312 }, frame_image: { width: 1280, height: 720 }, annotations: { note: '', points: [] },
     }];
-    case '~/calibration': return have.calibration ? [200, { incident_id: ID, method: 'automatic', updated_at: 'c1', dimensions: DIMENSIONS, points: [], homography_pitch_to_image: H, homography_image_to_pitch: H, lens_k: 0, fit: null, automatic: null, camera: null, validation: null }] : [404, { detail: 'none' }];
+    case '~/calibration': return have.calibration ? [200, { incident_id: ID, method: 'automatic', updated_at: pitchAt, dimensions: DIMENSIONS, points: [], homography_pitch_to_image: H, homography_image_to_pitch: H, lens_k: 0, fit: null, automatic: null, camera: null, validation: null }] : [404, { detail: 'none' }];
     case '~/detection': return have.detections ? [200, detection()] : [404, { detail: 'none' }];
     case '~/selection': return [200, selectionStatus()];
     case '~/teams': return [200, { state: 'current', record: null }];
@@ -150,6 +195,12 @@ beforeEach(() => {
   have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, camera: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, suggested: null, referee: false };
   role = { class_name: 'player', source: 'automatic' };
   calls = [];
+  workspace = null;
+  history = [];
+  ran = [];
+  verdict = { verdict: null, now: null, changed: false };
+  pitchAt = 'c1';
+  [projects, deleted, replaced] = [[], [], []];
   localStorage.clear();
   localStorage.setItem('offside.layout', JSON.stringify({ show: 'footage' }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -407,7 +458,7 @@ it('draws the distance of everyone it could be about on the footage, until told 
 
 describe('the flight from the footage into the 3D', () => {
   const flying = () => screen.queryByRole('region', { name: 'Flying into the 3D' });
-  const flights = () => JSON.parse(localStorage.getItem(`offside.progress.${ID}`)!).flights;
+  const flights = (are: string[]) => waitFor(() => expect(workspace?.flights).toEqual(are));
   it('comes by itself for the first line, and once skipped does not come again', async () => {
     have = { ...have, bodies: 'none', camera: true };
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
@@ -416,7 +467,7 @@ describe('the flight from the footage into the 3D', () => {
     await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/offside`));
     act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
     fireEvent.click(await screen.findByRole('button', { name: 'Take off' }));
-    expect(flights()).toEqual([]);
+    await flights([]);
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     await waitFor(() => expect(flying()).not.toBeInTheDocument());
   });
@@ -426,7 +477,7 @@ describe('the flight from the footage into the 3D', () => {
     open(`#/incident/${ID}/bodies`);
     fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
     await waitFor(() => expect(have.bodies).toBe('current'));
-    expect(flights()).toEqual(['bodies', 'offside']);
+    await flights(['bodies', 'offside']);
   });
   it('can be asked for with only the footage on screen, and then shows the 3D it lands in', async () => {
     vi.stubGlobal('ResizeObserver', class {
@@ -629,5 +680,240 @@ describe('the developer tools', () => {
     expect(calls.filter((c) => c.includes('/api/dev'))).toEqual([]);
     expect(screen.queryByRole('region', { name: 'Developer tools' })).toBeNull();
     leave();
+  });
+});
+
+describe('names and progress', () => {
+  const KANE = { names: { det_001: 'Kane', team0: '' }, confirmed: 5, skipped_bodies: false, moment_kept: false, referees: [], flights: [], held: false };
+  it('are opened as they were left, in any browser', async () => {
+    workspace = { ...KANE, names: { det_001: 'Kane' } };
+    open(`#/incident/${ID}/offside`);
+    expect(await within(right()).findByRole('heading', { name: 'Kane' })).toBeInTheDocument();
+    expect(calls.filter((c) => c.startsWith('PATCH'))).toEqual([]); // looking changes nothing
+  });
+  it('are saved with the incident a moment after they are given, once', async () => {
+    open(`#/incident/${ID}/players`);
+    fireEvent.click(await screen.findByRole('button', { name: /^2 *Player 2/ }));
+    const field = within(right()).getByRole('textbox', { name: 'Name' });
+    for (const text of ['K', 'Ka', 'Kane']) fireEvent.change(field, { target: { value: text } });
+    expect(workspace).toBeNull();
+    await waitFor(() => expect(workspace?.names).toEqual({ det_001: 'Kane' }));
+    expect(calls.filter((c) => c.startsWith('PATCH'))).toHaveLength(1);
+    expect(localStorage.getItem(`offside.names.${ID}`)).toBeNull();
+  });
+  it('kept in this browser before are handed over, and nothing the backend has is lost', async () => {
+    workspace = { ...KANE, names: { det_001: 'Kane' }, confirmed: 3 };
+    localStorage.setItem(`offside.names.${ID}`, JSON.stringify({ det_001: 'Old', det_002: 'Upamecano' }));
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/offside`);
+    await waitFor(() => expect(workspace).toMatchObject({ names: { det_001: 'Kane', det_002: 'Upamecano' }, confirmed: 4 }));
+    await waitFor(() => expect(localStorage.getItem(`offside.names.${ID}`)).toBeNull());
+    expect(localStorage.getItem(`offside.progress.${ID}`)).toBeNull();
+  });
+  it('that cannot be saved are said so, stay on screen and in the browser that had them', async () => {
+    localStorage.setItem(`offside.names.${ID}`, JSON.stringify({ det_001: 'Kane' }));
+    const real = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => (init?.method === 'PATCH' ? { ok: false, status: 500, statusText: '', json: async () => ({ detail: 'The disk is full.' }) } : real(input, init))));
+    open(`#/incident/${ID}/offside`);
+    expect(await screen.findByText(/not saved yet: The disk is full/)).toBeInTheDocument();
+    expect(within(right()).getByRole('heading', { name: 'Kane' })).toBeInTheDocument();
+    expect(localStorage.getItem(`offside.names.${ID}`)).not.toBeNull();
+  });
+});
+
+describe('what it had before', () => {
+  const past = (number: number, margin: number, more: object) => ({
+    number, made_at: '2026-12-20T10:00:00Z', approach: 'hybrid', line_goal_distance_m: 19.7, line_set_by: 'second_last_opponent', line_key: 'det_003', corrections: [], changes: [], current: false, back_to: null, corrected: 'same',
+    margins: [{ key: 'det_001', margin_m: margin, range_m: 0.15, classification: margin > 0.15 ? 'offside_position' : 'indeterminate', chance_beyond: 0.8 }], ...more,
+  });
+  it('is shown beside the answer it has now, with what changed it', async () => {
+    history = [past(3, 0.08, { current: true, changes: ['The bodies were rebuilt.', 'det_003 is the second-last opponent.', 'The boundary is at x 88.20 m.'] }), past(1, 0.31, {})];
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click(await within(right()).findByText('Earlier answers'));
+    const [now, first] = within(within(right()).getByText('Earlier answers').closest('details')!).getAllByRole('listitem').filter((li) => li.querySelector('header'));
+    expect(now).toHaveTextContent('Now+8 cm±15 cmToo close to tell. Line 19.70 m from the goal.The bodies were rebuilt.Player 4 is the second-last opponent.You moved the line.');
+    expect(first).toHaveTextContent('+31 cm±15 cmOffside position. Line 19.70 m from the goal.The first answer');
+  });
+  it('can be gone back to, and the bodies are then made for it again', async () => {
+    history = [past(3, 0.08, { current: true, back_to: '2026-12-19T09:00:00Z' }), past(2, 0.2, { corrected: 'unknown' }), past(1, 0.31, { corrected: 'other' })];
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click(await within(right()).findByText('Earlier answers'));
+    expect(within(right()).getByText(/^You went back to 19 Dec|^You went back to Dec 19/)).toBeInTheDocument();
+    // Only where there is something to go back to, and it is known what.
+    const button = within(right()).getByRole('button', { name: 'Go back to this' });
+    have.bodies = 'stale';
+    have.stages = { bodies: { state: 'outdated' } };
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(calls).toContain('POST ~/offside/history/1/return'));
+    await waitFor(() => expect(calls).toContain('POST ^/reconstruction'));
+    await waitFor(() => expect(right()).toHaveTextContent('1 correction could not be put back'));
+  });
+  it('is not mentioned while there is only the one answer', async () => {
+    history = [past(1, 0.08, { current: true })];
+    open(`#/incident/${ID}/offside`);
+    await waitFor(() => expect(calls).toContain('GET ~/offside/history'));
+    expect(within(right()).queryByText('Earlier answers')).not.toBeInTheDocument();
+  });
+  it('lists what has run, how long it took and what went wrong', async () => {
+    const at = (s: number) => `2026-12-20T10:00:${String(s).padStart(2, '0')}Z`;
+    ran = [
+      { ...JOB, id: 'c', kind: 'reconstruction', state: 'failed', error: 'The graphics card ran out of memory.', created_at: at(20), started_at: at(20), finished_at: at(52), stages: [{ label: 'Telling the teams apart', id: 'teams', started_at: at(20), finished_at: at(22) }, { label: 'Rebuilding everyone in 3D', id: 'bodies', started_at: at(22), finished_at: null }] },
+      { ...JOB, id: 'b', kind: 'tracking', state: 'done', created_at: at(1), started_at: at(1), finished_at: at(9), stages: [{ label: 'Following the camera', id: 'camera', started_at: at(1), finished_at: at(9) }] },
+    ];
+    open(`#/incident/${ID}/bodies`);
+    fireEvent.click(await within(right()).findByText('What has run'));
+    const [bodies, camera] = await waitFor(() => {
+      const all = within(within(right()).getByText('What has run').closest('details')!).getAllByRole('listitem');
+      expect(all).toHaveLength(2);
+      return all;
+    });
+    expect(bodies).toHaveTextContent('Rebuilding in 3D32 s');
+    expect(bodies).toHaveTextContent('Did not work. The graphics card ran out of memory.');
+    expect(bodies.dataset.tip).toBe('Telling the teams apart: 2.0 s. Rebuilding everyone in 3D: not finished');
+    expect(camera).toHaveTextContent('Following the camera8.0 s');
+  });
+});
+
+describe('the models', () => {
+  it('that have been replaced since are said so, and what they made can be made again', async () => {
+    have.stages = { people: { models_state: 'current' }, ball: { models_state: 'unknown' }, landmarks: { models_state: 'replaced' } };
+    open(`#/incident/${ID}/bodies`);
+    fireEvent.click(await within(right()).findByText('Model versions'));
+    const fold = within(right()).getByText('Model versions').closest('details')!;
+    expect(fold).toHaveTextContent('Model versions1 olderPlayers and ballCurrentFollowing the ballNot recordedHeads, hands and feetOlder');
+    const again = within(fold).getByRole('button', { name: 'Make them again' });
+    await waitFor(() => expect(again).toBeEnabled());
+    calls = [];
+    fireEvent.click(again);
+    await waitFor(() => expect(calls).toContain('POST ^/refresh'));
+    // Everything is read again when it is done.
+    await waitFor(() => expect(calls).toEqual(expect.arrayContaining(['GET ~/calibration', 'GET ~/detection', 'GET ~/selection', 'GET ~/camera-track', 'GET ~/scene?approach=auto'])));
+  });
+  it('are not mentioned where nothing is known of them', async () => {
+    open(`#/incident/${ID}/bodies`);
+    await within(right()).findByText('What has run');
+    await waitFor(() => expect(calls).toContain('GET ~/pipeline'));
+    expect(within(right()).queryByText('Model versions')).not.toBeInTheDocument();
+  });
+});
+
+describe('the user’s decision', () => {
+  it('is made on an attacker, with a reason, and can be changed or removed', async () => {
+    open(`#/incident/${ID}/offside`);
+    const mark = await within(right()).findByRole('button', { name: 'Mark as decided' });
+    expect(mark).toBeDisabled();
+    fireEvent.click(await within(right()).findByRole('button', { name: 'Onside' }));
+    fireEvent.change(within(right()).getByRole('textbox', { name: 'Why' }), { target: { value: 'Level at best.' } });
+    fireEvent.click(mark);
+    expect(await within(right()).findByRole('button', { name: 'Save report (PDF)' })).toBeEnabled();
+    expect(right()).toHaveTextContent('OnsidePlayer 2, +8 cmLevel at best.');
+    fireEvent.click(within(right()).getByRole('button', { name: 'Change' }));
+    expect(within(right()).getByRole('textbox', { name: 'Why' })).toHaveValue('Level at best.');
+    fireEvent.click(within(right()).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(right()).getByRole('button', { name: 'Remove' }));
+    await within(right()).findByRole('button', { name: 'Mark as decided' });
+  });
+  it('has to be made again before a report once the answer is another', async () => {
+    verdict = { verdict: { decided_at: '2026-12-20T10:00:00Z', decision: 'offside', note: '', answer: { ...DECIDED, margin_m: 0.4 } }, now: DECIDED, changed: true };
+    open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('The answer has changed since');
+    expect(right()).toHaveTextContent('It is now +8 cm for Player 2. You decided on +40 cm.');
+    expect(within(right()).queryByRole('button', { name: 'Save report (PDF)' })).not.toBeInTheDocument();
+    fireEvent.click(within(right()).getByRole('button', { name: 'Decide again' }));
+    expect(within(right()).getByRole('button', { name: 'Offside' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(right()).getByRole('button', { name: 'Mark as decided' }));
+    await within(right()).findByRole('button', { name: 'Save report (PDF)' });
+  });
+});
+
+describe('a project', () => {
+  it('is renamed where it is open, and goes by that name', async () => {
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    const field = screen.getByRole('textbox', { name: 'Name of the project' });
+    fireEvent.change(field, { target: { value: 'Cup final' } });
+    fireEvent.blur(field);
+    await screen.findByRole('heading', { name: 'Cup final' });
+    await waitFor(() => expect(document.title).toMatch(/^Cup final/));
+  });
+  it('is not deleted without being asked about', async () => {
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete project' }));
+    const ask = () => screen.getByRole('alertdialog', { name: 'Delete project' });
+    fireEvent.click(within(ask()).getByRole('button', { name: 'Keep it' }));
+    expect(calls).not.toContain('DELETE ^');
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete project' }));
+    fireEvent.click(within(ask()).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(location.hash).toBe('#/'));
+    expect(calls).toContain('DELETE ^');
+  });
+  it('is renamed and deleted from the list, and comes back from there', async () => {
+    verdict = { verdict: { decision: 'onside' }, now: null, changed: false };
+    open('#/');
+    await screen.findByText('Decided: Onside');
+    const menu = () => screen.getByRole('button', { name: /^Change .*(0:12\.48|Cup final)/ });
+    fireEvent.click(menu());
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name of the project' }), { target: { value: 'Cup final' } });
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Name of the project' }));
+    await screen.findByText('Cup final');
+    fireEvent.click(menu());
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    const undo = await screen.findByRole('button', { name: 'Undo' });
+    await screen.findByText('Recently deleted');
+    expect(screen.queryByText('Cup final')).not.toBeInTheDocument();
+    fireEvent.click(undo);
+    await waitFor(() => expect(calls).toContain('POST /api/projects/deleted/gone_1/restore'));
+    await screen.findByText('Cup final');
+    expect(screen.queryByText('Recently deleted')).not.toBeInTheDocument();
+  });
+  it('made with older models can be found', async () => {
+    replaced = [{ incident_id: ID, replaced: ['feet'] }];
+    open('#/');
+    fireEvent.click(await screen.findByRole('button', { name: 'Older models (1)' }));
+    expect(screen.getByText('Made with older models')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /^cup/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('a project as one file', () => {
+  it('is exported with what was typed last, and with the video only when that is there', async () => {
+    const saved: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { saved.push(`${workspace?.names.det_001} ${this.getAttribute('href')}`); });
+    open(`#/incident/${ID}/players`);
+    fireEvent.click(await screen.findByRole('button', { name: /^2 *Player 2/ }));
+    fireEvent.change(within(right()).getByRole('textbox', { name: 'Name' }), { target: { value: 'Kane' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
+    expect(screen.getByRole('button', { name: 'Export with video (38 MB)' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Export project' }));
+    await waitFor(() => expect(saved).toEqual(['Kane /api/projects/prj_1/export?video=false']));
+  });
+  const importing = async (answered: [number, object]) => {
+    const real = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => (input === '/api/projects/import' ? { ok: answered[0] < 400, status: answered[0], statusText: '', json: async () => answered[1] } : real(input, init))));
+    open('#/');
+    fireEvent.change(await screen.findByLabelText('A project’s file'), { target: { files: [new File(['x'], 'final.offside.zip')] } });
+  };
+  const MADE = { project_id: 'prj_2', incident_id: ID, name: 'Final', copy_of_one_here: false, video_found: true, left_out: [] };
+  it('is opened at once when it has come in whole', async () => {
+    await importing([201, MADE]);
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}`));
+  });
+  it('says first what there is to know', async () => {
+    await importing([201, { ...MADE, copy_of_one_here: true, video_found: false }]);
+    const said = (await screen.findByText('Imported Final')).parentElement!;
+    expect(said).toHaveTextContent('a second one beside it');
+    expect(said).toHaveTextContent('Its video is not on this computer.');
+    fireEvent.click(within(said).getByRole('button', { name: 'Open it' }));
+    expect(location.hash).toBe(`#/incident/${ID}`);
+  });
+  it('says why one was not taken', async () => {
+    await importing([422, { detail: 'This is not a project saved by this app.' }]);
+    expect(await screen.findByText('This is not a project saved by this app.')).toBeInTheDocument();
   });
 });

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { getBodies, type BodyApproach, type BodyPeople, type BodyStatus } from '../../bodies/bodies-api';
 import { getAutomaticStatus, getCalibration, warmUpAutomatic, type CalibrationRecord } from '../../calibration/calibration-api';
 import { getDetections, getDetectionStatus, resetRole, setRole, warmUpDetection, type DetectionRecord, type PersonRole } from '../../detection/detection-api';
-import { setMeasuredBodies } from '../../offside/offside-api';
-import { activeJobs, cancelJob, finished, projectOf, startDetection, startReconstruction, Stopped, type Job } from '../../projects/projects-api';
+import { returnTo, setMeasuredBodies, type ReturnedAnswer } from '../../offside/offside-api';
+import { activeJobs, cancelJob, finished, projectOf, startDetection, startReconstruction, startRefresh, Stopped, type Job } from '../../projects/projects-api';
 import { useFinalScene } from '../../scene/use-final-scene';
 import { useSelection } from '../../selection/use-selection';
 import { ApiError } from '../../video/api';
@@ -29,7 +29,7 @@ const LOADING_S = 10;
 const SECONDS_A_FRAME = 2;
 export const bodySeconds = (approach: BodyApproach, people: number, frames: number) => Math.round(LOADING_S + people * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME));
 
-export type JobId = 'detect' | 'feet' | 'bodies';
+export type JobId = 'detect' | 'feet' | 'bodies' | 'refresh';
 /** Something being made in the frame, as the user is told of it. */
 export interface Making {
   readonly id: JobId;
@@ -41,7 +41,8 @@ export interface Making {
   readonly run: Run;
 }
 
-export function useIncident(id: string) {
+/** `onFound`: everyone was looked for again, and may have another key. */
+export function useIncident(id: string, onFound: () => Promise<unknown>) {
   const video = useIncidentSequence();
   const { open } = video;
   useEffect(() => void open(id), [open, id]);
@@ -144,10 +145,11 @@ export function useIncident(id: string) {
 
   const detectUnder = useCallback(
     (start: () => Promise<Job>) => make({ id: 'detect', label: 'Finding everyone and the ball', usual: null, note: 'The first time takes longer' }, start, async () => {
-      setDetections(await getDetections(id));
+      const [found] = await Promise.all([getDetections(id), onFound()]);
+      setDetections(found);
       await reloadPeople();
     }),
-    [id, make, reloadPeople],
+    [id, make, reloadPeople, onFound],
   );
   const detect = useCallback(() => detectUnder(async () => startDetection(await projectOf(id))), [id, detectUnder]);
   /** What someone is (null: back to what was found). Their team and part are then worked out again. */
@@ -167,6 +169,31 @@ export function useIncident(id: string) {
     },
     [id, reloadPeople],
   );
+
+  /** Everything but the video, as it is saved now. */
+  const readAgain = useCallback(async () => {
+    const [c, d] = await Promise.all([orNone(getCalibration(id)), orNone(getDetections(id)), onFound()]);
+    setCalibration(c);
+    setDetections(d);
+    await Promise.all([loadBodies(), reloadPeople()]);
+  }, [id, onFound, loadBodies, reloadPeople]);
+  /** Set everything by hand as it was for an earlier answer. */
+  const goBack = useCallback(async (number: number): Promise<ReturnedAnswer> => {
+    setChanging(true);
+    try {
+      const returned = await returnTo(id, number);
+      await readAgain();
+      return returned;
+    } finally {
+      setChanging(false);
+    }
+  }, [id, readAgain]);
+  /** Make again what a replaced model made. */
+  const refreshUnder = useCallback(
+    (start: () => Promise<Job>) => make({ id: 'refresh', label: 'Getting ready', usual: null }, start, readAgain, ({ stage }) => (stage === null ? {} : { label: stage })),
+    [make, readAgain],
+  );
+  const refresh = useCallback(() => refreshUnder(async () => startRefresh(await projectOf(id))), [id, refreshUnder]);
 
   const byApproach = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].state !== 'none');
   const current = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].state === 'current');
@@ -196,16 +223,17 @@ export function useIncident(id: string) {
   useEffect(() => {
     const controller = new AbortController();
     activeJobs(id, controller.signal).then((all) => {
-      const under = all.find((j) => j.kind === 'reconstruction' || j.kind === 'detection');
+      const under = all.find((j) => j.kind === 'reconstruction' || j.kind === 'detection' || j.kind === 'refresh');
       if (!under || behind.current !== null) return;
-      if (under.kind === 'detection') void detectUnder(async () => under);
+      if (under.kind === 'refresh') void refreshUnder(async () => under);
+      else if (under.kind === 'detection') void detectUnder(async () => under);
       else {
         const made = new URLSearchParams(under.result_url.split('?')[1]).get('approach');
         void buildUnder(APPROACHES.find((a) => a === made) ?? 'hybrid', async () => under, {});
       }
     }, () => undefined);
     return () => controller.abort();
-  }, [id, detectUnder, buildUnder]);
+  }, [id, detectUnder, buildUnder, refreshUnder]);
 
   /** Look at, and measure, bodies already made another way. */
   const measureOn = useCallback(
@@ -247,6 +275,8 @@ export function useIncident(id: string) {
     build,
     loadBodies,
     measureOn,
+    goBack,
+    refresh,
   };
 }
 export type IncidentData = ReturnType<typeof useIncident>;

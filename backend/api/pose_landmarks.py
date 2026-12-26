@@ -28,8 +28,10 @@ from backend.vision.pose.frame import estimate_frame
 from backend.vision.pose.landmarks import FORMAT_SIZE, LANDMARKS, to_landmarks
 
 from .automatic_calibration import read_frame
+from .cached_models import CachedLandmarks, landmark_model_key
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .pose_landmark_models import FrameLandmarkRecord, FrameLandmarkStatus, PoseModelEntry
+from .stage_cache import NO_CACHE, StageCache
 
 router = APIRouter(tags=["pose landmarks"])
 
@@ -42,7 +44,9 @@ class LandmarkService:
     """Holds the pose models, each loaded on first use (one inference at a
     time)."""
 
-    def __init__(self, factory=None) -> None:
+    def __init__(self, factory=None, cache: StageCache = NO_CACHE) -> None:
+        """``cache`` keeps the models' answers."""
+        self._cache = cache
         self._factory = factory or load_model
         self._models: dict[str, PoseModel] = {}
         self.lock = threading.Lock()
@@ -61,8 +65,18 @@ class LandmarkService:
             self.lock.release()
 
     def model(self, name: str) -> PoseModel:
+        """A model. Behind the cache it loads when it is first needed, and
+        says only then when it cannot (``LandmarksUnavailable``); its ``load``
+        asks now."""
         if name not in MODELS:
             raise KeyError(name)
+        if self._cache.on and self._factory is load_model:
+            key = landmark_model_key(MODELS[name])
+            if key is not None:
+                return CachedLandmarks(self._cache, key, lambda: self._loaded(name), MODELS[name])
+        return self._loaded(name)
+
+    def _loaded(self, name: str) -> PoseModel:
         if name not in self._models:
             needs = "transformers" if MODELS[name].family == "heatmap" else "onnxruntime"
             if self._factory is load_model and importlib.util.find_spec(needs) is None:
@@ -102,8 +116,9 @@ def _known(store: IncidentStore, incident_id: str) -> None:
 
 
 def is_current(record: FrameLandmarkRecord, detections) -> bool:
+    """Of these people. Landmarks are found on everyone, whoever they are: a
+    role corrected since changes nothing."""
     return (record.detections_created_at == detections.created_at
-            and record.detections_corrected_at == detections.corrected_at
             and record.pixel_sha256 == detections.frame.pixel_sha256)
 
 

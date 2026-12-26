@@ -268,12 +268,14 @@ def test_what_the_backend_says_of_itself(client: TestClient, incident: dict, tmp
     _unlock(client)
     body = client.get("/api/dev/backend").json()
     assert {s["name"] for s in body["settings"]} == {"OFFSIDE_MEDIA_ROOTS", "OFFSIDE_INCIDENTS_DIR",
-                                                     "OFFSIDE_VIDEOS_DIR", "OFFSIDE_GROUND_POSE"}
+                                                     "OFFSIDE_VIDEOS_DIR", "OFFSIDE_PROJECTS_DIR",
+                                                     "OFFSIDE_CACHE_DIR", "OFFSIDE_CACHE_GB", "OFFSIDE_GROUND_POSE"}
     assert KEY not in json.dumps(body)
-    assert [s["items"] for s in body["storage"]] == [1, 0, 0]
+    assert [s["items"] for s in body["storage"]][:3] == [1, 0, 0]
+    assert [s["label"].split(":")[0] for s in body["storage"]][3:] == ["Projects", "Cache"]
     client.delete(f"/api/dev/incidents/{incident['id']}")
     stored = client.get("/api/dev/backend").json()["storage"]
-    assert [s["items"] for s in stored] == [0, 0, 1] and stored[0]["size_bytes"] == 0 and stored[2]["size_bytes"] > 0
+    assert [s["items"] for s in stored][:3] == [0, 0, 1] and stored[0]["size_bytes"] == 0 and stored[2]["size_bytes"] > 0
 
     assert "/api/incidents/{incident_id}/pipeline" in client.get("/api/dev/routes").json()["paths"]
 

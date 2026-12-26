@@ -8,6 +8,7 @@ import { Alert, Button, Facts, IconButton, Section, Setting, useElapsed } from '
 import { Running } from './Running';
 import { Sides, Who } from './parts';
 import { stageIn, type StageId } from './plan';
+import { MadeWith, Ran } from './Past';
 import type { Work, WorkProps } from './work';
 
 const METHODS: readonly (readonly [BodyApproach, string])[] = [['hybrid', 'Hybrid'], ['appearance', 'Appearance'], ['geometric', 'Geometric']];
@@ -88,6 +89,8 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
           <p className="note">Everyone is then measured where they stand, which is much less exact: expect a range two to three times as wide.</p>
           <div className="actions"><Button kind="quiet" onClick={() => work.skipBodies(true)}>Go on without them</Button></div>
         </Section>
+        <MadeWith work={work} />
+        <Ran work={work} />
       </>
     );
   }
@@ -122,6 +125,8 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
       ) : null}
       {work.hasBodies && work.scene3d?.bodies && work.scene3d.bodies.count < (work.selection?.people.length ?? 0) ? <Section><p className="note">{plural((work.selection?.people.length ?? 0) - work.scene3d.bodies.count, 'person has', 'people have')} no body: a plain figure stands in for them.</p></Section> : null}
       {how}
+      <MadeWith work={work} />
+      <Ran work={work} />
     </>
   );
 }

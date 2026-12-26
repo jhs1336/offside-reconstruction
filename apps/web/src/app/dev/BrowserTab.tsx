@@ -1,4 +1,4 @@
-/** What the app keeps in this browser only: names, layout, display choices, how far each incident was confirmed. */
+/** What the app keeps in this browser only: the layout and what is shown. */
 import { useState } from 'react';
 import { messageOf } from '../format';
 import { Button, Section } from '../ui/controls';
@@ -47,7 +47,7 @@ export function BrowserTab({ active }: { readonly active: boolean }) {
       <Column>
         <Section title="Kept in this browser" aside={<Button onClick={() => setAll(readAll())}>Refresh</Button>}>
           <Table label="Kept in this browser" rows={all} keyOf={(e) => e.key} current={open} onPick={(e) => { setOpen(e.key); setDraft(null); setError(null); }} none="Nothing yet." columns={[{ head: 'What', cell: (e) => e.key.slice(PREFIX.length) }, { head: 'Size', right: true, cell: (e) => bytes(e.text.length) }]} />
-          <div className="actions"><Button disabled={all.length === 0} onClick={() => { if (window.confirm('Forget every name, layout and choice the app keeps in this browser? This cannot be undone.')) change(() => all.forEach((e) => localStorage.removeItem(e.key))); }}>Forget all of it</Button></div>
+          <div className="actions"><Button disabled={all.length === 0} onClick={() => { if (window.confirm('Forget every layout and choice the app keeps in this browser? This cannot be undone.')) change(() => all.forEach((e) => localStorage.removeItem(e.key))); }}>Forget all of it</Button></div>
         </Section>
       </Column>
       <Column wide={3}>
@@ -65,7 +65,7 @@ export function BrowserTab({ active }: { readonly active: boolean }) {
               <Button onClick={() => change(() => localStorage.removeItem(open))}>Forget</Button>
             </div>
           </Section>
-        ) : <Section><p className="note">Pick one to look at it. Names, the layout, what is shown, and how far each incident was confirmed are kept here only.</p></Section>}
+        ) : <Section><p className="note">Pick one to look at it. The layout and what is shown are kept here only. Names and progress are in the incident’s own workspace.json, under Files.</p></Section>}
       </Column>
     </Columns>
   );

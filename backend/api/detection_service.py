@@ -29,8 +29,12 @@ from backend.vision.detection import (
 from backend.vision.detection.detector import role_checkpoint
 
 from .automatic_calibration import read_frame
+from .cached_models import CachedPeople, people_detector_key
 from .calibration_models import CalibrationRecord
 from .detection_models import DetectionStatus
+from .model_use import ModelUse
+from .model_versions import of_people
+from .stage_cache import NO_CACHE, StageCache
 
 
 class DetectionUnavailable(RuntimeError):
@@ -61,7 +65,10 @@ def _default_factory() -> PlayerDetector:
 
 class DetectionService:
     def __init__(self, factory: Callable[[], PlayerDetector] | None = None,
-                 roles: Callable[[], bool] | None = None) -> None:
+                 roles: Callable[[], bool] | None = None, cache: StageCache = NO_CACHE) -> None:
+        """``cache`` keeps what the app's own detector finds: a frame looked
+        at before does not load it."""
+        self._cache = cache
         self._factory = factory or _default_factory
         self._roles = roles or _role_model_installed
         self._detector: PlayerDetector | None = None
@@ -81,6 +88,9 @@ class DetectionService:
             return ["people detector"]
         finally:
             self._lock.release()
+
+    def models(self) -> list[ModelUse]:
+        return of_people(default_settings()) if self._factory is _default_factory else []
 
     def status(self) -> DetectionStatus:
         if importlib.util.find_spec("rfdetr") is None and self._factory is _default_factory:
@@ -130,14 +140,19 @@ class DetectionService:
     def detect_image(self, image_rgb: np.ndarray, pitch: PitchFrame | None = None) -> FrameDetections:
         """Detect in an RGB image (a video frame that is not stored)."""
         with self._lock:
-            detector = self._load()
-            return detector.detect(image_rgb, pitch=pitch)
+            return self._remembering().detect(image_rgb, pitch=pitch)
+
+    def _remembering(self) -> PlayerDetector:
+        """The detector, behind the cache when there is one."""
+        if self._cache.on and self._factory is _default_factory and self.status().available:
+            settings = default_settings()
+            key = people_detector_key(settings)
+            if key is not None:
+                return CachedPeople(self._cache, key, self._load, uses_pitch=settings.kit_check is not None)
+        return self._load()
 
     def detect(self, frame_path: Path, pitch: PitchFrame | None = None) -> FrameDetections:
         """Detect in a stored frame; ``pitch`` (from the frame's calibration)
         lets the detector use pitch positions to tell goalkeepers from
         referees."""
-        image = cv2.cvtColor(read_frame(frame_path), cv2.COLOR_BGR2RGB)
-        with self._lock:
-            detector = self._load()
-            return detector.detect(image, pitch=pitch)
+        return self.detect_image(cv2.cvtColor(read_frame(frame_path), cv2.COLOR_BGR2RGB), pitch)

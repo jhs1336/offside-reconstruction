@@ -132,7 +132,9 @@ Interactive API docs, with every route, are at `http://127.0.0.1:8000/docs` (Swa
 | --- | --- | --- |
 | `OFFSIDE_MEDIA_ROOTS` | `data/` | The folders videos may be opened from, separated by `;` |
 | `OFFSIDE_INCIDENTS_DIR` | `data/incidents/` | Where incidents and their results are saved |
-| `OFFSIDE_PROJECTS_DIR` | `data/projects/` | Where projects are saved |
+| `OFFSIDE_PROJECTS_DIR` | `data/projects/` | Where the project database is |
+| `OFFSIDE_CACHE_DIR` | `data/cache/` | Where the [cache](#what-is-saved-and-what-is-cached) is |
+| `OFFSIDE_CACHE_GB` | `5` | How large the cache may grow; `0` turns it off |
 | `OFFSIDE_VIDEOS_DIR` | `data/videos/` | Where each video's ground settings and pass searches are saved |
 | `OFFSIDE_GROUND_POSE` | `rtmpose-l-halpe26` | The [ground positions](#ground-positions)' pose network; `synthpose-b` is the one used before |
 | `OFFSIDE_DEV_TOOLS_KEY` | none: off | Turns on the [developer tools](#developer-tools), and opens them. The only one that can also be in a `.env` file |
@@ -170,7 +172,15 @@ Put a video in `data/`, or in a folder listed in `OFFSIDE_MEDIA_ROOTS`. Choose i
 
 The rest runs by itself, in the order the parts depend on each other: the camera, the players and the ball are followed through the frames around, which tells who is in the air and how high the ball is. The bar at the bottom left shows what is running and whether to wait for it. When something changes, only what rests on it is made again. A finished incident is never changed by itself. `GET /api/incidents/{id}/pipeline` gives each part's state (`done`, `missing`, `outdated`, `improvable` or `failed`) and why.
 
-**Not in the app yet:** deleting an incident, uploading a video through the browser, and stopping a tracking job or a body rebuild. Player and team names are kept in the browser only.
+**To keep a project, or open it on another computer:** the arrow beside its time, at the top left, exports it as one file, with or without its video. **Import project**, in the list of incidents, opens such a file. **Rename** and **Delete project** are under the same arrow, and on each incident in the list. A deleted project can be put back from **Recently deleted**, at the end of the list, until it is deleted there for good.
+
+**Earlier answers**, in the Offside step, sets the answer beside those it had before, with what was changed in between. **Go back to this** sets every correction as it was for that answer: the attack, the roles, the places, the line, the teams, who is a referee, and the pitch. The answer that is left stays in the list. **What has run**, there and in the Bodies step, lists every job, how long it took and why one failed.
+
+**Your decision**, in the Offside step, is for the user's own conclusion about an attacker: offside, onside or too close, and why. When the answer changes afterwards, the app says so. **Save report** makes one page of it (PDF): the decision, the margin, the footage with the line on it, the 3D as it is shown, and what was corrected by hand.
+
+**Model versions**, in the Bodies and Offside steps, says for each part whether the model that made it is still the one in use. **Make them again** redoes what an older one made and what rests on it, with the corrections kept. In the list of incidents, **Older models** shows only those that have such a part. After training a model again, restart the backend. For results from before 2026-12-25 it is not known which version found the painted lines and the ball, or told players apart while following them.
+
+**Not in the app yet:** uploading a video through the browser.
 
 ### Videos and incidents
 
@@ -194,7 +204,7 @@ A project is one video and the one moment of it that is analysed. Its routes go 
 | `POST /api/projects` | Make a project: `{"name": ...}`, or `{"incident_id": ...}` for an incident that has none |
 | `GET /api/projects` | Every project, the newest first |
 | `GET /api/projects/{id}` | The project: its video, its moment, the state of each part and its jobs |
-| `DELETE /api/projects/{id}` | Delete it. Its moment, with everything made for it, goes to `data/incidents/.trash/`, from where the [developer tools](#developer-tools) can put it back. Its video stays, an uploaded one too |
+| `DELETE /api/projects/{id}` | Delete it. Its moment, with everything made for it, goes to `data/incidents/.trash/`, from where it can be put back. Its video stays, an uploaded one too |
 | `POST /api/projects/{id}/video` | A form with `path` (a video in an allowed folder, read where it is) or `file` (an upload, kept in `uploads/` in the first allowed folder). Its frames are then timed in the background: ready when `video.status` is |
 | `GET /api/projects/{id}/frames` | Every frame's timestamp, and where to get its picture |
 | `PUT /api/projects/{id}/moment` | Choose the frame the ball is played at: `{"pts": ...}`. Another frame starts afresh |
@@ -204,13 +214,70 @@ A project is one video and the one moment of it that is analysed. Its routes go 
 | `POST /api/projects/{id}/reconstruction` | **Job.** Rebuild the people in 3D, and first whatever that rests on in the frame: `{"approach": "hybrid", "people": "all", "frames": 0}`. Best after the tracking, and refused while it runs |
 | `GET /api/projects/{id}/analysis` | The offside line and every attacker's margin, from what is saved now |
 | `GET /api/projects/{id}/scene` | The 3D scene, with the offside line and the margins too |
-| `GET /api/jobs` | The jobs since the backend started, the newest first; `?incident_id=` for one incident's, `&active=true` for those that still run or wait |
+| `POST /api/projects/{id}/refresh` | **Job.** Make again what a model made that has been replaced since, and what rests on it |
+| `PATCH /api/projects/{id}` | Rename it: `{"name": ...}`; `null` goes back to its video and time |
+| `GET /api/projects/deleted` | Those in the trash. `POST .../deleted/{entry}/restore` puts one back, `DELETE .../deleted/{entry}` deletes it for good |
+| `GET /api/projects/{id}/export` | All of it as one file; `?video=true` puts its video in too |
+| `POST /api/projects/import` | A form with `file`: bring one in. One that is here already comes in beside it, as a copy |
+| `GET /api/jobs` | The jobs that have run, the newest first, also from before a restart; `?incident_id=` for one incident's, `&active=true` for those that still run or wait |
 | `GET /api/jobs/{id}` | How far a job is: `queued`, `running` (with its `stage`, and its `progress` in it when it can say), `done`, `failed` (with its `error`) or `cancelled` |
 | `POST /api/jobs/{id}/cancel` | Stop a job: at once while it is queued, else before its next stage, between two frames while it follows the video, and between two passes of the body model. What its earlier stages saved stays |
 
-What runs a model answers `202` with a job at once. Two threads of the backend run them, each in the order they were asked for ([`jobs.py`](./backend/api/jobs.py)): one for tracking, which takes minutes, and one for everything else, which so never waits for it. They are kept in memory only: a restart forgets the job, not what it saved. A step asked for too early answers `409` and says what comes first.
+What runs a model answers `202` with a job at once. Two threads of the backend run them, each in the order they were asked for ([`jobs.py`](./backend/api/jobs.py)): one for tracking, which takes minutes, and one for everything else, which so never waits for it. What ran, how long each stage took and why one failed are kept in the project database, for the newest 200 of each incident. One that a restart cut off says so; what its finished stages saved stays. A step asked for too early answers `409` and says what comes first.
 
 The app finds the people, follows the play and rebuilds the bodies through these jobs. The search for a pass (`/api/videos/{video_id}/pass-scans`) has its own, which can be stopped and resumed. The automatic pitch preview and the ground positions of one frame are still answered directly, when the model is done.
+
+### What is saved, and what is cached
+
+Two kinds of storage are kept apart: what a project **is**, which must not be lost, and what only saves **time**, which can be deleted whenever you like.
+
+| What | Where |
+| --- | --- |
+| Projects: name, video, chosen moment | `data/projects/projects.db` (SQLite, [`database.py`](./backend/api/database.py)) |
+| What opening each video found: codec, size, the time of every frame | the same database, so a video opened before is ready at once |
+| The last offside analysis of each incident, and the 100 newest answers it has had, with what was changed before each and what was set by hand for it | the same database ([`answer_history.py`](./backend/api/answer_history.py)) |
+| The jobs that have run | the same database ([`job_history.py`](./backend/api/job_history.py)) |
+| The names given to players and teams, and how far the user has been through the steps | `workspace.json`, in the incident's folder ([`workspace.py`](./backend/api/workspace.py)) |
+| What the user decided, and the answer they decided on | `verdict.json`, in the incident's folder ([`verdict.py`](./backend/api/verdict.py)) |
+| The chosen frame, pitch, detections, teams, tracks, poses, bodies and their meshes, and every correction made by hand | ordinary files in `data/incidents/{id}/` ([`incident_store.py`](./backend/api/incident_store.py)) |
+| Ground settings and pass searches of a video | `data/videos/{video_id}/` |
+| The videos | where they are; uploads in `data/uploads/` |
+| The cache: what every model found, and the 3D scenes | `data/cache/cache.db` ([`stage_cache.py`](./backend/api/stage_cache.py)) |
+
+An answer is added to an incident's earlier ones when it says something else than the last: another line, margin or verdict to the millimetre, or other corrections. Several goes at the same correction within a minute count as one, and an answer measured where people stand only because the bodies are missing or out of date is not added. Names and earlier answers follow each person when everyone is looked for again.
+
+**One file.** An exported project is a zip with everything above but the cache, and the video if asked for ([`project_archive.py`](./backend/api/project_archive.py)). Importing checks every record in it and changes nothing when one is damaged. A video that is not in the file is looked for in the allowed folders by its content, whatever it is called, now and whenever the project is opened; so is one that was moved or renamed.
+
+Projects saved as `project.json` files by earlier versions are brought into the database the first time it is made. The files are left where they are and no longer read.
+
+**How the cache knows what is out of date.** It is never told. Each result is kept under a hash of everything it was made from: the picture's pixels, the boxes, the settings, which weights, and the code that does it. A changed input gives another hash, so only what rests on it is worked out again; an input changed back finds the old result.
+
+| Stage | Kept for each | Worked out again when |
+| --- | --- | --- |
+| `people` | frame | the detector changes |
+| `ball` | frame | the detector changes |
+| `keypoints`, `landmarks` | frame's boxes | the boxes or the network change |
+| `looks` (who is who, for tracking) | frame's boxes | the boxes or the network change |
+| `lines` (painted lines) | frame | the line colours or the network change |
+| `motion` (of the camera) | stretch of video | another stretch is followed; not when the pitch is corrected |
+| `body` | person | their box, mask or landmarks change, or the camera's view of the pitch |
+| `fit` (a body on the pitch) | person | their body, their role, where they stand or the camera changes |
+| `skeletons` | whole frame | anything the geometric method, or bodies over neighbouring frames, use changes |
+| `scene` | incident | any of its saved files changes |
+
+So what a change costs, on an incident with 11 people (Arc 130V, 720p):
+
+| Change | What runs | Time |
+| --- | --- | --- |
+| The offside line, a team, the ball, a player's part in the attack | no model: only the scene | 0.2 s |
+| A player's role | the fit of that one player | 32 s right after a restart, most of it loading the body model |
+| The pitch | the bodies and their fits, as the camera sees them differently. Nobody is looked for again: where they stand takes 0.04 s, following the camera again (1 s either side) 1.7 s instead of 8 s | 48 s |
+| Nothing: the backend was restarted and the project opened again | nothing | 0.03 s for the video, 0.02 s for the scene |
+| Nothing: the bodies are rebuilt all the same | nothing | 2 s instead of 60 s |
+
+Following the play again (after a cut was found, or a stopped job) looks only at frames not seen before. Making a pitch or the detections again with the same result keeps their time, so that nothing made from them counts as out of date.
+
+`GET /api/cache` says what each stage keeps and how often it was of use; `DELETE /api/cache` empties it (`?stage=fit` for one stage). When it is full, what was used longest ago goes. Replaced a model's weights? Restart the backend: until then the old network is still the one in memory. Decoded pictures are kept in memory only: reading one takes 3 to 5 ms, and an incident's would take about a gigabyte of disk.
 
 ## Automatic pitch-marking detection (classical, experimental)
 

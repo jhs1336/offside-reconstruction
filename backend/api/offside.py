@@ -57,6 +57,7 @@ from backend.vision.selection import AttackDirection, OffsideSelection
 from backend.vision.teams.models import TEAM_LABELS
 from backend.vision.world.models import AlignMode, WorldScene
 
+from . import answers
 from . import selection as selection_api
 from .incident_models import IncidentRecord
 from .incident_store import IncidentStore
@@ -245,7 +246,8 @@ def build(store: IncidentStore, incident_id: str, requested: SceneApproach = "au
 @router.get("/api/incidents/{incident_id}/offside")
 def get_offside(incident_id: str, request: Request, approach: SceneApproach = "auto",
                 align: AlignMode = "image") -> OffsideStatus:
-    return build(request.app.state.incident_store, incident_id, approach, align)
+    return answers.analysis(request.app, incident_id, approach, align,
+                            lambda: build(request.app.state.incident_store, incident_id, approach, align))
 
 
 # --- correcting it --------------------------------------------------------------------

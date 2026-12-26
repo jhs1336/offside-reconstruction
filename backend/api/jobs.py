@@ -13,8 +13,10 @@ between two passes of the body model. What its earlier stages saved stays.
 ``GET /api/jobs`` lists them: how a page that was opened again finds what is
 still running.
 
-Jobs are kept in memory. What a job makes is saved with its incident, so a
-restart forgets the job but not its result.
+How far a job is, is kept in memory. That it ran, how long each stage took and
+why it failed are written down (``job_history``), so ``GET /api/jobs`` lists
+those from before a restart too. One that a restart cut off says so; whatever
+its finished stages made is saved with its incident.
 """
 
 from __future__ import annotations
@@ -32,12 +34,14 @@ from pydantic import BaseModel, ConfigDict
 
 from .gpu import give_back
 from .incident_store import now_utc
+from .job_history import JobHistory
 
 router = APIRouter(tags=["jobs"])
 log = logging.getLogger(__name__)
 
-JobKind = Literal["calibration", "detection", "tracking", "reconstruction"]
-#: Finished jobs remembered, the newest.
+#: ``refresh``: makes again whatever a replaced model made (``projects``).
+JobKind = Literal["calibration", "detection", "tracking", "reconstruction", "refresh"]
+#: Finished jobs kept in memory, the newest.
 KEEP = 100
 #: ``app.state`` services that follow something through the video. Their own
 #: routes start them too, outside any job.
@@ -56,6 +60,19 @@ class JobProgress(BaseModel):
     #: How much of the whole stage is done, from 0 to 1, when its parts take
     #: unlike times and ``done`` of ``total`` is only the part in hand.
     share: float | None = None
+
+
+class JobStage(BaseModel):
+    """A stage the job has reached."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    label: str
+    #: The part of the incident it makes (``pipeline``), when it says.
+    id: str | None = None
+    started_at: datetime
+    #: ``None``: it is at it, or never finished it.
+    finished_at: datetime | None = None
 
 
 class Job(BaseModel):
@@ -82,6 +99,8 @@ class Job(BaseModel):
     #: that was: its speed is told from there, as loading models comes before.
     first_progress: JobProgress | None = None
     first_progress_at: datetime | None = None
+    #: Every stage it has reached, in order, with when.
+    stages: list[JobStage] = []
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -136,7 +155,9 @@ class JobControl:
 
     def at(self, stage: str) -> None:
         """Which part of the incident is being made (``pipeline.StageId``)."""
-        self._manager._update(self._id, stage_id=stage)
+        stages = self._manager.get(self._id).stages
+        self._manager._update(self._id, stage_id=stage,
+                              stages=[*stages[:-1], *(s.model_copy(update={"id": stage}) for s in stages[-1:])])
 
 
 #: One stage of a job: what it does, in words, and the work itself.
@@ -145,9 +166,13 @@ Steps = Callable[[JobControl], Sequence[Step]]
 
 
 class JobManager:
-    def __init__(self, after: Callable[[], None] = give_back) -> None:
-        """``after`` runs when a job ends, whether or not it worked."""
+    def __init__(self, after: Callable[[], None] = give_back, history: JobHistory | None = None) -> None:
+        """``after`` runs when a job ends, whether or not it worked.
+        ``history``: where they are written down; ``None``: nowhere."""
         self._after = after
+        self._history = history
+        #: Held while a job is written down, so that the latest is what stays.
+        self._writing = threading.Lock()
         self.closed = False
         self._jobs: dict[str, Job] = {}  # the oldest first
         self._settings: dict[str, object] = {}
@@ -157,7 +182,8 @@ class JobManager:
         self._frame = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job-frame")
 
     def close(self) -> None:
-        self.closed = True
+        with self._writing:  # nothing is written down after this
+            self.closed = True
         for worker in (self._video, self._frame):
             worker.shutdown(wait=False, cancel_futures=True)
 
@@ -182,9 +208,16 @@ class JobManager:
             self._settings[job.id] = settings
             for old in [j.id for j in self._jobs.values() if not j.active][:-KEEP]:
                 del self._jobs[old], self._settings[old], self._futures[old]
-            worker = self._video if kind == "tracking" else self._frame
+            worker = self._video if kind in ("tracking", "refresh") else self._frame
             self._futures[job.id] = worker.submit(self._run, job.id, steps)
+        self._write_down(job.id)
         return job
+
+    def _write_down(self, job_id: str) -> None:
+        with self._writing:
+            job = self.get(job_id)
+            if self._history is not None and job is not None and not self.closed:
+                self._history.save(job)
 
     def cancel(self, job_id: str) -> Job | None:
         """Stop a job as soon as it can be. One that has ended stays as it is."""
@@ -196,14 +229,29 @@ class JobManager:
                 else:
                     job = job.model_copy(update={"cancelling": True})
                 self._jobs[job_id] = job
-            return job
+        if job is None:
+            return self.find(job_id)
+        self._write_down(job_id)
+        return job
+
+    def find(self, job_id: str) -> Job | None:
+        """A job, also one from before the backend started."""
+        return self.get(job_id) or (self._history.get(job_id) if self._history is not None else None)
+
+    def past(self, incident_id: str | None = None, limit: int = KEEP) -> list[Job]:
+        """``list``, with those from before the backend started."""
+        here = self.list(incident_id)
+        known = {j.id for j in here}
+        before = self._history.list(incident_id, limit + len(here)) if self._history is not None else []
+        return sorted([*here, *(j for j in before if j.id not in known)], key=lambda j: j.created_at,
+                      reverse=True)[:limit]
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
             return self._jobs.get(job_id)
 
     def list(self, incident_id: str | None = None) -> list[Job]:
-        """Every job, or an incident's, the newest first."""
+        """Every job since the backend started, or an incident's, the newest first."""
         with self._lock:
             jobs = [j for j in self._jobs.values() if incident_id in (None, j.incident_id)]
         return jobs[::-1]
@@ -218,12 +266,19 @@ class JobManager:
         state, error = "failed", "It was interrupted."
         try:
             todo = steps(control)
+            reached: list[JobStage] = []
             for n, (stage, work) in enumerate(todo):
                 if control.cancelled:
                     raise JobCancelled
-                self._update(job_id, stage=stage, stage_id=None, stage_started_at=now_utc(), done=n,
-                             total=len(todo), progress=None, first_progress=None, first_progress_at=None)
+                now = now_utc()
+                self._update(job_id, stage=stage, stage_id=None, stage_started_at=now, done=n,
+                             total=len(todo), progress=None, first_progress=None, first_progress_at=None,
+                             stages=[*reached, JobStage(label=stage, started_at=now)])
+                self._write_down(job_id)
                 work()
+                last = self.get(job_id).stages[-1]
+                reached.append(last.model_copy(update={"finished_at": now_utc()}))
+                self._update(job_id, stages=list(reached))
             self._update(job_id, done=len(todo))
             state, error = "done", None
         except JobCancelled:
@@ -240,12 +295,13 @@ class JobManager:
                 self._after()
             finally:
                 self._update(job_id, state=state, error=error, cancelling=False, progress=None, finished_at=now_utc())
+                self._write_down(job_id)
 
 
 def is_followed(app, incident_id: str) -> bool:
     """Whether the camera, the players or the ball are being followed for an
     incident, or are about to be."""
-    if any(j.active and j.kind == "tracking" for j in app.state.jobs.list(incident_id)):
+    if any(j.active and j.kind in ("tracking", "refresh") for j in app.state.jobs.list(incident_id)):
         return True
     jobs = (getattr(app.state, name).job(incident_id) for name in FOLLOWING)
     return any(j is not None and j.running for j in jobs)
@@ -258,23 +314,24 @@ def is_worked_on(app, incident_id: str) -> bool:
 
 def _known(job: Job | None) -> Job:
     if job is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown job id. Jobs are forgotten when the backend restarts; "
-                                                       "the project says what was made.")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown job id. Only an incident's newest jobs are kept; the "
+                                                       "project says what was made.")
     return job
 
 
 @router.get("/api/jobs")
 def list_jobs(request: Request, incident_id: Annotated[str | None, Query(max_length=64)] = None,
-              active: bool = False) -> list[Job]:
-    """Every job since the backend started, or an incident's, the newest
-    first; ``active``: only those queued or running."""
-    return [job for job in request.app.state.jobs.list(incident_id) if job.active or not active]
+              active: bool = False, limit: Annotated[int, Query(ge=1, le=500)] = 100) -> list[Job]:
+    """The jobs that have run, or an incident's, the newest first, also those
+    from before the backend started; ``active``: only those queued or running."""
+    jobs: JobManager = request.app.state.jobs
+    return [job for job in jobs.list(incident_id) if job.active][:limit] if active else jobs.past(incident_id, limit)
 
 
 @router.get("/api/jobs/{job_id}")
 def get_job(job_id: str, request: Request) -> Job:
     """How far a job is. Ask again until it is ``done``, ``failed`` or ``cancelled``."""
-    return _known(request.app.state.jobs.get(job_id))
+    return _known(request.app.state.jobs.find(job_id))
 
 
 @router.post("/api/jobs/{job_id}/cancel")

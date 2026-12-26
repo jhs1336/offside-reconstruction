@@ -52,11 +52,14 @@ from backend.vision.tracking.refine import APP_EMBED_EVERY, APP_REFINE
 from backend.vision.video import FrameNotFoundError
 
 from .detection_service import DetectionUnavailable
+from .cached_models import CachedPeople, cached_looks, embedder_key, people_detector_key
 from .gpu import bodies_aside, give_back
 from .ground_position_models import DetectionPose, TrackPose, TrackPoseRecord
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .jobs import JobCancelled
+from .model_use import ModelUse
+from .model_versions import of_looks, of_people
 from .player_tracking_models import (
     PlayerTrackProgress,
     PlayerTrackRecord,
@@ -64,6 +67,7 @@ from .player_tracking_models import (
     PlayerTrackStatus,
     TrackedFrameObservations,
 )
+from .stage_cache import NO_CACHE, StageCache
 from .team_corrections import carry_tracks
 from .track_corrections import carry_corrections
 from .team_models import TrackTeamRecord
@@ -75,12 +79,18 @@ router = APIRouter(tags=["player tracking"])
 TEAM_COLOUR_EVERY = 2
 
 
-def _default_detector() -> PlayerDetector:
+def _detector_settings():
     """The app's detector without masks (tracking needs boxes only, and
     masks would double the time per frame)."""
-    from backend.vision.detection import RFDetrDetector, default_settings
+    from backend.vision.detection import default_settings
 
-    return RFDetrDetector(replace(default_settings(), masks=False))
+    return replace(default_settings(), masks=False)
+
+
+def _default_detector() -> PlayerDetector:
+    from backend.vision.detection import RFDetrDetector
+
+    return RFDetrDetector(_detector_settings())
 
 
 def default_embedder():
@@ -109,12 +119,15 @@ class PlayerTrackingService:
     first job and kept."""
 
     def __init__(self, detector: Callable[[], PlayerDetector] | None = None, poses=None,
-                 embedder: Callable | None = None) -> None:
+                 embedder: Callable | None = None, cache: StageCache = NO_CACHE) -> None:
         """``poses``: a ``ground_positions.PoseService`` to estimate the
         tracked people's keypoints with; ``None``: none are estimated.
         ``embedder`` makes the ``tracking.appearance.Embedder`` of the
         second pass, loaded on the first job and kept; ``None``: the tracks
-        are not refined."""
+        are not refined. ``cache`` keeps what the app's own models find in
+        each frame: following the same seconds again, after a cut was found
+        or a job was stopped, looks only at the frames not seen yet."""
+        self._cache = cache
         self._factory = detector or _default_detector
         self._poses = poses
         self._detector: PlayerDetector | None = None
@@ -140,6 +153,15 @@ class PlayerTrackingService:
             self._embedder = None
             return out
 
+    def models(self) -> list[ModelUse]:
+        return [*(of_people(_detector_settings()) if self._factory is _default_detector else []), *self._looks()]
+
+    def _looks(self) -> list[ModelUse]:
+        """The model the second pass tells people apart by."""
+        from backend.vision.tracking.appearance import DEFAULT_HEAD
+
+        return of_looks(DEFAULT_HEAD) if self._embedder_factory is default_embedder and DEFAULT_HEAD.is_file() else []
+
     def job(self, incident_id: str) -> _Job | None:
         with self._lock:
             return self._jobs.get(incident_id)
@@ -161,7 +183,7 @@ class PlayerTrackingService:
         from .ground_positions import PoseUnavailable
 
         try:
-            self._poses.estimator()
+            self._poses.load()  # now: without keypoints there are tracks all the same
         except PoseUnavailable as exc:
             return None, str(exc)
         return TrackPoses(_Locked(self._poses)), None
@@ -177,7 +199,21 @@ class PlayerTrackingService:
             except Exception as exc:  # missing head, package or download
                 return None, f"The tracks were not refined by appearance: {exc}."
             self._embedder = embedder
+            self._looks()  # which it is, while its file is the one loaded
+        if self._cache.on and self._embedder_factory is default_embedder:
+            key = embedder_key(self._embedder.settings)
+            if key is not None:
+                return cached_looks(self._cache, key, self._embedder.embed), None
         return self._embedder.embed, None
+
+    def _remembering(self) -> PlayerDetector:
+        """The detector, behind the cache when there is one."""
+        if self._cache.on and self._factory is _default_detector:
+            settings = _detector_settings()
+            key = people_detector_key(settings)
+            if key is not None:
+                return CachedPeople(self._cache, key, self._load, uses_pitch=settings.kit_check is not None)
+        return self._load()
 
     def detector(self) -> PlayerDetector:
         """The people detector (loaded on first use); shared with the pass
@@ -216,7 +252,7 @@ class PlayerTrackingService:
             colours = TrackColours(every=TEAM_COLOUR_EVERY)
             poses, pose_error = self._track_poses()
             embed, refine_note = self._appearance()
-            result = track_frames(source_frames(source, first, last), self._load(), settings_for(body.tracker),
+            result = track_frames(source_frames(source, first, last), self._remembering(), settings_for(body.tracker),
                                   fps, cuts=cuts or (), total=last - first + 1, progress=progress,
                                   observe=both(colours.observe, poses.observe if poses else None),
                                   refine=APP_REFINE if embed is not None else None, embed=embed,
@@ -227,7 +263,8 @@ class PlayerTrackingService:
             record = store.save_player_tracks(PlayerTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
                 incident_frame_index=centre, cuts=cuts, result=result, corrections=carried,
-                corrected_at=now_utc() if carried else None, tracker_assignment=tracker_ids))
+                corrected_at=now_utc() if carried else None, tracker_assignment=tracker_ids,
+                models=self._looks() if embed is not None else []))
             try:
                 store.save_track_teams(_track_teams(store, incident.id, colours, result, record.created_at,
                                                     earlier, fps))

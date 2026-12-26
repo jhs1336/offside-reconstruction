@@ -129,10 +129,17 @@ def test_detect_saves_and_reloads_in_source_pixels(client: TestClient) -> None:
     debug = client.get(f"{url}/debug.png")
     assert debug.status_code == 200 and debug.headers["content-type"] == "image/png"
     assert client.app.state.detection.status().loaded  # type: ignore[attr-defined]
-    # Running again replaces the stored result.
+    # Running again and finding the same keeps its time: what was made from it is still of it.
     second = client.post(url).json()
-    assert second["created_at"] != record["created_at"] and client.get(url).json() == second
+    assert second["created_at"] == record["created_at"] and client.get(url).json() == second
     assert client.fake.calls == 2  # type: ignore[attr-defined]
+    # Anything else replaces the stored result.
+    detect = client.fake.detect  # type: ignore[attr-defined]
+    client.fake.detect = lambda *a, **k: (r := detect(*a, **k)).model_copy(  # type: ignore[attr-defined]
+        update={"detections": r.detections[:1]})
+    third = client.post(url).json()
+    assert third["created_at"] != record["created_at"] and client.get(url).json() == third
+    assert len(third["result"]["detections"]) == 1
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")

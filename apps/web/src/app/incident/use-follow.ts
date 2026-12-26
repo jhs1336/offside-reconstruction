@@ -13,14 +13,13 @@ import { useBallTrack } from '../../video/use-ball-track';
 import { useCameraTrack } from '../../video/use-camera-track';
 import { usePlayerTracks } from '../../video/use-player-tracks';
 import { messageOf } from '../format';
-import { useKept } from '../keep';
 import { attempt, getPipeline, PARTS, partsToDo, PART_LABEL, stageIn, type Part, type Pipeline } from './plan';
 import { JUST_STARTED, runOf, type Run } from './run';
 import { useMomentScan } from './use-moment-scan';
 
 const FOLLOWED = ['camera', 'tracks', 'places', 'ball'] as const;
 
-export function useFollow({ incidentId, videoId, pts, frame, version, calibration, checkMoment, followPlay, onChange }: {
+export function useFollow({ incidentId, videoId, pts, frame, version, calibration, checkMoment, followPlay, ready, held, keepHeld, onChange }: {
   readonly incidentId: string;
   /** The incident's video, once it is open (null: it cannot be followed). */
   readonly videoId: string | null;
@@ -33,6 +32,11 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   /** May start by itself: checking the moment, and following the play. */
   readonly checkMoment: boolean;
   readonly followPlay: boolean;
+  /** Whether the user stopped it is known. */
+  readonly ready: boolean;
+  /** The user stopped it: nothing more starts by itself until they go on with it, on this incident. */
+  readonly held: boolean;
+  readonly keepHeld: (held: boolean) => void;
   /** Something was found that changes who is where. */
   readonly onChange: () => void;
 }) {
@@ -79,14 +83,12 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   const [making, setMaking] = useState<readonly Part[]>([]);
   const [jobs, setJobs] = useState<Partial<Record<Part, Job | null>>>({});
   const [problems, setProblems] = useState<Partial<Record<Part, string>>>({});
-  /** The user stopped it: nothing more starts by itself until they go on with it, on this incident. */
-  const [held, keepHeld] = useKept(`held.${incidentId}`, false);
   const state = { camera: camera.status?.state, tracks: people.status?.state, ball: ball.status?.state };
   const loaded = state.camera !== undefined && state.tracks !== undefined && state.ball !== undefined;
   const running: Part | null =
     state.camera === 'running' ? 'camera' : state.tracks === 'running' ? 'tracks' : state.ball === 'running' ? 'ball' : moment.running ? 'moment' : (making[0] ?? null);
   const todo = partsToDo(plan, tried, calibration, running);
-  const next = held || !loaded || !fresh || running !== null || videoId === null ? null
+  const next = held || !ready || !loaded || !fresh || running !== null || videoId === null ? null
     // Where everyone ran takes a moment and needs nothing new: always.
     : (todo.find((p) => asked || (p === 'places' ? !todo.includes('camera') && !todo.includes('tracks') : p === 'moment' ? checkMoment : followPlay)) ?? null);
 
@@ -219,7 +221,7 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
     /** Everyone followed through the seconds around, as saved. */
     tracks: people.status?.record ?? null,
     /** Nothing is running and nothing is about to: what rests on all this can be made. */
-    settled: fresh && loaded && running === null && next === null,
+    settled: fresh && ready && loaded && running === null && next === null,
     /** Parts of following the play that would run if they were asked for. */
     left: todo.filter((p) => p !== 'moment'),
     can: videoId !== null,
@@ -228,13 +230,13 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
     start: () => {
       setTried(new Set());
       setAsked(true);
-      keepHeld(() => false);
+      keepHeld(false);
     },
     /** Stop what runs. `hold`: and start nothing after it, until the user goes on with it. */
     stop: async (hold = true) => {
       if (running === null) return;
       // On a finished incident nothing starts by itself anyway.
-      if (hold) keepHeld(() => checkMoment || followPlay);
+      if (hold) keepHeld(checkMoment || followPlay);
       setAsked(false);
       if (running === 'moment') {
         again('moment');
@@ -244,6 +246,8 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
         if (stopping !== null) setJobs((all) => (all[running] ? { ...all, [running]: stopping } : all));
       }
     },
+    /** Read again what was followed: something else has made it again. */
+    readAgain: () => Promise.all(FOLLOWED.map((part) => reload[part]().catch(() => undefined))),
     /** The jobs themselves, with everything each has saved. */
     jobs: { camera, people, ball },
     alone: { madeAt: alone ? cameraMade : null, running: state.camera === 'running' || making.includes('camera'), start: followAlone },

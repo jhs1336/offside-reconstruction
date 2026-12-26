@@ -45,7 +45,7 @@ export const restore = (id: string) => requestJson<TrashEntry>(`${BASE}/trash/${
 export const deleteForGood = (id: string) => requestJson<TrashEntry[]>(`${BASE}/trash/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export interface Job {
-  readonly kind: 'camera' | 'tracks' | 'ball' | 'scan' | 'calibration' | 'detection' | 'tracking' | 'reconstruction';
+  readonly kind: 'camera' | 'tracks' | 'ball' | 'scan' | 'calibration' | 'detection' | 'tracking' | 'reconstruction' | 'refresh';
   /** The incident's ID; a scan's own. */
   readonly id: string;
   readonly state: 'running' | 'failed' | 'done';
@@ -54,7 +54,7 @@ export interface Job {
   readonly total: number;
   readonly error: string | null;
 }
-export const JOB_LABEL: Readonly<Record<Job['kind'], string>> = { camera: 'Camera', tracks: 'Players', ball: 'Ball', scan: 'Pass search', calibration: 'Pitch', detection: 'Detection', tracking: 'Following', reconstruction: 'Bodies' };
+export const JOB_LABEL: Readonly<Record<Job['kind'], string>> = { camera: 'Camera', tracks: 'Players', ball: 'Ball', scan: 'Pass search', calibration: 'Pitch', detection: 'Detection', tracking: 'Following', reconstruction: 'Bodies', refresh: 'Making it again' };
 export const listJobs = (signal?: AbortSignal) => requestJson<Job[]>(`${BASE}/jobs`, { signal });
 
 export interface Backend {

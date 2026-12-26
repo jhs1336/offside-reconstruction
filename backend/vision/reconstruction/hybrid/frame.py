@@ -7,6 +7,7 @@ import math
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from typing import Protocol
 
 import numpy as np
 
@@ -52,6 +53,17 @@ class HybridResult:
     faces: np.ndarray
     #: The fits themselves (start and fitted bodies), in ``bodies.people`` order.
     fits: list[PersonFit]
+
+
+class FitMemory(Protocol):
+    """Keeps fitted people. A person's fit rests on nobody else's, so when
+    one person changed only they are fitted again."""
+
+    def key(self, camera: Camera, settings: HybridSettings, target: FitTarget, estimate, fallback: np.ndarray) -> str: ...
+
+    def get(self, key: str) -> PersonFit | None: ...
+
+    def put(self, key: str, fit: PersonFit) -> None: ...
 
 
 def _r(values, digits: int = 3):
@@ -157,27 +169,41 @@ def _notes(f: PersonFit, target: FitTarget, corr: HybridCorrection, start_px: fl
 def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput], estimator: BodyEstimator,
                 grounds: dict[str, GroundEvidence] | None = None, settings: HybridSettings = HybridSettings(),
                 appearance: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None,
-                offsets_model: str | None = None, progress: Progress | None = None) -> HybridResult:
+                offsets_model: str | None = None, progress: Progress | None = None,
+                fits: FitMemory | None = None) -> HybridResult:
     """Approach C for one frame: approach A's estimate (steps 1-3) and
     ``contact`` placement as the start, then the fit. ``grounds`` are the
     people's ground positions with their spreads (by key); ``estimator``
-    must offer ``posable``. Raises what the estimator raises."""
+    must offer ``posable``; people in ``fits`` are not fitted again. Raises
+    what the estimator raises."""
     start = time.perf_counter()
     est = estimate(image_rgb, camera, people, estimator, appearance, progress)
     return from_estimates(image_rgb.shape[:2], camera, est, estimator, grounds, settings, appearance, landmark_model,
-                          start, offsets_model, progress)
+                          start, offsets_model, progress, fits)
 
 
 def from_estimates(shape: tuple[int, int], camera: Camera, est: Estimated, estimator, grounds: dict[str, GroundEvidence] | None = None,
                    settings: HybridSettings = HybridSettings(), appearance: AppearanceSettings = AppearanceSettings(),
                    landmark_model: str | None = None, started: float | None = None,
-                   offsets_model: str | None = None, progress: Progress | None = None) -> HybridResult:
+                   offsets_model: str | None = None, progress: Progress | None = None,
+                   fits: FitMemory | None = None) -> HybridResult:
     """The fit and the record, from the body model's estimates (``estimate``)."""
     start = time.perf_counter() if started is None else started
     targets, starts, fallback = start_targets(camera, est, grounds)
-    result = (fit(lambda rows: estimator.posable([est.estimates[r] for r in rows]), camera, targets, settings,
-                  fallback, part_of(progress, "fitting")) if targets else FitResult([], 0, 0.0))
-    return build(shape, camera, est, targets, starts, result.people, settings, appearance, landmark_model, start,
+    people: list[PersonFit | None] = [None] * len(targets)
+    keys: list[str] = []
+    if fits is not None:
+        keys = [fits.key(camera, settings, t, e, f) for t, e, f in zip(targets, est.estimates, fallback)]
+        people = [fits.get(k) for k in keys]
+    todo = [i for i, f in enumerate(people) if f is None]
+    result = (fit(lambda rows: estimator.posable([est.estimates[todo[r]] for r in rows]), camera,
+                  [targets[i] for i in todo], settings, [fallback[i] for i in todo],
+                  part_of(progress, "fitting")) if todo else FitResult([], 0, 0.0))
+    for i, f in zip(todo, result.people):
+        people[i] = f
+        if fits is not None:
+            fits.put(keys[i], f)
+    return build(shape, camera, est, targets, starts, people, settings, appearance, landmark_model, start,
                  offsets_model, result.elapsed_s, result.evaluations)
 
 

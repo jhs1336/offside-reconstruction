@@ -4,7 +4,7 @@ import { requestJson } from '../../video/api';
 import { createIncident, listIncidents } from '../../video/incidents-api';
 import { useVideoLoader } from '../../video/use-video-loader';
 import { DevSlot } from '../dev/slots';
-import { messageOf, videoName } from '../format';
+import { fileSize, messageOf, videoName } from '../format';
 import { STEPS } from '../incident/steps';
 import { go } from '../route';
 import { Alert, Button, IconButton, Tips, Working } from '../ui/controls';
@@ -17,7 +17,6 @@ interface VideoFile {
   readonly folder: string;
   readonly size_bytes: number;
 }
-const size = (bytes: number) => (bytes > 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
 
 function ChooseVideo() {
   const [files, setFiles] = useState<readonly VideoFile[] | null>(null);
@@ -53,7 +52,7 @@ function ChooseVideo() {
             <h2>{folder.split('/').at(-1) || 'Videos'}</h2>
             <ul>
               {shown.filter((f) => f.folder === folder).map((f) => (
-                <li key={f.path}><button type="button" onClick={() => open(f.path)}><span>{videoName(f.file_name)}</span><small>{size(f.size_bytes)}</small></button></li>
+                <li key={f.path}><button type="button" onClick={() => open(f.path)}><span>{videoName(f.file_name)}</span><small>{fileSize(f.size_bytes)}</small></button></li>
               ))}
             </ul>
           </section>

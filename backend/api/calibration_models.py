@@ -43,6 +43,8 @@ from backend.vision.calibration.hybrid_calibration.models import HybridCalibrati
 from backend.vision.calibration.models import Matrix3
 from backend.vision.calibration.validation.models import CalibrationValidation
 
+from .model_use import ModelUse
+
 CALIBRATION_SCHEMA_VERSION = 4
 MAX_CALIBRATION_POINTS = 64
 MAX_CALIBRATION_LINES = 32
@@ -247,6 +249,9 @@ class CalibrationRecord(_Model):
     #: debug image, ``calibration_debug.png``, has it drawn); ``None`` for
     #: records saved before validation existed.
     validation: CalibrationValidation | None = None
+    #: Which models had a part in it, where the result does not say
+    #: (``model_versions``); ``None``: from before this was kept.
+    models: list[ModelUse] | None = None
 
     @model_validator(mode="before")
     @classmethod

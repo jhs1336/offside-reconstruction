@@ -198,7 +198,7 @@ def test_unknown_ids(api: TestClient) -> None:
         assert api.request(method, f"/api/projects/{NOBODY}/{step}").status_code == 404, step
     assert api.post("/api/projects", json={"incident_id": "inc_" + "0" * 32}).status_code == 404
     response = api.get("/api/jobs/job_nope")
-    assert response.status_code == 404 and "restart" in response.json()["detail"]
+    assert response.status_code == 404 and "Unknown job" in response.json()["detail"]
     assert api.post("/api/jobs/job_nope/cancel").status_code == 404
     assert api.delete(f"/api/projects/{NOBODY}").status_code == 404
 
@@ -302,7 +302,7 @@ def test_projects_are_listed_the_newest_first(api: TestClient, incident: dict) -
     assert [p["id"] for p in listed] == [second["id"], first["id"]]
     assert listed[0]["moment"] is None and listed[0]["video_file_name"] is None
     assert listed[1] == {**{k: first[k] for k in ("id", "name", "created_at", "updated_at", "moment")},
-                         "video_file_name": "clip.mkv"}
+                         "video_file_name": "clip.mkv", "named": False}
 
 
 @needs_ffmpeg
@@ -312,7 +312,7 @@ def test_a_deleted_project_can_be_put_back(api: TestClient, incident: dict) -> N
     url = _calibrated_and_detected(api, incident)
     store = api.app.state.incident_store
     response = api.delete(url)
-    assert response.status_code == 204 and response.content == b""
+    assert response.status_code == 200 and response.json()["incident_id"] == incident["id"]
     assert api.get(url).status_code == 404 and api.get("/api/projects").json() == []
     assert api.get(f"/api/incidents/{incident['id']}").status_code == 404
     assert (api.media_root / "clip.mkv").is_file()
@@ -324,7 +324,7 @@ def test_a_deleted_project_can_be_put_back(api: TestClient, incident: dict) -> N
     assert _stages(project)["people"] == "done" and project["moment"]["incident_id"] == incident["id"]
     # An empty one is just gone.
     empty = api.post("/api/projects", json={}).json()["id"]
-    assert api.delete(f"/api/projects/{empty}").status_code == 204
+    assert api.delete(f"/api/projects/{empty}").json() is None  # there is nothing to put back
     assert not (api.app.state.projects.root / empty).exists() and len(dev_files.list_trash(store)) == 0
 
 
@@ -390,4 +390,4 @@ def test_cancelling_and_deleting_while_a_model_runs(api: TestClient, incident: d
         go.set()
     assert _ended(api, running)["state"] == "done"
     assert _stages(api.get(url).json())["pitch"] == "missing"
-    assert api.delete(url).status_code == 204
+    assert api.delete(url).status_code == 200

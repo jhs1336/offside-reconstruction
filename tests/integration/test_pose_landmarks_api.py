@@ -78,5 +78,12 @@ def test_landmarks_need_detections_are_keyed_by_detection_and_go_stale(client: T
     box = next(d["box"] for d in detections if d["id"] == first["id"])
     assert first["points"][INDEX["nose"]][1] == pytest.approx(box["y_min"] + 1, abs=0.05)  # Halpe 0
     assert client.get(url).json()["state"] == "current"
+    # Someone's role moves nobody.
+    assert client.put(f"{base}/detection/detections/det_000/role", json={"class_name": "referee"}).status_code == 200
+    assert client.get(url).json()["state"] == "current"
+    # Detecting again and finding the same leaves everything made from it as it is.
+    assert client.post(f"{base}/detection").status_code == 200
+    assert client.get(url).json()["state"] == "current"
+    client.detector.shift = 1.0  # type: ignore[attr-defined]
     assert client.post(f"{base}/detection").status_code == 200
     assert client.get(url).json()["state"] == "stale"

@@ -366,6 +366,18 @@ class HybridCalibrator:
         return prepare_from(bgr, probs, scale, self.detector.decode(probs, scale, w, h), self.classical,
                             network_ms)
 
+    def prepare_batch(self, images: Sequence[np.ndarray]) -> list[PreparedFrame]:
+        """:meth:`prepare` for same-sized frames, which share a network pass."""
+        tick = time.perf_counter()
+        heat = self.detector.heatmaps(images)
+        network_ms = (time.perf_counter() - tick) * 1000 / max(len(images), 1)
+        out = []
+        for bgr, (probs, scale) in zip(images, heat):
+            h, w = bgr.shape[:2]
+            out.append(prepare_from(bgr, probs, scale, self.detector.decode(probs, scale, w, h), self.classical,
+                                    network_ms))
+        return out
+
     def calibrate_batch(self, images: Sequence[np.ndarray], dims: PitchDimensions = DEFAULT_PITCH
                         ) -> list[HybridCalibration]:
         """Calibrate 8-bit BGR frames. Same-sized frames share one network pass."""

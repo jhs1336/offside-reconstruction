@@ -237,6 +237,44 @@ export interface OffsideStatus {
   readonly available_bodies: readonly BodyApproach[];
 }
 
+/** An answer the incident had, in short, with what was changed before it. */
+export interface PastAnswer {
+  readonly number: number;
+  readonly made_at: string;
+  /** In words, naming people by their keys. Empty for the first, or when it is not known. */
+  readonly changes: readonly string[];
+  /** The answer as everything is saved now. */
+  readonly current: boolean;
+  /** It came of going back to the answer given at this time. */
+  readonly back_to: string | null;
+  /** What was set by hand for it, against now. `unknown`: from before that was kept, so it can only be looked at. */
+  readonly corrected: 'same' | 'other' | 'unknown';
+  readonly approach: BodyApproach | null;
+  readonly line_goal_distance_m: number | null;
+  readonly line_set_by: string | null;
+  readonly line_key: string | null;
+  readonly margins: readonly {
+    readonly key: string;
+    readonly margin_m: number;
+    readonly range_m: number;
+    readonly classification: Classification;
+    readonly chance_beyond: number | null;
+  }[];
+  readonly corrections: readonly AppliedCorrection[];
+}
+/** What going back to one changed of what is set by hand, and how many corrections were about people not found any more. */
+export interface ReturnedAnswer {
+  readonly changed: readonly ('pitch' | 'people' | 'teams' | 'selection')[];
+  readonly lost: number;
+}
+/** Set everything by hand as it was for an earlier answer. The one there is now stays among them. */
+export const returnTo = (incidentId: string, number: number) =>
+  requestJson<ReturnedAnswer>(`/api/incidents/${encodeURIComponent(incidentId)}/offside/history/${number}/return`, { method: 'POST' });
+
+/** Every answer the incident has had, the newest first. */
+export const getHistory = (incidentId: string, signal?: AbortSignal) =>
+  requestJson<readonly PastAnswer[]>(`/api/incidents/${encodeURIComponent(incidentId)}/offside/history`, { signal });
+
 /** Measured on the bodies the user chose for it, else the best current ones (hybrid, then appearance, then geometric). */
 export function getOffside(incidentId: string, signal?: AbortSignal): Promise<OffsideStatus> {
   return requestJson<OffsideStatus>(`/api/incidents/${encodeURIComponent(incidentId)}/offside`, { signal });

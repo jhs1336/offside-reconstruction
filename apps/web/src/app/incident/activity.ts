@@ -75,8 +75,9 @@ const JOB_WHY: Readonly<Record<JobId, string>> = {
   detect: 'Everyone in the frame, and the ball. The teams and the bodies are made from this.',
   feet: 'Where everyone stands on the pitch.',
   bodies: 'What the offside line is measured on.',
+  refresh: 'What an older model made is made again with the current one, and so is what rests on it.',
 };
-const JOB_STEP: Readonly<Record<JobId, StepId>> = { detect: 'players', feet: 'players', bodies: 'bodies' };
+const JOB_STEP: Readonly<Partial<Record<JobId, StepId>>> = { detect: 'players', feet: 'players', bodies: 'bodies' };
 
 function verdictOf(s: Situation): Activity['verdict'] {
   const go = (text: string, title = 'No need to wait here') => ({ wait: false, title, text });
@@ -84,6 +85,7 @@ function verdictOf(s: Situation): Activity['verdict'] {
   if (s.job?.id === 'bodies' && s.step !== 'moment') {
     return wait('Offside waits for the bodies', 'You can look round every step. Leave the pitch and the people as they are: changing them now would put the bodies out of date.');
   }
+  if (s.job?.id === 'refresh') return wait('Better to wait', 'You can look round every step. Leave everything as it is until this is done: a change now could be lost. The answer you had stays in Earlier answers.');
   switch (s.step) {
     case 'moment':
       return go('Another frame starts a new incident, so choose it before you correct much in this one.');

@@ -123,7 +123,10 @@ def test_reconstruct_save_and_serve(client: TestClient) -> None:  # noqa: F811
     body = client.post(f"{base}/bodies?people=roles").json()
     assert {p["key"] for p in body["result"]["people"]} | {s["key"] for s in body["result"]["skipped"]} == roles
 
-    # Detecting again makes it stale.
+    # Detecting again and finding the same leaves everything made from it as it is.
+    assert client.post(f"{base}/detection").status_code == 200
+    assert client.get(f"{base}/bodies").json()["state"] == "current"
+    client.detector.shift = 1.0  # type: ignore[attr-defined]
     assert client.post(f"{base}/detection").status_code == 200
     status = client.get(f"{base}/bodies").json()
     assert status["state"] == "stale" and "detections" in status["reason"]

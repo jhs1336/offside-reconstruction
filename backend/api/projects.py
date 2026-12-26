@@ -13,8 +13,14 @@
 | 9 | ``GET /api/projects/{id}/analysis`` | the offside margins |
 | 10 | ``GET /api/projects/{id}/scene`` | the 3D scene |
 
+``GET /api/projects/{id}/export`` gives all of it as one file, and ``POST
+/api/projects/import`` takes one in (``project_archive``).
+
 ``GET /api/projects`` lists the projects, ``GET /api/projects/{id}`` says how
-far one has got, and ``DELETE`` removes it. Whatever runs a model
+far one has got, ``PATCH`` renames it and ``DELETE`` puts it in the trash,
+from where ``/api/projects/deleted`` gives it back. ``POST
+/api/projects/{id}/refresh`` makes again what a model made that has been
+replaced since. Whatever runs a model
 answers 202 with a job at once and does the work in the background
 (``jobs``): ask ``GET /api/jobs/{job_id}`` until it has ended. A step that
 rests on one that is not done answers 409 and says which.
@@ -31,25 +37,34 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from backend.vision.video import Rational, fingerprint_file
 from backend.vision.world.models import AlignMode
 
+from . import deleted_projects, model_versions
 from . import offside as offside_api
 from . import pipeline as pipeline_api
+from . import project_archive
 from . import scene as scene_api
 from . import selection as selection_api
 from .ball_tracking import start_ball_track
 from .ball_tracking_models import BallTrackRequest
 from .bodies import frame_camera, reconstruct_bodies
 from .calibration import check_marks, save_calibration
-from .calibration_models import SaveCalibrationRequest
+from .calibration_models import (
+    CalibrationLineInput,
+    CalibrationPointInput,
+    CalibrationRecord,
+    SaveCalibrationRequest,
+)
 from .camera_tracking import start_camera_track
 from .camera_tracking_models import CameraTrackRequest
 from .detection import detect_incident
-from .dev_files import InUseError, remove_incident
+from .dev_files import InUseError, TrashError, UnknownFileError
 from .gpu import bodies_aside
 from .ground_positions import estimate_ground_positions, estimate_track_positions
 from .incident_models import CreateIncidentRequest, IncidentRecord
@@ -68,7 +83,7 @@ from .jobs import (
     is_followed,
     is_worked_on,
 )
-from .media import MediaAccessError, MediaPathError, resolve_local_path, store_upload
+from .media import MediaAccessError, MediaPathError, find_video, resolve_local_path, store_upload
 from .offside_models import OffsideStatus
 from .player_tracking import start_player_tracks
 from .player_tracking_models import PlayerTrackRequest
@@ -83,10 +98,11 @@ from .project_models import (
     ProjectSummary,
     ProjectVideo,
     ReconstructionOptions,
+    RenameRequest,
     TrackingOptions,
     TrackingPart,
 )
-from .project_store import ProjectNotFoundError, ProjectStore, new_project_id
+from .project_store import UNTITLED, ProjectNotFoundError, ProjectStore, is_named, new_project_id, plain_name
 from .scene_models import FinalSceneStatus, SceneApproach
 from .schemas import VideoSummary
 from .teams import classify_incident_teams
@@ -99,6 +115,8 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 UPLOADS = "uploads"
 #: How often a job looks how far the camera, the players or the ball are.
 FOLLOW_POLL_S = 0.2
+#: Jobs given with a project; ``GET /api/jobs`` has the rest.
+JOBS_SHOWN = 20
 
 
 def _projects(request: Request) -> ProjectStore:
@@ -152,12 +170,22 @@ def _video(request: Request, project: ProjectRecord) -> VideoSummary | None:
         return video_summary(registry.get(video.video_id))
     except VideoNotFoundError:
         pass
+    roots = request.app.state.media_roots
     try:
-        path = resolve_local_path(video.path, request.app.state.media_roots)
+        path = resolve_local_path(video.path, roots)
         if fingerprint_file(path).video_id == video.video_id:
             return video_summary(registry.register(path, "local_path"))
         error = f"{path} is no longer the video this project was made with."
     except (MediaAccessError, MediaPathError, OSError) as exc:
+        error = str(exc)
+    try:
+        incident = _incident(request, project)
+        size = incident.video.size_bytes if incident is not None else None
+        if (path := find_video(roots, video.video_id, video.path, size)) is not None:  # moved, or renamed
+            _projects(request).update(project.id, video=video.model_copy(update={"path": str(path),
+                                                                                 "file_name": path.name}))
+            return video_summary(registry.register(path, "local_path"))
+    except OSError as exc:
         error = str(exc)
     return VideoSummary(id=video.video_id, status="failed", source_kind="local_path", file_name=video.file_name,
                         error=error, details=None)
@@ -187,7 +215,7 @@ def _view(request: Request, project: ProjectRecord) -> Project:
     stages, jobs = [], []
     if incident is not None:
         stages = pipeline_api.build(_incidents(request), request.app.state.video_store, incident.id).stages
-        jobs = _jobs(request).list(incident.id)
+        jobs = _jobs(request).past(incident.id, JOBS_SHOWN)
     return Project(id=project.id, name=project.name, created_at=project.created_at, updated_at=project.updated_at,
                    video=_video(request, project), moment=_moment(incident), stages=stages, jobs=jobs)
 
@@ -200,7 +228,7 @@ def create_project(body: CreateProjectRequest, request: Request, response: Respo
     """Make a project, empty or for an incident that was saved without one."""
     store, now = _projects(request), now_utc()
     if body.incident_id is None:
-        return _view(request, store.save(ProjectRecord(id=new_project_id(), name=body.name or "Untitled project",
+        return _view(request, store.save(ProjectRecord(id=new_project_id(), name=body.name or UNTITLED,
                                                        created_at=now, updated_at=now)))
     try:
         incident = _incidents(request).get(body.incident_id)
@@ -208,7 +236,7 @@ def create_project(body: CreateProjectRequest, request: Request, response: Respo
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
     video = incident.video
     project, new = store.for_incident(incident.id, lambda: ProjectRecord(
-        id=new_project_id(), name=body.name or f"{video.file_name}, {incident.timing.time_s:.2f} s", created_at=now,
+        id=new_project_id(), name=body.name or plain_name(video.file_name, incident.timing.time_s), created_at=now,
         updated_at=now, incident_id=incident.id,
         video=ProjectVideo(video_id=video.video_id, path=video.source_path, file_name=video.file_name,
                            origin="import", added_at=incident.created_at)))
@@ -220,9 +248,78 @@ def create_project(body: CreateProjectRequest, request: Request, response: Respo
 @router.get("")
 def list_projects(request: Request) -> list[ProjectSummary]:
     """Every project, the newest first."""
-    return [ProjectSummary(id=p.id, name=p.name, created_at=p.created_at, updated_at=p.updated_at,
-                           video_file_name=p.video.file_name if p.video is not None else None,
-                           moment=_moment(_incident(request, p))) for p in _projects(request).list()]
+    return [_summary(p, _incident(request, p)) for p in _projects(request).list()]
+
+
+def _summary(p: ProjectRecord, incident: IncidentRecord | None) -> ProjectSummary:
+    return ProjectSummary(id=p.id, name=p.name, named=is_named(p.name), created_at=p.created_at, updated_at=p.updated_at,
+                          video_file_name=p.video.file_name if p.video is not None else None, moment=_moment(incident))
+
+
+@router.post("/import", status_code=status.HTTP_201_CREATED)
+def import_project(file: Annotated[UploadFile, File(description="A project's file, as ``export`` gives it")],
+                   request: Request) -> project_archive.ImportedProject:
+    """Bring in a project saved as a file, here or on another computer. One
+    that is here already comes in beside it, as a copy."""
+    try:
+        return project_archive.read_in(request.app.state, file.file)
+    except project_archive.ArchiveError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except OSError as exc:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"The project could not be saved: {exc}") from None
+
+
+def _in_trash(act: Callable, *args):
+    """``act`` on something in the trash, with what can go wrong said as the API says it."""
+    try:
+        return act(*args)
+    except UnknownFileError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "It is not in the trash any more.") from None
+    except (InUseError, TrashError) as exc:
+        raise _conflict(str(exc)) from None
+
+
+@router.get("/deleted")
+def deleted(request: Request) -> list[deleted_projects.DeletedProject]:
+    """The projects in the trash, the latest first."""
+    return deleted_projects.listed(_incidents(request))
+
+
+@router.post("/deleted/{entry_id}/restore")
+def restore(entry_id: str, request: Request) -> list[deleted_projects.DeletedProject]:
+    """Put one back as it was; the others there are."""
+    _in_trash(deleted_projects.put_back, request.app.state, entry_id)
+    return deleted(request)
+
+
+@router.delete("/deleted/{entry_id}")
+def delete_for_good(entry_id: str, request: Request) -> list[deleted_projects.DeletedProject]:
+    """Delete one for good, with its earlier answers. Its video stays."""
+    if not any(d.id == entry_id for d in deleted_projects.listed(_incidents(request))):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "It is not in the trash any more.")
+    _in_trash(deleted_projects.delete_for_good, request.app.state, entry_id)
+    return deleted(request)
+
+
+@router.get("/{project_id}/export", response_class=StreamingResponse)
+def export_project(project_id: str, request: Request, video: bool = False) -> StreamingResponse:
+    """The project as one file: everything made for its moment, every
+    correction, name and earlier answer, and with ``video`` its video too."""
+    project = _project(request, project_id)
+    if _incident(request, project) is None:
+        project = project.model_copy(update={"incident_id": None})
+    path = None
+    if video:
+        if project.video is None:
+            raise _conflict("This project has no video yet.")
+        path = find_video(request.app.state.media_roots, project.video.video_id, project.video.path)
+        if path is None:
+            raise _conflict(f"The video ({project.video.file_name}) is not where it was. Save the project without it, "
+                            "or put the video back.")
+    name = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in project.name).strip(" .") or "Project"
+    return StreamingResponse(project_archive.write(request.app.state, project, path), media_type="application/zip",
+                             headers={"Content-Disposition": "attachment; filename*=utf-8''"
+                                                             + quote(name + project_archive.SUFFIX)})
 
 
 @router.get("/{project_id}")
@@ -232,22 +329,29 @@ def get_project(project_id: str, request: Request) -> Project:
     return _view(request, _project(request, project_id))
 
 
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(project_id: str, request: Request) -> None:
+@router.patch("/{project_id}")
+def rename_project(project_id: str, body: RenameRequest, request: Request) -> ProjectSummary:
+    """Call it something else."""
+    project = _project(request, project_id)
+    incident, name = _incident(request, project), (body.name or "").strip()
+    if not name:
+        name = UNTITLED if incident is None else plain_name(incident.video.file_name, incident.timing.time_s)
+    project = _projects(request).update(project.id, name=name)
+    return _summary(project, incident)
+
+
+@router.delete("/{project_id}")
+def delete_project(project_id: str, request: Request) -> deleted_projects.DeletedProject | None:
     """Delete a project. Its moment, with everything made for it, goes to the
-    incidents' trash, from where the developer tools can put it back. Its
-    video stays, an uploaded one too."""
+    trash, from where it can be put back (``null``: it had none). Its video
+    stays, an uploaded one too."""
     project = _project(request, project_id)
     incident = _incident(request, project)
     if incident is not None:
         if is_worked_on(request.app, incident.id):
             raise _conflict("Something is still being made for this project. Cancel its jobs, or wait until they have "
                             "ended.")
-        try:
-            remove_incident(_incidents(request), incident.id)
-        except InUseError as exc:
-            raise _conflict(str(exc)) from None
-    _projects(request).delete(project.id)
+    return _in_trash(deleted_projects.delete, request.app.state, project, incident.id if incident is not None else None)
 
 
 @router.post("/{project_id}/video", status_code=status.HTTP_202_ACCEPTED)
@@ -330,6 +434,9 @@ def choose_moment(project_id: str, body: MomentInput, request: Request) -> Proje
 def _start(request: Request, kind: JobKind, project: ProjectRecord, incident: IncidentRecord,
            steps: Steps, result: str, settings: object = None) -> Job:
     """Queue ``steps``. They keep ``request`` only to reach the app's services."""
+    if kind != "refresh" and any(j.active and j.kind == "refresh" for j in _jobs(request).list(incident.id)):
+        raise _conflict("Everything here is being made again with the models in use now. Wait until that has ended, or "
+                        "stop it.")
     try:
         return _jobs(request).start(kind, project.id, incident.id, steps, f"/api/incidents/{incident.id}/{result}",
                                     settings)
@@ -392,6 +499,22 @@ def _follow(request: Request, control: JobControl, name: str, incident_id: str, 
         raise JobCancelled if control.cancelled else JobError(running.error)
 
 
+def _following(request: Request, control: JobControl, incident_id: str, window: dict, use_saved: bool
+               ) -> dict[TrackingPart, Callable[[], object]]:
+    """How each part of following the play is made. ``window``: the video,
+    and the seconds of it."""
+    follow = partial(_follow, request, control)
+    return {
+        "camera": partial(follow, "camera_tracking", incident_id, lambda: start_camera_track(
+            incident_id, CameraTrackRequest(**window, use_saved=use_saved), request)),
+        "tracks": partial(follow, "player_tracking", incident_id, lambda: start_player_tracks(
+            incident_id, PlayerTrackRequest(**window), request)),
+        "places": partial(estimate_track_positions, incident_id, request),
+        "ball": partial(follow, "ball_tracking", incident_id, lambda: start_ball_track(
+            incident_id, BallTrackRequest(**window), request)),
+    }
+
+
 @router.post("/{project_id}/tracking", status_code=status.HTTP_202_ACCEPTED)
 def start_tracking(project_id: str, request: Request, options: TrackingOptions = TrackingOptions()) -> Job:
     """Follow the camera, the players and the ball through the seconds around
@@ -405,17 +528,7 @@ def start_tracking(project_id: str, request: Request, options: TrackingOptions =
     window = {"video_id": video.id, "before_s": options.before_s, "after_s": options.after_s}
 
     def steps(control: JobControl) -> list[Step]:
-        follow = partial(_follow, request, control)
-        make: dict[TrackingPart, Callable[[], object]] = {
-            "camera": partial(follow, "camera_tracking", incident.id, lambda: start_camera_track(
-                incident.id, CameraTrackRequest(**window, use_saved=options.use_saved), request)),
-            "tracks": partial(follow, "player_tracking", incident.id, lambda: start_player_tracks(
-                incident.id, PlayerTrackRequest(**window), request)),
-            "places": partial(estimate_track_positions, incident.id, request),
-            "ball": partial(follow, "ball_tracking", incident.id, lambda: start_ball_track(
-                incident.id, BallTrackRequest(**window), request)),
-        }
-
+        make = _following(request, control, incident.id, window, options.use_saved)
         parts = [part for part in make if options.parts is None or part in options.parts]
         problems: list[str] = []
 
@@ -459,23 +572,131 @@ def start_reconstruction(project_id: str, request: Request,
         making = partial(_making, control)
         made = pipeline_api.build(store, request.app.state.video_store, incident.id)
         due = {s.id for s in made.stages if s.state in ("missing", "outdated")}
-        before: list[tuple[pipeline_api.StageId, str, Callable[[str, Request], object]]] = [
-            ("teams", "Telling the teams apart", classify_incident_teams),
-            ("feet", "Working out where everyone stands", estimate_ground_positions),
-            ("landmarks", "Finding heads, hands and feet", estimate_landmarks),
-        ]
-
-        def watch(part: str, done: int, total: int, share: float) -> None:
-            control.go_on()
-            control.progress(done, total, part, share)
-
-        bodies = partial(reconstruct_bodies, incident.id, request, approach=options.approach, people=options.people,
-                         frames=options.frames, watch=watch)
+        bodies = _rebuilding(request, control, incident.id, options)
         return [(label, partial(making, stage, partial(work, incident.id, request)))
-                for stage, label, work in before if stage in due] + [
-            ("Rebuilding everyone in 3D", partial(making, "bodies", bodies))]
+                for stage, label, work in BEFORE_BODIES if stage in due] + [
+            (BODIES_LABEL, partial(making, "bodies", bodies))]
 
     return _start(request, "reconstruction", project, incident, steps, f"bodies?approach={options.approach}", options)
+
+
+BEFORE_BODIES: tuple[tuple[pipeline_api.StageId, str, Callable[[str, Request], object]], ...] = (
+    ("teams", "Telling the teams apart", classify_incident_teams),
+    ("feet", "Working out where everyone stands", estimate_ground_positions),
+    ("landmarks", "Finding heads, hands and feet", estimate_landmarks),
+)
+BODIES_LABEL = "Rebuilding everyone in 3D"
+
+
+def _rebuilding(request: Request, control: JobControl, incident_id: str, options: ReconstructionOptions
+                ) -> Callable[[], object]:
+    def watch(part: str, done: int, total: int, share: float) -> None:
+        control.go_on()
+        control.progress(done, total, part, share)
+
+    return partial(reconstruct_bodies, incident_id, request, approach=options.approach, people=options.people,
+                   frames=options.frames, watch=watch)
+
+
+@router.post("/{project_id}/refresh", status_code=status.HTTP_202_ACCEPTED)
+def refresh(project_id: str, request: Request) -> Job:
+    """Make again, with the models in use now, whatever a model made that has
+    been replaced since (``pipeline``'s ``models_state``), and what rests on
+    it. Only what there is: nothing is made that was not. The user's
+    corrections are kept, and the pitch is fitted again from the same lines
+    and points. The answer there was stays among the earlier ones."""
+    project, incident = _with_moment(request, project_id)
+    store, state = _incidents(request), request.app.state
+
+    def plan() -> dict[str, pipeline_api.PipelineStage]:
+        made = pipeline_api.build(store, state.video_store, incident.id, model_versions.now(state), state.stage_cache)
+        return {s.id: s for s in made.stages if s.made_at is not None}
+
+    before = plan()
+    old = {s for s in before if before[s].models_state == "replaced"}
+    if not old:
+        raise _conflict("Everything here was made by the models in use now, as far as is known.")
+    if is_worked_on(request.app, incident.id):
+        raise _conflict("Something is still being made for this incident. Wait until it has ended, or stop it.")
+    # What rests on where the camera looked, or on who was followed, is followed again with it.
+    video = _ready_video(request, project) if old & {"camera", "tracks", "ball"} else None
+    offside_api.get_offside(incident.id, request)  # written down, so that the two can be set side by side
+
+    def steps(control: JobControl) -> list[Step]:
+        making = partial(_making, control)
+        out: list[Step] = []
+
+        def add(stage: pipeline_api.StageId, label: str, work: Callable[[], object], always: bool = True) -> None:
+            def run() -> None:
+                # Asked when its turn comes: what came before may have put it out of date, or left it as it was.
+                if always or plan()[stage].state == "outdated":
+                    making(stage, work)
+
+            out.append((label, run))
+
+        if "pitch" in old:
+            add("pitch", "Fitting the pitch", partial(save_calibration, incident.id, _same_pitch_again(
+                store.get_calibration(incident.id)), request))
+        if "people" in old:
+            def detect() -> None:
+                bodies_aside(request)
+                detect_incident(incident.id, request)
+
+            add("people", "Finding everyone and the ball", detect)
+        if video is not None:
+            follow = _following(request, control, incident.id, _window_of(store, incident.id, video.id),
+                                _used_saved(store, incident.id))
+            for part, label in FOLLOW_LABEL.items():
+                if part in before:
+                    add(part, label, follow[part], part in old)
+        for stage, label, work in BEFORE_BODIES:
+            if stage in before:
+                add(stage, label, partial(work, incident.id, request), stage in old)
+        if "bodies" in before:
+            # Always: only the people something changed for take a model.
+            add("bodies", BODIES_LABEL, _rebuilding(request, control, incident.id, _same_bodies_again(
+                store, incident.id)))
+        return out
+
+    return _start(request, "refresh", project, incident, steps, "pipeline")
+
+
+def _same_pitch_again(record: CalibrationRecord) -> SaveCalibrationRequest:
+    """What an automatic calibration was asked for."""
+    swapped = record.automatic is not None and record.automatic.ends == "swapped_by_user"
+    return SaveCalibrationRequest(
+        method="automatic", dimensions=record.dimensions, swap_ends=swapped,
+        points=[CalibrationPointInput(landmark_id=p.landmark_id, u=p.u, v=p.v) for p in record.points],
+        lines=[CalibrationLineInput(line_id=n.line_id, u1=n.u1, v1=n.v1, u2=n.u2, v2=n.v2) for n in record.lines])
+
+
+def _saved(read: Callable[[str], object], incident_id: str):
+    try:
+        return read(incident_id)
+    except (IncidentNotFoundError, ValueError):
+        return None
+
+
+def _window_of(store: IncidentStore, incident_id: str, video_id: str) -> dict:
+    """The seconds that were followed before."""
+    made = (_saved(read, incident_id) for read in (store.get_camera_track, store.get_player_tracks, store.get_ball_track))
+    asked = next((record.request for record in made if record is not None), TrackingOptions())
+    return {"video_id": video_id, "before_s": asked.before_s, "after_s": asked.after_s}
+
+
+def _used_saved(store: IncidentStore, incident_id: str) -> bool:
+    camera = _saved(store.get_camera_track, incident_id)
+    return camera is None or camera.request.use_saved
+
+
+def _same_bodies_again(store: IncidentStore, incident_id: str) -> ReconstructionOptions:
+    for approach in ("hybrid", "appearance", "geometric"):
+        record = _saved(partial(store.get_bodies, approach=approach), incident_id)
+        if record is not None:
+            around = getattr(record.result, "sequence", None)
+            return ReconstructionOptions(approach=approach, people=record.people,
+                                         frames=min(8, around.frames) if around is not None and around.used else 0)
+    return ReconstructionOptions()
 
 
 # --- the answer -----------------------------------------------------------------------
@@ -485,10 +706,11 @@ def start_reconstruction(project_id: str, request: Request,
 def get_analysis(project_id: str, request: Request, approach: SceneApproach = "auto",
             align: AlignMode = "image") -> OffsideStatus:
     """The offside line and each attacker's margin to it, from everything as
-    it is saved now. No model runs and nothing is stored. The scene has it
+    it is saved now. No model runs. It is kept with the project, and worked
+    out again only when something it is made from changed. The scene has it
     too. Without bodies, people are measured where they stand."""
     _, incident = _with_moment(request, project_id)
-    report = offside_api.build(_incidents(request), incident.id, approach, align)
+    report = offside_api.get_offside(incident.id, request, approach, align)
     if report.state == "unavailable":
         raise _conflict(report.reason)
     return report

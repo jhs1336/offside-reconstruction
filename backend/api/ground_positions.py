@@ -47,6 +47,7 @@ from backend.vision.ground_positions import (
 from backend.vision.ground_positions.models import ContactSettingsInfo
 
 from .automatic_calibration import read_frame
+from .cached_models import CachedKeypoints, keypoint_network_key
 from .calibration_models import CalibrationRecord
 from .camera_tracking_models import CameraTrackRecord
 from .ground_position_models import (
@@ -57,7 +58,10 @@ from .ground_position_models import (
     TrackPoseRecord,
 )
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .model_use import ModelUse
+from .model_versions import of_keypoints
 from .player_tracking_models import PlayerTrackRecord
+from .stage_cache import NO_CACHE, StageCache
 
 router = APIRouter(tags=["ground positions"])
 
@@ -73,9 +77,11 @@ class PoseService:
     """Holds the pose network, loaded on first use and shared by the frame
     route and the tracking job (one inference at a time)."""
 
-    def __init__(self, factory=None, network: str | None = None) -> None:
+    def __init__(self, factory=None, network: str | None = None, cache: StageCache = NO_CACHE) -> None:
         """``network``: ``ground_positions.networks``' name of one (default:
-        the one in use); ``factory`` replaces it (tests)."""
+        the one in use); ``factory`` replaces it (tests). ``cache`` keeps the
+        network's own answers."""
+        self._cache = cache
         self.network = pose_network(network)
         self._factory = factory or self.network.factory
         self._estimator: PoseEstimator | None = None
@@ -95,6 +101,9 @@ class PoseService:
         finally:
             self.lock.release()
 
+    def models(self) -> list[ModelUse]:
+        return of_keypoints(self.network) if self._factory is self.network.factory else []
+
     def available(self) -> str | None:
         """``None`` when it can run, else why not."""
         needs = self.network.needs
@@ -103,6 +112,19 @@ class PoseService:
         return None
 
     def estimator(self) -> PoseEstimator:
+        """The network. Behind the cache it loads when it is first needed, and
+        says only then when it cannot (``PoseUnavailable``); ``load`` asks now."""
+        if self._cache.on and self._factory is self.network.factory:
+            key = keypoint_network_key(self.network)
+            if key is not None:
+                return CachedKeypoints(self._cache, key, self._loaded)
+        return self._loaded()
+
+    def load(self) -> None:
+        """Load the network now, or raise ``PoseUnavailable``."""
+        self._loaded()
+
+    def _loaded(self) -> PoseEstimator:
         if self._estimator is None:
             reason = self.available()
             if reason:
@@ -151,9 +173,9 @@ def _get(read, incident_id: str):
 
 
 def is_current(record: FrameGroundRecord, detections, calibration: CalibrationRecord | None) -> bool:
+    """Of these people and this pitch. A role corrected since moves nobody."""
     return (calibration is not None and record.calibration_updated_at == calibration.updated_at
             and record.detections_created_at == detections.created_at
-            and record.detections_corrected_at == detections.corrected_at
             and record.pixel_sha256 == detections.frame.pixel_sha256)
 
 

@@ -40,6 +40,7 @@ from backend.vision.calibration.camera_tracking.keyframes import KeyframeCalibra
 from backend.vision.video import FrameNotFoundError
 
 from .automatic_calibration import AutomaticCalibrationUnavailable
+from .cached_models import cached_motion
 from .calibration_models import CalibrationRecord
 from .camera_tracking_models import (
     CameraTrackProgress,
@@ -53,6 +54,8 @@ from .gpu import bodies_aside, give_back
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .jobs import JobCancelled
+from .model_use import ModelUse
+from .stage_cache import NO_CACHE, StageCache
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
 
 router = APIRouter(tags=["camera tracking"])
@@ -79,7 +82,10 @@ class CameraTrackingService:
     incident's latest job. ``calibrator`` makes the keyframe calibrator
     (default: the automatic calibration service's)."""
 
-    def __init__(self, calibrator: Callable[[], KeyframeCalibrator] | None = None) -> None:
+    def __init__(self, calibrator: Callable[[], KeyframeCalibrator] | None = None, cache: StageCache = NO_CACHE) -> None:
+        """``cache`` keeps how the camera moved: following it again from
+        another pitch does not measure that again."""
+        self._cache = cache
         self._calibrator = calibrator
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.Lock()
@@ -93,18 +99,19 @@ class CameraTrackingService:
             return self._jobs.get(incident_id)
 
     def start(self, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry, body: CameraTrackRequest,
-              calibrator: Callable[[], KeyframeCalibrator]) -> _Job:
+              calibrator: Callable[[], KeyframeCalibrator], models: list[ModelUse] | None = None) -> _Job:
         with self._lock:
             job = self._jobs.get(incident.id)
             if job is not None and job.running:
                 return job
             job = _Job(CameraTrackProgress(stage="queued", done=0, total=1))
             self._jobs[incident.id] = job
-        self._executor.submit(self._run, job, store, incident, entry, body, self._calibrator or calibrator)
+        self._executor.submit(self._run, job, store, incident, entry, body, self._calibrator or calibrator,
+                              models or [])
         return job
 
     def _run(self, job: _Job, store: IncidentStore, incident: IncidentRecord, entry: VideoEntry,
-             body: CameraTrackRequest, calibrator: Callable[[], KeyframeCalibrator]) -> None:
+             body: CameraTrackRequest, calibrator: Callable[[], KeyframeCalibrator], models: list[ModelUse]) -> None:
         def progress(stage: str, done: int, total: int) -> None:
             if job.stop:
                 raise JobCancelled
@@ -120,10 +127,12 @@ class CameraTrackingService:
             frame = source.index.position_of(incident.timing.pts)
             settings = TrackingSettings(before_s=body.before_s, after_s=body.after_s,
                                         keyframes=replace(KeyframeSettings(), interval_s=body.keyframe_interval_s))
-            track = track_incident(source, frame, calibrator(), settings, saved, progress)
+            scan = cached_motion(self._cache, entry.id, entry.path.stat().st_mtime_ns) if self._cache.on else None
+            track = track_incident(source, frame, calibrator(), settings, saved, progress, scan)
             store.save_camera_track(CameraTrackRecord(
                 incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
-                calibration_updated_at=None if saved_record is None else saved_record.updated_at, track=track))
+                calibration_updated_at=None if saved_record is None else saved_record.updated_at, track=track,
+                models=models))
         except JobCancelled:
             job.error = "It was stopped."
         except AutomaticCalibrationUnavailable as exc:
@@ -225,7 +234,8 @@ def start_camera_track(incident_id: str, body: CameraTrackRequest, request: Requ
     known, size = pitch_for(request, incident, PitchDimensions())
     known_size = (not size.length, not size.width)
     job = service.start(_store(request), incident, entry, body,
-                        lambda: automatic.keyframe_calibrator(line_filter, known, known_size))
+                        lambda: automatic.keyframe_calibrator(line_filter, known, known_size),
+                        getattr(automatic, "models", list)())
     return CameraTrackStatus(state="running" if job.running else "failed", progress=job.progress, error=job.error,
                              record=_stored(_store(request), incident_id))
 

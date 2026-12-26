@@ -66,8 +66,11 @@ def test_each_stage_waits_for_what_it_needs(client: TestClient, poses) -> None: 
     assert [k for k, v in states.items() if v == "done"] == ["pitch", "people", "teams", "feet"]
     assert _stages(client, base)["bodies"]["needs"] == []
 
-    # The pitch changes: where people stand goes with it, who they are does not.
+    # The same pitch saved again changes nothing.
     assert client.put(f"{base}/calibration", json={"points": _points()}).status_code == 200
+    assert _states(client, base)["feet"] == "done"
+    # The pitch changes: where people stand goes with it, who they are does not.
+    assert client.put(f"{base}/calibration", json={"points": _points()[1:]}).status_code == 200
     states = _states(client, base)
     assert states["feet"] == "outdated" and states["people"] == states["teams"] == "done"
     # Someone's role changes: the teams are worked out again.
@@ -108,7 +111,8 @@ def test_bodies_made_before_a_jump_was_known(client: TestClient, poses, monkeypa
     mesh = store.bodies_mesh_path(incident["id"], "appearance").read_bytes()
     store.save_bodies(record.model_copy(update={"landmarks_created_at": now_utc()}), mesh)
     assert _stages(client, base)["bodies"] | {"made_at": None} == {
-        "id": "bodies", "state": "done", "reason": None, "needs": [], "people": [], "made_at": None, "warnings": []}
+        "id": "bodies", "state": "done", "reason": None, "needs": [], "people": [], "made_at": None, "warnings": [],
+        "models": [{"part": "body", "weights": "none", "version": None}], "models_state": "replaced"}
 
     # The tracks then find det_004 half a metre up.
     ground = {p.id: p for p in store.get_ground_positions(incident["id"]).result.positions}

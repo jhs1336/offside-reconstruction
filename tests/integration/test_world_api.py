@@ -137,7 +137,8 @@ def test_world_scene(client: TestClient) -> None:  # noqa: F811
     client.put(f"{base}/selection/ball", json={"image": [240, 139]})
     assert client.get(f"{base}/world?approach=appearance").json()["stored_current"] is False
 
-    # Detecting again leaves the bodies out, with the reason.
+    # Other people found leave the bodies out, with the reason.
+    client.detector.shift = 1.0  # type: ignore[attr-defined]
     assert client.post(f"{base}/detection").status_code == 200
     scene = client.get(f"{base}/world?approach=appearance").json()["scene"]
     assert scene["approach"] is None and any("left out" in w for w in scene["warnings"])

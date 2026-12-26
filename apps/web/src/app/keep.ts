@@ -1,4 +1,4 @@
-/** Choices kept in this browser for next time (never anything the analysis rests on). */
+/** Choices about the screen, kept in this browser for next time. What belongs to an incident is saved with it (`incident/use-workspace`). */
 import { useCallback, useState } from 'react';
 
 const PREFIX = 'offside.';
@@ -20,6 +20,14 @@ export function keep(key: string, value: unknown): void {
     localStorage.setItem(PREFIX + key, JSON.stringify(value));
   } catch {
     // Private windows can refuse: the choice then lasts for this visit.
+  }
+}
+
+export function forget(key: string): void {
+  try {
+    localStorage.removeItem(PREFIX + key);
+  } catch {
+    // Nothing was kept, then.
   }
 }
 

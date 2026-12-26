@@ -18,6 +18,10 @@ export interface Stage {
   readonly made_at: string | null;
   /** As the backend words them; `warnings.ts` has what the user is told. */
   readonly warnings: readonly string[];
+  /** The models that made it; `version`: a hash of the file (null: not known). */
+  readonly models?: readonly { readonly part: string; readonly weights: string; readonly version: string | null }[];
+  /** Whether they are the ones in use (null: no model made it). */
+  readonly models_state?: 'current' | 'replaced' | 'unknown' | null;
 }
 export interface SuggestedMoment {
   readonly scan_id: string;
@@ -35,6 +39,9 @@ export interface Pipeline {
 
 export const getPipeline = (incidentId: string, signal?: AbortSignal) =>
   requestJson<Pipeline>(`/api/incidents/${encodeURIComponent(incidentId)}/pipeline`, { signal });
+
+/** Incidents with something made by a model that has been replaced since. */
+export const listReplaced = (signal?: AbortSignal) => requestJson<readonly { readonly incident_id: string; readonly replaced: readonly StageId[] }[]>('/api/models/replaced', { signal });
 
 export const stageIn = (plan: Pipeline | null, id: StageId): Stage | null => plan?.stages.find((s) => s.id === id) ?? null;
 

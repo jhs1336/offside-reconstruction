@@ -51,6 +51,8 @@ from .incident_store import (
     TRACK_POSES_NAME,
     TRACK_POSITIONS_NAME,
     TRACK_TEAMS_NAME,
+    VERDICT_NAME,
+    WORKSPACE_NAME,
     WORLD_NAME,
     IncidentNotFoundError,
     IncidentStore,
@@ -61,6 +63,8 @@ from .pose_landmark_models import FrameLandmarkRecord
 from .scene_models import FinalSceneRecord
 from .selection_models import SelectionRecord
 from .team_models import FrameTeamRecord, TrackTeamRecord
+from .verdict_models import VerdictRecord
+from .workspace_models import WorkspaceRecord
 from .world_models import WorldRecord
 
 TRASH = ".trash"
@@ -86,6 +90,8 @@ KINDS: dict[str, tuple[str, str | None, type[BaseModel] | None]] = {
     BALL_TRACK_NAME: ("Ball through the frames", "ball", BallTrackRecord),
     POSE_LANDMARKS_NAME: ("Body landmarks", "landmarks", FrameLandmarkRecord),
     SELECTION_NAME: ("Corrections made by hand", None, SelectionRecord),
+    WORKSPACE_NAME: ("Names and progress", None, WorkspaceRecord),
+    VERDICT_NAME: ("What was decided", None, VerdictRecord),
     WORLD_NAME: ("World scene, as stored", None, WorldRecord),
     SCENE_NAME: ("Final scene, as stored", None, FinalSceneRecord),
     SCENE_MESH_NAME: ("Final scene's meshes", None, None),

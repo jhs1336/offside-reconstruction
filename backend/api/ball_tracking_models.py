@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.vision.ball.models import BallFrameDetections, BallTrack, BallTrackPoint
 
+from .model_use import ModelUse
+
 BALL_TRACK_SCHEMA_VERSION = 1
 
 
@@ -46,6 +48,9 @@ class BallTrackRecord(_Model):
     #: the camera-motion estimate.
     people_masked: bool = False
     result: BallTrack
+    #: Which models had a part in it, where the result does not say
+    #: (``model_versions``); ``None``: from before this was kept.
+    models: list[ModelUse] | None = None
 
 
 class BallTrackProgress(_Model):

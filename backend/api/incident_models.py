@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.vision.video import ProbeTool, Rational, VideoFingerprint
 
+from .verdict_models import Decision
+
 SCHEMA_VERSION = 1
 MAX_POINTS = 200
 MAX_NOTE = 10_000
@@ -153,6 +155,10 @@ class IncidentSummary(_Model):
     note_preview: str
     point_count: int
     selection_method: Literal["manual_frame_selection", "automatic_candidate_confirmed"] = "manual_frame_selection"
+    #: What the user decided; ``None``: nothing yet.
+    decision: Decision | None = None
+    #: What the user called its project; ``None``: nothing.
+    name: str | None = None
 
 
 class IncidentVerification(_Model):

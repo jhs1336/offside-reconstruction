@@ -64,6 +64,38 @@ def list_video_files(roots: list[Path], limit: int = 500) -> list[Path]:
     return found
 
 
+def find_video(roots: list[Path], video_id: str, last_seen: str | None = None,
+               size_bytes: int | None = None) -> Path | None:
+    """The video with this content, wherever it is in the allowed folders
+    and whatever it is called now. It is looked for where it was
+    ``last_seen`` first, then among the files of that name, then among all.
+    With its size, only files of that size are read."""
+    def is_it(path: Path) -> bool:
+        try:
+            if size_bytes is not None and path.stat().st_size != size_bytes:
+                return False
+            return fingerprint_file(path).video_id == video_id
+        except OSError:
+            return False
+
+    name = (last_seen or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if last_seen:
+        try:
+            path = resolve_local_path(last_seen, roots)
+            if is_it(path):
+                return path
+        except (MediaAccessError, MediaPathError):
+            pass
+    files = sorted(list_video_files(roots, limit=20_000), key=lambda p: p.name.lower() != name)
+    found = next((path for path in files if is_it(path)), None)
+    if found is None:
+        return None
+    try:
+        return resolve_local_path(str(found), roots)
+    except (MediaAccessError, MediaPathError):  # a link to somewhere else
+        return None
+
+
 def store_upload(source: BinaryIO, name: str, folder: Path, check: Callable[[Path], None] = lambda _: None) -> Path:
     """Save an uploaded video in ``folder`` under its own name and return its
     path. ``check`` sees the saved file before it is kept and may raise. The

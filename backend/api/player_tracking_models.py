@@ -24,6 +24,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.vision.detection import BoundingBox
 from backend.vision.tracking import PlayerTrack, PlayerTracking, TrackObservation
 
+from .model_use import ModelUse
+
 PLAYER_TRACKS_SCHEMA_VERSION = 1
 
 
@@ -94,6 +96,9 @@ class PlayerTrackRecord(_Model):
     #: observation, kept from the first correction on (``None``: ``result``
     #: is the tracker's own).
     tracker_assignment: list[tuple[int, str, int]] | None = None
+    #: Which models had a part in it, where the result does not say
+    #: (``model_versions``); ``None``: from before this was kept.
+    models: list[ModelUse] | None = None
 
 
 class PlayerTrackProgress(_Model):

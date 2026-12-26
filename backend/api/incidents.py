@@ -44,7 +44,7 @@ from .incident_store import (
     new_incident_id,
     now_utc,
 )
-from .media import MediaAccessError, MediaPathError, resolve_local_path
+from .media import MediaAccessError, MediaPathError, find_video, resolve_local_path
 from .schemas import VideoSummary
 from .video_registry import VideoEntry, VideoNotFoundError, VideoNotReadyError, VideoRegistry
 from .videos import video_summary
@@ -182,7 +182,8 @@ def create_incident(body: CreateIncidentRequest, request: Request) -> IncidentRe
 
 @router.get("")
 def list_incidents(request: Request) -> list[IncidentSummary]:
-    return _store(request).list()
+    names = request.app.state.projects.names()
+    return [s.model_copy(update={"name": names.get(s.id)}) for s in _store(request).list()]
 
 
 @router.get("/{incident_id}")
@@ -233,15 +234,20 @@ def update_annotations(
 def open_incident_video(incident_id: str, request: Request) -> VideoSummary:
     """Load the incident's source video again so its frames can be inspected.
 
-    Poll ``GET /api/videos/{id}`` until ready, then call ``verify``.
+    Poll ``GET /api/videos/{id}`` until ready, then call ``verify``. A video
+    that was moved or renamed within the allowed folders is found again.
     """
     record = _record(request, incident_id)
+    roots = request.app.state.media_roots
     try:
-        path = resolve_local_path(record.video.source_path, request.app.state.media_roots)
-    except MediaAccessError as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
-    except MediaPathError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Source video unavailable: {exc}") from None
+        path = resolve_local_path(record.video.source_path, roots)
+    except (MediaAccessError, MediaPathError) as exc:
+        path = find_video(roots, record.video.video_id, record.video.source_path, record.video.size_bytes)
+        if path is None and isinstance(exc, MediaAccessError):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        if path is None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"Source video unavailable: {exc}") from None
+        _store(request).move_video(incident_id, path)
     try:
         return video_summary(_registry(request).register(path, "local_path"))
     except OSError as exc:

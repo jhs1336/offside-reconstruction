@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { activeJobs, cancelJob, finished, projectOf, startReconstruction, Stopped, type Job } from './projects-api';
 
 const job = (more: Partial<Job>): Job => ({
-  id: 'job_1', kind: 'reconstruction', project_id: 'prj_1', incident_id: 'inc_1', state: 'running', stage: null, done: 0, total: 0, cancelling: false, progress: null, stage_id: null, stage_started_at: null, first_progress: null, first_progress_at: null,
+  id: 'job_1', kind: 'reconstruction', project_id: 'prj_1', incident_id: 'inc_1', state: 'running', stage: null, done: 0, total: 0, cancelling: false, progress: null, stage_id: null, stage_started_at: null, first_progress: null, first_progress_at: null, stages: [],
   created_at: '', started_at: null, finished_at: null, error: null, result_url: '', ...more,
 });
 /** What the backend answers, one after another. */

@@ -8,12 +8,14 @@ incident frame's teams), ``player_tracks.json`` and
 ``player_track_teams.json``, ``ball_track.json``, ``selection.json``
 (the user's corrections of the offside selection), and each 3D body
 reconstruction's ``bodies_{approach}.json`` with its meshes,
-``bodies_{approach}.glb``, and the stored world scene (``world.json``).
+``bodies_{approach}.glb``, the stored world scene (``world.json``), and the
+names and progress of whoever works on it (``workspace.json``), and what
+they decided (``verdict.json``).
 New incidents are written to a temporary folder and renamed into place, so a
 crash never leaves a half-written incident. The frame image is never
 rewritten; only the annotations in ``incident.json`` can change, and those
-are replaced atomically. The plan's later SQLite project store can replace
-this class without changing the API.
+are replaced atomically. Which project an incident belongs to is in the
+project database (``database``).
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import re
 import shutil
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,6 +41,8 @@ from .team_models import FrameTeamRecord, TrackTeamRecord
 from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
 from .pose_landmark_models import FrameLandmarkRecord
 from .selection_models import SelectionRecord
+from .verdict_models import VerdictRecord
+from .workspace_models import WorkspaceRecord
 from .world_models import WorldRecord
 from .scene_models import FinalSceneRecord
 from .incident_models import (
@@ -67,6 +72,8 @@ BALL_TRACK_NAME = "ball_track.json"
 BODIES_NAME = "bodies_{approach}.json"
 BODIES_MESH_NAME = "bodies_{approach}.glb"
 WORLD_NAME = "world.json"
+WORKSPACE_NAME = "workspace.json"
+VERDICT_NAME = "verdict.json"
 SCENE_NAME = "scene.json"
 SCENE_MESH_NAME = "scene_bodies.glb"
 _ID_PATTERN = re.compile(r"^inc_[0-9a-f]{32}$")
@@ -109,6 +116,8 @@ class IncidentStore:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._lock = threading.Lock()
+        #: Held while a workspace is read, changed and saved.
+        self._workspaces = threading.Lock()
 
     def _folder(self, incident_id: str) -> Path:
         # The ID pattern also blocks path traversal ("..", separators).
@@ -300,6 +309,42 @@ class IncidentStore:
         with self._lock:
             (self._folder(incident_id) / SELECTION_NAME).unlink(missing_ok=True)
 
+    def get_workspace(self, incident_id: str) -> WorkspaceRecord:
+        return WorkspaceRecord.model_validate(json.loads(self._read(incident_id, WORKSPACE_NAME)))
+
+    def change_workspace(self, incident_id: str, change: Callable[[WorkspaceRecord], WorkspaceRecord]) -> WorkspaceRecord:
+        """Replace the names and progress with ``change`` of those saved (or
+        of an empty record), as one step: two browsers can have it open."""
+        with self._workspaces:
+            try:
+                record = self.get_workspace(incident_id)
+            except (IncidentNotFoundError, ValueError):
+                record = WorkspaceRecord(incident_id=incident_id, updated_at=now_utc())
+            record = change(record)
+            self._replace(incident_id, WORKSPACE_NAME, record.model_dump_json())
+        return record
+
+    def get_verdict(self, incident_id: str) -> VerdictRecord:
+        return VerdictRecord.model_validate(json.loads(self._read(incident_id, VERDICT_NAME)))
+
+    def save_verdict(self, record: VerdictRecord) -> VerdictRecord:
+        self._replace(record.incident_id, VERDICT_NAME, record.model_dump_json())
+        return record
+
+    def delete_verdict(self, incident_id: str) -> None:
+        with self._lock:
+            (self._folder(incident_id) / VERDICT_NAME).unlink(missing_ok=True)
+
+    def move_video(self, incident_id: str, path: Path) -> None:
+        """The incident's video is somewhere else now."""
+        with self._lock:
+            record = self.get(incident_id)
+            video = record.video.model_copy(update={"source_path": str(path)})
+            place = self._folder(incident_id) / RECORD_NAME
+            temp = place.with_suffix(".json.tmp")
+            temp.write_text(record.model_copy(update={"video": video}).model_dump_json(indent=2), encoding="utf-8")
+            os.replace(temp, place)
+
     def get_bodies(self, incident_id: str, approach: str) -> BodyRecord:
         return BodyRecord.model_validate(json.loads(self._read(incident_id, BODIES_NAME.format(approach=approach))))
 
@@ -387,6 +432,10 @@ class IncidentStore:
             except (IncidentNotFoundError, ValueError):
                 continue  # unreadable record; never crash the listing
             note = record.annotations.note.strip()
+            try:
+                decision = self.get_verdict(folder.name).decision
+            except (IncidentNotFoundError, ValueError):
+                decision = None
             summaries.append(
                 IncidentSummary(
                     id=record.id,
@@ -398,6 +447,7 @@ class IncidentStore:
                     note_preview=note[:120],
                     point_count=len(record.annotations.points),
                     selection_method=record.selection_method,
+                    decision=decision,
                 )
             )
         summaries.sort(key=lambda s: s.created_at, reverse=True)

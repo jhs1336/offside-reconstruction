@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BodyApproach } from '../../bodies/bodies-api';
 import { updateAnnotations, createIncident } from '../../video/incidents-api';
-import { clock, messageOf, videoName } from '../format';
+import { deleteIncident, projectName, renameIncident } from '../../projects/projects-api';
+import { clock, fileSize, messageOf, videoName } from '../format';
 import { DevSlot } from '../dev/slots';
 import { Frames, MomentDetails, MomentList, MomentPicture } from '../moment/Moment';
 import { useMoment } from '../moment/use-moment';
@@ -11,7 +12,7 @@ import { Alert, Button, Check, IconButton, Menu, MenuItem, Select, Tips, Working
 import { Icon } from '../ui/Icon';
 import { ActivityBar } from './ActivityBar';
 import { BodiesDetails, BodiesList } from './BodiesPanels';
-import { footagePicture, saveData, savePicture } from './export';
+import { footagePicture, saveData, savePicture, saveProject, saveReport } from './export';
 import { Flight, FlyButton } from './Flight';
 import { Footage } from './Footage';
 import { Matchday } from './Matchday';
@@ -217,14 +218,33 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
     return () => document.removeEventListener('keydown', key);
   }, [shown, tool, result, setTool, setView]);
 
-  const name = incident ? videoName(incident.video.file_name) : '';
+  // --- what the project is called ---------------------------------------------
+  const [called, setCalled] = useState<string | null>(null);
+  /** The new name being typed (null: it is not being renamed). */
+  const [naming, setNaming] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    projectName(id, controller.signal).then((name) => setCalled((now) => now ?? name), () => undefined); // renamed meanwhile: that counts
+    return () => controller.abort();
+  }, [id]);
+  const plain = incident ? videoName(incident.video.file_name) : '';
+  const name = called ?? plain;
+  const rename = () => {
+    if (naming === null) return;
+    setNaming(null);
+    if (naming.trim() === (called ?? '')) return;
+    renameIncident(id, naming).then((now) => {
+      setCalled(now);
+      setError(null);
+    }, (err: unknown) => setError(messageOf(err)));
+  };
   const time = incident ? clock(incident.timing.time_s) : '';
   useEffect(() => {
     document.title = name ? `${name} ${time}, Offside` : 'Offside';
     return () => void (document.title = 'Offside');
   }, [name, time]);
 
-  const file = `${name} ${time.replace(':', '-')}`;
+  const file = `${name} ${time}`.replace(/[<>:"/\\|?*]/g, '-');
   const saving = (request: () => Promise<unknown>) => () => {
     setError(null);
     request().catch((err: unknown) => setError(messageOf(err)));
@@ -234,6 +254,31 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
     const picture = world.current?.picture() ?? null;
     if (picture === null) throw new Error('Show the 3D first.');
     await savePicture(picture, `${file} 3D`);
+  });
+
+  /** The 3D for the report, brought on screen for a moment when only the footage is there. */
+  const scenePicture = async (): Promise<HTMLCanvasElement | null> => {
+    if (!work.has3d) return null;
+    const { show: before } = layout;
+    const away = shown === 'footage';
+    if (away) setLayout({ show: 'both' });
+    try {
+      if (away) {
+        for (let tries = 0; tries < 50 && world.current === null; tries++) await new Promise((r) => setTimeout(r, 100));
+        // The players are dressed and the view is reached.
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      return world.current?.picture() ?? null;
+    } finally {
+      if (away) setLayout({ show: before });
+    }
+  };
+  const report = async (about: string) => saveReport(work, about, await scenePicture(), file);
+  const [deleting, setDeleting] = useState(false);
+  const remove = saving(async () => {
+    setDeleting(false);
+    await deleteIncident(id);
+    go({ screen: 'library' });
   });
 
   const small = shown === 'both' && layout.arrange === 'window' && layout.main === '3d';
@@ -264,8 +309,26 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
       <header className="top">
         <div className="file">
           <IconButton icon="back" label="All incidents" onClick={() => go({ screen: 'library' })} />
-          <h1>{name}</h1>
+          {naming === null ? <h1>{name}</h1> : (
+            <input
+              className="name" aria-label="Name of the project" autoFocus maxLength={200} spellCheck={false} placeholder={plain} value={naming}
+              onFocus={(e) => e.target.select()} onChange={(e) => setNaming(e.target.value)} onBlur={rename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+                else if (e.key === 'Escape') setNaming(null);
+              }}
+            />
+          )}
           <span>{time}</span>
+          {incident !== null ? (
+            <Menu label="Project" side="below" button={<Icon name="down" />}>
+              <MenuItem onClick={() => setNaming(name)}>Rename</MenuItem>
+              <MenuItem onClick={saving(() => saveProject(work, false))}>Export project</MenuItem>
+              <MenuItem disabled={video.status !== 'ready'} onClick={saving(() => saveProject(work, true))}>Export with video ({fileSize(incident.video.size_bytes)})</MenuItem>
+              <MenuItem onClick={() => setDeleting(true)}>Delete project</MenuItem>
+              <p className="note">An export is one file, to keep or to open on another computer.</p>
+            </Menu>
+          ) : null}
         </div>
         <Process work={work} />
         <Next work={work} approach={approach} onExport={{ footage: saveFootage, scene: save3d, data: () => saveData(work, file) }} onResult={() => setResult(true)} />
@@ -302,6 +365,14 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
           />
           {work.flight !== null ? <Flight key={work.flight.kind} work={work} world={world} /> : null}
           <Notice work={work} />
+          {work.unsaved !== null ? <div className="stale" role="alert"><p>Your last names or steps are not saved yet: {work.unsaved} Trying again.</p></div> : null}
+          {deleting ? (
+            <div className="stale" role="alertdialog" aria-label="Delete project">
+              <p>Delete {name}? It goes to Recently deleted, from where you can put it back. The video stays.</p>
+              <button type="button" onClick={remove}>Delete</button>
+              <button type="button" data-kind="quiet" onClick={() => setDeleting(false)}>Keep it</button>
+            </div>
+          ) : null}
           {error !== null ? <div className="stale" role="alert"><p>{error}</p><button type="button" onClick={() => setError(null)}>Close</button></div> : null}
         </div>
         {moment ? <Frames moment={m} chosenFrame={chosenFrame} /> : null}
@@ -335,7 +406,7 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
             {work.step.id === 'players' ? <PlayersDetails work={work} /> : null}
             {work.step.id === 'teams' ? <TeamsDetails work={work} /> : null}
             {work.step.id === 'bodies' ? <BodiesDetails work={work} method={approach} onMethod={setMethod} /> : null}
-            {work.step.id === 'offside' ? <OffsideDetails work={work} /> : null}
+            {work.step.id === 'offside' ? <OffsideDetails work={work} onReport={report} /> : null}
           </>
         ) : null}
       </aside>

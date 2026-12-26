@@ -2,9 +2,11 @@
 
 Registering a video returns immediately; probing (which decodes every frame
 to measure its PTS) runs on a worker thread, because it can take minutes for
-a full match half. The registry itself is empty after a restart, but video
-IDs come from the file's content (see ``fingerprint.py``), so the same file
-gets the same ID every time and stored incidents can refer to it.
+a full match half. What it found is kept (``video_index``), so a video that
+was opened before is ready at once. The registry itself is empty after a
+restart, but video IDs come from the file's content (see ``fingerprint.py``),
+so the same file gets the same ID every time and stored incidents can refer
+to it.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from backend.vision.video import (
     fingerprint_file,
     probe_video,
 )
+
+from .video_index import VideoIndex
 
 VideoStatus = Literal["probing", "ready", "failed"]
 SourceKind = Literal["local_path"]
@@ -50,7 +54,10 @@ class VideoNotReadyError(RuntimeError):
 
 
 class VideoRegistry:
-    def __init__(self, cache: FrameCache | None = None, max_workers: int = 2) -> None:
+    def __init__(self, cache: FrameCache | None = None, max_workers: int = 2, known: VideoIndex | None = None) -> None:
+        """``known``: what was found in videos opened before; ``None``: every
+        video is probed."""
+        self._known = known
         self.cache = cache if cache is not None else FrameCache()
         self._entries: dict[str, VideoEntry] = {}
         self._lock = threading.Lock()
@@ -75,7 +82,11 @@ class VideoRegistry:
             self._entries[video_id] = entry
         if existing is not None:
             self.cache.discard_source(video_id)
-        self._executor.submit(self._probe, entry)
+        probe = self._known.get(video_id, path) if self._known is not None else None
+        if probe is not None:
+            self._ready(entry, probe)
+        else:
+            self._executor.submit(self._probe, entry)
         return entry
 
     def get(self, video_id: str) -> VideoEntry:
@@ -101,8 +112,9 @@ class VideoRegistry:
 
     def _probe(self, entry: VideoEntry) -> None:
         try:
+            modified_ns = entry.path.stat().st_mtime_ns
             probe = probe_video(entry.path)
-            reader = FrameReader(probe, cache=self.cache, cache_key=entry.id)
+            self._ready(entry, probe)
         except VideoProbeError as exc:
             entry.error = str(exc)
             entry.status = "failed"
@@ -111,6 +123,10 @@ class VideoRegistry:
             entry.error = f"Unexpected error while probing: {exc}"
             entry.status = "failed"
             return
+        if self._known is not None:
+            self._known.save(entry.id, entry.path, modified_ns, probe)
+
+    def _ready(self, entry: VideoEntry, probe: VideoProbe) -> None:
+        entry.reader = FrameReader(probe, cache=self.cache, cache_key=entry.id)
         entry.probe = probe
-        entry.reader = reader
         entry.status = "ready"  # set last, after probe and reader exist

@@ -28,7 +28,8 @@ from starlette.background import BackgroundTask
 
 from backend.vision.ground_positions.networks import SWITCH as GROUND_POSE_ENV
 
-from . import dev_files
+from . import deleted_projects, dev_files
+from .database import DATABASE_NAME
 from .dev_access import dev_only
 from .dev_files import InUseError, StoredFile, TrashEntry, TrashError, UnknownFileError
 from .dev_log import LogLine
@@ -37,6 +38,7 @@ from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore
 from .jobs import is_worked_on
 from .media import MEDIA_ROOTS_ENV, REPO_ROOT
+from .stage_cache import CACHE_LIMIT_ENV, CACHE_NAME
 from .video_registry import VideoNotFoundError
 from .video_store import VideoStore
 
@@ -71,7 +73,8 @@ def _try(act: Callable[..., T], *args) -> T:
 
 
 class Job(_Model):
-    kind: Literal["camera", "tracks", "ball", "scan", "calibration", "detection", "tracking", "reconstruction"]
+    kind: Literal["camera", "tracks", "ball", "scan", "calibration", "detection", "tracking", "reconstruction",
+                  "refresh"]
     #: The incident's ID; a scan's own.
     id: str
     state: Literal["running", "failed", "done"]
@@ -193,12 +196,12 @@ def restore(entry_id: str, request: Request) -> TrashEntry:
     entry = next((e for e in dev_files.list_trash(_store(request)) if e.id == entry_id), None)
     if entry is not None:
         _not_while_followed(request, entry.incident_id)
-    return _try(dev_files.restore, _store(request), entry_id)
+    return _try(deleted_projects.put_back, request.app.state, entry_id)
 
 
 @router.delete("/trash/{entry_id}")
 def delete_for_good(entry_id: str, request: Request) -> list[TrashEntry]:
-    _try(dev_files.delete_for_good, _store(request), entry_id)
+    _try(deleted_projects.delete_for_good, request.app.state, entry_id)
     return trash(request)
 
 
@@ -371,6 +374,9 @@ def backend(request: Request) -> Backend:
         (MEDIA_ROOTS_ENV, os.pathsep.join(map(str, state.media_roots))),
         ("OFFSIDE_INCIDENTS_DIR", str(incidents)),
         ("OFFSIDE_VIDEOS_DIR", str(video_root)),
+        ("OFFSIDE_PROJECTS_DIR", str(state.projects.root)),
+        ("OFFSIDE_CACHE_DIR", str(state.stage_cache.path.parent)),
+        (CACHE_LIMIT_ENV, f"{state.stage_cache.limit_bytes / 2**30:g}"),
         (GROUND_POSE_ENV, state.poses.network.name),
     ]
     in_trash = _storage("Trash", incidents / dev_files.TRASH, Path.is_dir)
@@ -381,7 +387,10 @@ def backend(request: Request) -> Backend:
         loaded=_loaded(state), reconstructing=state.bodies.lock.locked(),
         settings=[Setting(name=n, value=v, given=bool(os.environ.get(n, "").strip())) for n, v in settings],
         storage=[everything.model_copy(update={"size_bytes": everything.size_bytes - in_trash.size_bytes}),
-                 _storage("Videos: ground settings and pass searches", video_root, Path.is_dir), in_trash],
+                 _storage("Videos: ground settings and pass searches", video_root, Path.is_dir), in_trash,
+                 _storage("Projects", state.projects.root, lambda p: p.name == DATABASE_NAME),
+                 _storage("Cache: what the models found, can be deleted", state.stage_cache.path.parent,
+                          lambda p: p.name == CACHE_NAME)],
         disk_free_bytes=shutil.disk_usage(disk).free)
 
 

@@ -15,9 +15,17 @@ export interface JobProgress {
   readonly share: number | null;
 }
 
+export interface JobStage {
+  readonly label: string;
+  readonly id: string | null;
+  readonly started_at: string;
+  /** Null: it is at it, or never finished it. */
+  readonly finished_at: string | null;
+}
+
 export interface Job {
   readonly id: string;
-  readonly kind: 'calibration' | 'detection' | 'tracking' | 'reconstruction';
+  readonly kind: 'calibration' | 'detection' | 'tracking' | 'reconstruction' | 'refresh';
   readonly project_id: string;
   readonly incident_id: string;
   readonly state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -35,6 +43,8 @@ export interface Job {
   /** The first progress of the stage with something done, and when: its speed is told from there. */
   readonly first_progress: JobProgress | null;
   readonly first_progress_at: string | null;
+  /** Every stage it has reached, in order. */
+  readonly stages: readonly JobStage[];
   readonly created_at: string;
   readonly started_at: string | null;
   readonly finished_at: string | null;
@@ -77,11 +87,71 @@ export const startTracking = (projectId: string, options: TrackingOptions) => re
 export const startReconstruction = (projectId: string, options: ReconstructionOptions) =>
   requestJson<Job>(`${projectUrl(projectId)}/reconstruction`, post(options));
 
+/** Make again whatever was made by a model that has been replaced since, and what rests on it. */
+export const startRefresh = (projectId: string) => requestJson<Job>(`${projectUrl(projectId)}/refresh`, post());
+
 export const getJob = (id: string) => requestJson<Job>(`/api/jobs/${encodeURIComponent(id)}`);
 
 /** An incident's jobs that are queued or running, the newest first. */
 export const activeJobs = (incidentId: string, signal?: AbortSignal) =>
   requestJson<readonly Job[]>(`/api/jobs?active=true&incident_id=${encodeURIComponent(incidentId)}`, { signal });
+
+/** An incident's latest jobs, the newest first, also those from before the backend started. */
+export const listJobs = (incidentId: string, signal?: AbortSignal) =>
+  requestJson<readonly Job[]>(`/api/jobs?limit=30&incident_id=${encodeURIComponent(incidentId)}`, { signal });
+
+interface ProjectSummary {
+  readonly name: string;
+  /** The user called it that; else it is its video and time. */
+  readonly named: boolean;
+  readonly moment: { readonly incident_id: string } | null;
+}
+/** What the user called an incident's project (null: nothing yet). */
+export async function projectName(incidentId: string, signal?: AbortSignal): Promise<string | null> {
+  const all = await requestJson<readonly ProjectSummary[]>('/api/projects', { signal });
+  return all.find((p) => p.named && p.moment?.incident_id === incidentId)?.name ?? null;
+}
+/** Call it something else (empty: back to its video and time). The name it has now, or null. */
+export async function renameIncident(incidentId: string, name: string): Promise<string | null> {
+  const made = await requestJson<ProjectSummary>(projectUrl(await projectOf(incidentId)), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() || null }) });
+  return made.named ? made.name : null;
+}
+
+/** A project in the trash. */
+export interface DeletedProject {
+  readonly id: string;
+  readonly incident_id: string;
+  readonly name: string;
+  readonly size_bytes: number;
+  readonly deleted_at: string;
+}
+/** To the trash, with everything made for it. Its video stays. */
+export const deleteIncident = async (incidentId: string) => requestJson<DeletedProject>(projectUrl(await projectOf(incidentId)), { method: 'DELETE' });
+export const listDeleted = (signal?: AbortSignal) => requestJson<readonly DeletedProject[]>('/api/projects/deleted', { signal });
+const deletedUrl = (id: string) => `/api/projects/deleted/${encodeURIComponent(id)}`;
+/** Both answer with what is still there. */
+export const putBack = (id: string) => requestJson<readonly DeletedProject[]>(`${deletedUrl(id)}/restore`, { method: 'POST' });
+export const deleteForGood = (id: string) => requestJson<readonly DeletedProject[]>(deletedUrl(id), { method: 'DELETE' });
+
+/** Everything of a project as one file. */
+export const exportUrl = (projectId: string, video: boolean) => `${projectUrl(projectId)}/export?video=${video}`;
+
+export interface ImportedProject {
+  readonly project_id: string;
+  /** Null: it had no moment yet. */
+  readonly incident_id: string | null;
+  readonly name: string;
+  /** It was here already: this is a second one. */
+  readonly copy_of_one_here: boolean;
+  readonly video_found: boolean;
+  /** Files a later version of the app put in it. */
+  readonly left_out: readonly string[];
+}
+export function importProject(file: File): Promise<ImportedProject> {
+  const body = new FormData();
+  body.append('file', file);
+  return requestJson<ImportedProject>('/api/projects/import', { method: 'POST', body });
+}
 
 /** Stop a job as soon as it can be; it says `cancelling` until it has. */
 export const cancelJob = (id: string) => requestJson<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, post());

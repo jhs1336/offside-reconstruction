@@ -12,6 +12,8 @@ import { badgeOf } from '../people';
 import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Setting } from '../ui/controls';
 import { Badge, FromAbove, Sides, zoomTo } from './parts';
 import { Basis } from './Basis';
+import { Decide } from './Decide';
+import { EarlierAnswers, MadeWith, Ran } from './Past';
 import { partWords, shortPart } from './PeoplePanels';
 import type { WorkProps } from './work';
 
@@ -191,7 +193,8 @@ function Own({ work, a }: WorkProps & { readonly a: AttackerMargin | null }) {
   );
 }
 
-export function OffsideDetails({ work }: WorkProps) {
+/** `onReport`: make the page of what was decided, and save it. */
+export function OffsideDetails({ work, onReport }: WorkProps & { readonly onReport: (about: string) => Promise<void> }) {
   const { result, inputs, line, current, margins, opponents, attacker: a, scene } = work;
   if (result === null || inputs === null) {
     return <Section><p className="note">{scene.busy ? 'Working it out.' : (scene.error ?? work.offside?.reason ?? 'There is no answer yet.')}</p></Section>;
@@ -233,6 +236,7 @@ export function OffsideDetails({ work }: WorkProps) {
         </Section>
       ) : null}
       <Own work={work} a={a} />
+      {a !== null && opponent === null ? <Decide work={work} a={a} onReport={onReport} /> : null}
       {sources.length && a !== null ? (
         <Fold title="Where the ± comes from">
           <Facts rows={sources.map((c) => [SOURCE_LABEL[c.source], `±${Math.round(c.sigma_m * RANGE * 100)} cm`] as const)} />
@@ -241,6 +245,9 @@ export function OffsideDetails({ work }: WorkProps) {
       ) : null}
       <ByHand work={work} a={a} />
       <Basis work={work} />
+      <EarlierAnswers work={work} />
+      <MadeWith work={work} />
+      <Ran work={work} />
       {cautions.length > 0 || about !== '' ? (
         <Section>
           {cautions.map((c) => <p key={c} className="note"><em>{work.say(c)}</em></p>)}

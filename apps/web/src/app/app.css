@@ -162,6 +162,22 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .fold[open] { padding-bottom: 14px; }
 .fold[open] summary svg { transform: rotate(180deg); }
 .fold > .note { margin-bottom: 10px; }
+.past { overflow: auto; max-height: 420px; margin-right: -10px; padding-right: 10px; scrollbar-color: #45494f transparent; scrollbar-width: thin; }
+.past > li { padding: 8px 0; }
+.past > li + li { border-top: 1px solid var(--rule); }
+.past header { display: flex; align-items: baseline; gap: 6px; }
+.past header > span { margin-right: auto; font-weight: 550; }
+.past header small, .past p, .past ul { color: var(--dim); font-size: 12px; line-height: 1.45; text-wrap: pretty; }
+.past .button { height: 24px; margin: 4px 0 0 -10px; padding: 0 10px; font-size: 12px; }
+.decided { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 2px 8px; padding: 10px 12px; border-left: 3px solid var(--warn); border-radius: 0 var(--radius) var(--radius) 0; background: rgb(255 255 255 / 5%); }
+.decided[data-decision='offside'] { border-color: var(--bad); }
+.decided[data-decision='onside'] { border-color: var(--good); }
+.decided strong { font-size: 15px; font-weight: 650; }
+.decided span, .decided p { color: var(--dim); }
+.decided p { grid-column: 1 / -1; overflow: auto; max-height: 120px; overflow-wrap: anywhere; white-space: pre-line; }
+.decided + .alert { margin-top: 10px; }
+.decide { display: grid; gap: 8px; margin-top: 10px; }
+.facts em { color: var(--warn); font-style: normal; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .actions > .button--quiet:first-child { margin-left: -14px; }
 .section > .button--quiet { margin-left: -14px; }
@@ -412,6 +428,7 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .menu { position: relative; }
 .menu__panel { position: fixed; z-index: 40; display: grid; width: 224px; padding: 6px; border-radius: 9px; background: #26282c; box-shadow: 0 0 0 1px rgb(255 255 255 / 11%), 0 14px 34px rgb(0 0 0 / 50%); color: var(--text); font-weight: 450; }
 .menu__item { height: 30px; padding: 0 8px; border: 0; border-radius: var(--radius); background: none; text-align: left; }
+.menu__panel > .note { padding: 6px 8px 4px; font-size: 12px; }
 .menu__item:hover:enabled { background: var(--hover); }
 .menu__item:disabled { opacity: 0.45; cursor: default; }
 .check { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px; border-radius: var(--radius); cursor: pointer; }
@@ -474,10 +491,25 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .card { display: flex; flex-direction: column; overflow: hidden; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 8px; background: var(--panel); text-align: left; transition: background 0.12s; }
 .card:hover { background: var(--raised); }
 .card img { display: block; width: 100%; background: var(--raised); aspect-ratio: 16 / 9; object-fit: cover; }
+.cards li { position: relative; }
 .card__text { display: grid; flex: 1; grid-template-columns: 1fr auto; align-content: start; gap: 1px 8px; padding: 9px 12px 8px; }
 .card__text strong { font-weight: 600; }
 .card__text small { color: var(--dim); font-size: 12px; line-height: 19px; }
 .card__text span { grid-column: 1 / -1; overflow: hidden; color: var(--dim); text-overflow: ellipsis; white-space: nowrap; }
+.card__text small[data-decision] { color: var(--text); font-weight: 550; }
+.card__menu { position: absolute; top: 6px; right: 6px; opacity: 0; transition: opacity 0.12s; }
+.cards li:hover .card__menu, .cards li:focus-within .card__menu { opacity: 1; }
+@media (hover: none) { .card__menu { opacity: 1; } }
+.card__menu .icon { background: rgb(20 22 25 / 78%); }
+.card__ask { position: absolute; z-index: 3; inset: 0; display: grid; align-content: center; padding: 14px; border-radius: 8px; background: var(--raised); text-wrap: pretty; }
+.deleted { max-width: 760px; margin-top: 32px; }
+.deleted summary { font-weight: 600; cursor: pointer; }
+.deleted small { margin-left: 8px; color: var(--dim); font-weight: 450; }
+.deleted ul { overflow: hidden; margin-top: 10px; border-radius: 8px; background: var(--panel); }
+.deleted li { display: flex; align-items: center; gap: 8px; padding: 8px 14px; }
+.deleted li + li { border-top: 1px solid var(--rule); }
+.deleted li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.deleted em { color: var(--warn); font-style: normal; }
 .card__steps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; }
 .card__steps i { height: 3px; background: rgb(255 255 255 / 9%); }
 .card__steps i[data-done] { background: #4a86cf; }

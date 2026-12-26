@@ -66,6 +66,7 @@ from backend.vision.calibration.camera_model.solve import camera_for_points, pri
 from backend.vision.calibration.hybrid_calibration.models import HybridCalibration
 
 from .automatic_calibration import AutomaticCalibrationService, AutomaticCalibrationUnavailable
+from .cached_models import same_but_for_time
 from .calibration_models import (
     AutomaticCalibrationResult,
     AutomaticCalibrationStatus,
@@ -485,6 +486,7 @@ def _automatic_record(request: Request, incident: IncidentRecord, body: SaveCali
         automatic=result.model_copy(update={"projected_markings": [], "projected_landmarks": [], "camera": None}),
         camera=_stored_camera(result.camera),
         validation=validation,
+        models=getattr(_automatic(request), "models", list)(),
     )
 
 
@@ -582,6 +584,13 @@ def _save(request: Request, incident: IncidentRecord, record: CalibrationRecord)
     # The debug image is drawn with the overlay; the record keeps the numbers.
     validation = record.validation
     record = record.model_copy(update={"validation": None if validation is None else stored(validation)})
+    try:
+        before = _store(request).get_calibration(incident.id)
+    except (IncidentNotFoundError, ValueError):
+        before = None
+    if before is not None and same_but_for_time(before, record):
+        # The same pitch again keeps its time, so that nothing made from it is taken for out of date.
+        record = record.model_copy(update={"updated_at": before.updated_at})
     saved = _store(request).save_calibration(record)
     if validation is not None:
         try:

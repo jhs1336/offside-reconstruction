@@ -5,13 +5,13 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BodyApproach, BodyPeople } from '../../bodies/bodies-api';
-import type { AttackerMargin, EligiblePart, OpponentPosition } from '../../offside/offside-api';
+import type { AttackerMargin, EligiblePart, OpponentPosition, PastAnswer } from '../../offside/offside-api';
 import { cameraSide, scenePitch, sceneFigures, worldBodies } from '../../scene/incident-scene';
 import { systemBoundary } from '../../scene/offside-scene';
 import { BALL_KEY } from '../../selection/selection';
 import type { OffsideSelection, ScenePerson } from '../../selection/selection-api';
 import type { TeamId } from '../../teams/teams-api';
-import { sentence } from '../format';
+import { messageOf, sentence } from '../format';
 import { useKept } from '../keep';
 import { badgeOf, paintOf, plainName, sidesOf, teamsOf } from '../people';
 import { footprint, groundMap, type P2, type Target } from '../pitch';
@@ -29,6 +29,7 @@ import { useFollow } from './use-follow';
 import { bodySeconds, useIncident } from './use-incident';
 import { usePitch } from './use-pitch';
 import { useReferees } from './use-referees';
+import { useWorkspace } from './use-workspace';
 import { VIEWS, type View } from './views';
 import type { Line3d } from './World';
 
@@ -67,14 +68,16 @@ export type Tool =
   | { readonly id: 'part'; readonly key: string; readonly part: EligiblePart };
 
 export function useWork(id: string, routeStep: StepId | null) {
-  const data = useIncident(id);
+  const saved = useWorkspace(id);
+  const { change: keepSaved } = saved;
+  const data = useIncident(id, saved.reload);
   const { selection, calibration, incident } = data;
   const result = data.scene.scene?.offside?.result ?? null;
   const inputs = data.scene.scene?.offside?.inputs ?? null;
 
   // --- how far it has got ---------------------------------------------------
-  const [kept, keepProgress] = useKept(`progress.${id}`, { confirmed: 1, skippedBodies: false, momentKept: false, referees: [] as readonly string[], flights: [] as readonly FlightKind[] });
-  const loaded = calibration !== undefined && data.detections !== undefined && data.people.status !== null && data.bodies.loaded;
+  const { value: kept, change: keepProgress } = saved;
+  const loaded = saved.ready && calibration !== undefined && data.detections !== undefined && data.people.status !== null && data.bodies.loaded;
   const progress = {
     calibrated: !!calibration,
     detected: !!data.detections && selection !== null,
@@ -112,6 +115,9 @@ export function useWork(id: string, routeStep: StepId | null) {
     // The pitch comes first where the two would run at once: the user is looking at it.
     checkMoment: unfinished && at >= stepIndex('pitch') && !fitting,
     followPlay: unfinished && at >= stepIndex('players') && !!calibration && selection !== null && data.job === null && !data.people.busy && status?.inputs?.placement !== 'boxes',
+    ready: saved.ready,
+    held: kept.held,
+    keepHeld: (held) => keepProgress((k) => ({ ...k, held })),
     onChange: () => void data.people.reload(),
   });
   const { plan } = follow;
@@ -144,8 +150,8 @@ export function useWork(id: string, routeStep: StepId | null) {
   const side = step.id === 'pitch' || selection?.camera == null || dimensions === null ? pitch.side : cameraSide(selection.camera.position_m[2], scenePitch(dimensions));
 
   // --- people, their names and colours ---------------------------------------
-  const [names, keepNames] = useKept<Readonly<Record<string, string>>>(`names.${id}`, {});
-  const rename = useCallback((key: string, name: string) => keepNames((n) => ({ ...n, [key]: name })), [keepNames]);
+  const { names } = kept;
+  const rename = useCallback((key: string, name: string) => keepSaved((k) => ({ ...k, names: { ...k.names, [key]: name } })), [keepSaved]);
   const kitsKey = JSON.stringify(selection?.kits ?? []);
   const teams = useMemo(() => teamsOf(JSON.parse(kitsKey), names), [kitsKey, names]);
   const byKey = useMemo(() => new Map((selection?.people ?? []).map((p) => [p.key, p])), [selection]);
@@ -214,6 +220,34 @@ export function useWork(id: string, routeStep: StepId | null) {
     keepProgress((k) => ({ ...k, skippedBodies: false, flights: anyMade ? k.flights : ['bodies', 'offside'] }));
     void build(due.approach, due.who, bodiesOf(selection, due.who), due.approach === 'hybrid' ? due.frames : 0);
   }, [due, bodiesState, anyMade, build, selection, keepProgress]);
+  /** What came of going back to an earlier answer last. */
+  const [returned, setReturned] = useState<{ readonly lost: number; readonly error: string | null } | null>(null);
+  const { goBack } = data;
+  const returnTo = async (past: PastAnswer) => {
+    setReturned(null);
+    try {
+      const { changed, lost } = await goBack(past.number);
+      setReturned({ lost, error: null });
+      // Another pitch, or other people, and the bodies are out of date: that answer had its own.
+      if (past.approach !== null && changed.some((part) => part === 'pitch' || part === 'people')) {
+        setQueued({ approach: past.approach, who: data.bodyRecord?.people ?? 'all', frames: bodyFrames, ifNeeded: true });
+      }
+    } catch (err) {
+      setReturned({ lost: 0, error: messageOf(err) });
+    }
+  };
+  // Everything was made again behind the parts that are followed here.
+  const refreshing = data.job?.id === 'refresh';
+  const wasRefreshing = useRef(false);
+  const { readAgain } = follow;
+  const latestRead = useRef(readAgain);
+  useEffect(() => {
+    latestRead.current = readAgain;
+  });
+  useEffect(() => {
+    if (wasRefreshing.current && !refreshing) void latestRead.current();
+    wasRefreshing.current = refreshing;
+  }, [refreshing]);
   const has3d = data.scene.scene !== null && (progress.bodies || kept.skippedBodies) && at >= stepIndex('teams') && !(building && data.bodies.made.length === 0);
 
   // --- the bodies and the plane, as the camera sees them ----------------------------
@@ -275,6 +309,11 @@ export function useWork(id: string, routeStep: StepId | null) {
 
   return {
     ...data,
+    error: data.error ?? saved.error,
+    /** Why the last name, or step gone on to, could not be saved yet. */
+    unsaved: saved.unsaved,
+    /** Have everything the user did saved now. */
+    saveNow: saved.flush,
     follow, plan, suggestedMoment, improvement, looks, unfinished, referees,
     /** The backend's sentences, with everyone's and both teams' names in place of its own. */
     say: (text: string) =>
@@ -322,6 +361,9 @@ export function useWork(id: string, routeStep: StepId | null) {
     /** Rebuild the bodies, as soon as nothing they rest on is still being made. */
     rebuild: (approach: BodyApproach, who: BodyPeople = 'all') => setQueued({ approach, who, frames: bodyFrames, ifNeeded: false }),
     queued: queued !== null,
+    returnTo, returned,
+    /** Something is being made or changed: nothing that changes everything can start. */
+    settling: data.job !== null || queued !== null || data.people.busy || follow.running !== null,
     /** Seconds the rebuild that is lined up usually takes. */
     queuedUsual: queued === null ? null : bodySeconds(queued.approach, bodiesOf(selection, queued.who), queued.approach === 'hybrid' ? queued.frames : 0),
     /** Stop something that runs, and what was to come after it. */
