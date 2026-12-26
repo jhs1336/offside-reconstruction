@@ -136,7 +136,8 @@ function StepList({ work }: WorkProps) {
   }
 }
 
-export function Workspace({ id, step }: { readonly id: string; readonly step: StepId | null }) {
+/** `onAgain`: open it afresh, after it could not be read. */
+export function Workspace({ id, step, onAgain }: { readonly id: string; readonly step: StepId | null; readonly onAgain: () => void }) {
   const work = useWork(id, step);
   const { incident, video, display, show, layout, setLayout, shown, tool, setTool } = work;
   const moment = work.step.id === 'moment';
@@ -336,7 +337,7 @@ export function Workspace({ id, step }: { readonly id: string; readonly step: St
 
       <aside className="side side--left" aria-label={work.step.name}>
         <div className="ask"><h2>{work.step.name}</h2><p>{work.step.question}</p></div>
-        {work.error !== null ? <section className="section"><Alert tone="bad" title="The incident could not be read"><p>{work.error}</p></Alert></section>
+        {work.error !== null ? <section className="section"><Alert tone="bad" title="The incident could not be read"><p>{work.error}</p><Button onClick={onAgain}>Try again</Button></Alert></section>
           : moment ? (video.status === 'unavailable' || video.status === 'error' ? null : <MomentList moment={m} />) : <StepList work={work} />}
         <ActivityBar work={work} />
       </aside>
@@ -443,6 +444,7 @@ function Next({ work, approach, onExport, onResult }: WorkProps & {
     case 'teams':
       return main(`Continue to ${on.name}`, !progress.attack || people.busy, work.goOn, progress.attack ? undefined : 'Choose who attacks, and which way');
     case 'bodies':
+      if (work.noBodies !== null) return main('Continue without bodies', people.busy, work.goWithoutBodies);
       return !progress.bodies || building || queued
         ? main(building ? 'Rebuilding' : queued ? 'Rebuilding is next' : 'Rebuild in 3D', building || queued, () => work.rebuild(approach), queued ? 'Starts when the play has been followed' : undefined)
         : main(`Continue to ${on.name}`, bodies.stale !== null, work.goOn, bodies.stale !== null ? 'Rebuild the bodies first' : undefined);

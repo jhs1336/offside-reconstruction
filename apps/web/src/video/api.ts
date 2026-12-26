@@ -59,6 +59,16 @@ export class ApiError extends Error {
 
 const BASE = '/api/videos';
 
+const UNREACHABLE = 'Could not reach the backend. Is it running on port 8000?';
+/** It is not there, or not for the moment: worth asking again. */
+export const isUnreachable = (err: unknown): boolean => err instanceof ApiError && err.status === 0;
+
+/** The development server answers for a backend that is not there: with an error, and nothing in it. */
+async function isNobody(response: Response): Promise<boolean> {
+  if (![500, 502, 503, 504].includes(response.status) || typeof response.clone !== 'function') return false;
+  return (await response.clone().text().catch(() => 'something')) === '';
+}
+
 async function errorDetail(response: Response): Promise<string> {
   try {
     const body: unknown = await response.json();
@@ -87,9 +97,12 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
     response = await fetch(url, init);
   } catch (err) {
     if (init?.signal?.aborted) throw err;
-    throw new ApiError('Could not reach the backend. Is it running on port 8000?', 0);
+    throw new ApiError(UNREACHABLE, 0);
   }
-  if (!response.ok) throw new ApiError(await errorDetail(response), response.status);
+  if (!response.ok) {
+    if (await isNobody(response)) throw new ApiError(UNREACHABLE, 0);
+    throw new ApiError(await errorDetail(response), response.status);
+  }
   return (await response.json()) as T;
 }
 

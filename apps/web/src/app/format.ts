@@ -1,5 +1,5 @@
 /** Times, distances and margins as the app writes them. */
-import type { Classification } from '../offside/offside-api';
+import type { AttackerMargin, Classification } from '../offside/offside-api';
 
 /** 0:30.28, or 1:02:03.40. */
 export function clock(seconds: number, digits = 2): string {
@@ -32,6 +32,11 @@ export const VERDICT: Readonly<Record<Classification, string>> = {
   onside_position: 'Onside position',
   indeterminate: 'Too close to tell',
 };
+
+const UNSETTLED = 'Not enough to tell';
+/** A margin too small for its ± is one thing; a question nobody has settled is another. */
+export const verdictOf = (a: Pick<AttackerMargin, 'classification' | 'doubts'>) => (a.doubts?.length ? UNSETTLED : VERDICT[a.classification]);
+export const pastVerdictOf = (a: { readonly classification: Classification; readonly unsettled?: boolean }) => (a.unsettled ? UNSETTLED : VERDICT[a.classification]);
 
 /** What a person decided, once they had seen the answer. */
 export const DECISION = { offside: 'Offside', onside: 'Onside', unclear: 'Too close to call' } as const;

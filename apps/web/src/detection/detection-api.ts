@@ -145,6 +145,9 @@ export function warmUpDetection(): Promise<DetectionStatus> {
   return requestJson<DetectionStatus>('/api/detection/warm-up', { method: 'POST' });
 }
 
+/** Go on without the detector: nobody is found, and everyone is added by hand. What was found before stays. */
+export const placeByHand = (incidentId: string) => requestJson<DetectionRecord>(`${incidentDetectionUrl(incidentId)}/by-hand`, { method: 'POST' });
+
 /** Run the detector on the incident's stored frame; the result is saved. */
 export function runDetection(incidentId: string, signal?: AbortSignal): Promise<DetectionRecord> {
   return requestJson<DetectionRecord>(incidentDetectionUrl(incidentId), { method: 'POST', signal });

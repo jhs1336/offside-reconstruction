@@ -42,6 +42,10 @@ let have: {
   stages: Partial<Record<string, { state?: string; reason?: string; warnings?: string[]; models_state?: string }>>;
   /** det_003 is a referee to those who follow them, though this frame has a player. */
   referee: boolean;
+  /** What goes wrong, by request: the status and the body answered with. */
+  fails: Record<string, [number, unknown]>;
+  /** Nobody was found, and no camera was worked out from the pitch. */
+  nobody: boolean; flat: boolean;
   suggested: { scan_id: string; touch_id: string; frame_index: number; offset: number; confidence: number } | null;
 };
 let calls: string[];
@@ -81,8 +85,11 @@ const make = (id: string) => {
 };
 
 const selection = () => ({
-  schema_version: 1, dimensions: DIMENSIONS, camera: null, automatic_ball: null, line: null, settings: {}, warnings: [],
+  schema_version: 1, dimensions: DIMENSIONS, camera: have.flat ? null : { position_m: CAMERA.position_m, rotation_world_to_camera: CAMERA.rotation_world_to_camera, focal_px: 1500, image_width: 1280, image_height: 720 }, automatic_ball: null, line: null, settings: {}, warnings: [],
   kits: [{ team: 0, label: '', colour: '#253270', members: 2, fitted: 2 }, { team: 1, label: '', colour: '#ce3b2e', members: 2, fitted: 2 }],
+  ...(have.nobody ? { people: [], ball: null, members: [], attack: { team: null, team_source: 'automatic', automatic_team: null, team_reason: null, direction: null, direction_source: 'automatic', automatic_direction: null, direction_reason: null } } : everyone()),
+});
+const everyone = () => ({
   people: [person('det_000', 0, 60), person('det_001', 0, 88), person('det_002', 1, 88), person('det_003', 1, 85, { score: 0.5, ...(have.referee ? { class_name: role.class_name } : null) })],
   ball: { origin: 'detection', detection_id: 'det_009', score: 0.8, image: [610, 290], height_m: 0.11, pitch_m: [61, 30], world_m: [61, 0.11, 30], source: 'automatic', reconstruction: null },
   attack: { team: 0, team_source: 'automatic', automatic_team: 0, team_reason: null, direction: 'right', direction_source: 'automatic', automatic_direction: 'right', direction_reason: null },
@@ -110,6 +117,8 @@ const scene = () => ({
 function answer(method: string, url: string, body: { parts?: string[] } = {}): [number, unknown] {
   const at = url.replace(`/api/incidents/${ID}`, '~').replace('/api/projects/prj_1', '^').split('?')[0];
   const job = { ...JOB, state: 'done' };
+  const wrong = have.fails[`${method} ${at}`];
+  if (wrong) return wrong;
   const jobs: Record<string, [string, object]> = {
     '~/camera-track': ['camera', { track: { status: 'ok' } }],
     '~/player-tracks': ['tracks', { incident_frame_index: 312, result: { frames: [], observations: have.referee ? [{ track_id: 1, frame_index: 312, detection: { box: BOX } }] : [], tracks: [{ track_id: 1, observations: 150, class_votes: { referee: 80, player: 40 } }] } }],
@@ -151,6 +160,10 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
     if (at === '/api/projects') return [200, { id: 'prj_1' }];
     if (at === '^/reconstruction') have = { ...have, bodies: 'current', built: have.built + 1, stages: {} };
     if (at === '^/detection') have.detections = true;
+    if (at === '~/detection/by-hand') {
+      have = { ...have, detections: true, nobody: true };
+      return [200, detection()];
+    }
     if (at === '~/ground-positions') have.placement = 'ground_positions';
     if (at.startsWith('^/')) return [202, job];
     if (at.startsWith('~/offside/')) have.offside = correctedStatus();
@@ -192,7 +205,7 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
 }
 
 beforeEach(() => {
-  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, camera: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, suggested: null, referee: false };
+  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, camera: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, fails: {}, nobody: false, flat: false, suggested: null, referee: false };
   role = { class_name: 'player', source: 'automatic' };
   calls = [];
   workspace = null;
@@ -223,6 +236,99 @@ function open(hash: string) {
   return render(<App />);
 }
 const right = () => screen.getByRole('complementary', { name: 'Details' });
+
+describe('when something does not work', () => {
+  const jobThat = (error: string): [number, unknown] => [202, { ...JOB, state: 'failed', error }];
+  const about = (code: string, text: string, more = {}) => ({ code, key: null, withholds: 'all', text, ...more });
+  /** The answer for det_001, 90 cm beyond the line, with something not settled. */
+  const doubted = (...doubts: object[]) => offsideStatus({ result: { ...RESULT, attackers: [attackerMargin('det_001', 0.9, { doubts, chance_beyond: null } as object)] } });
+
+  it('everyone can be placed by hand where nobody can be found', async () => {
+    have = { ...have, detections: false, bodies: 'none', fails: { 'POST ^/detection': jobThat('No model here.') } };
+    open(`#/incident/${ID}/players`);
+    const left = await screen.findByRole('complementary', { name: 'Players' });
+    expect(await within(left).findByText('No model here.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue to Teams' })).toBeDisabled();
+    fireEvent.click(within(left).getByRole('button', { name: 'Place them by hand' }));
+    fireEvent.click(await within(left).findByRole('button', { name: 'Add someone' }));
+    expect(right()).toHaveAttribute('data-tool', 'add');
+    expect(calls).toContain('POST ~/detection/by-hand');
+    expect(screen.getByRole('button', { name: 'Continue to Teams' })).toBeEnabled();
+    expect(within(left).getByText('Not found: place it')).toBeInTheDocument();
+  });
+  it('the pitch can be drawn by hand, or tried again, when finding it breaks', async () => {
+    have = { ...have, calibration: false, detections: false, bodies: 'none', fails: { 'POST ~/calibration/automatic': [503, { detail: 'The model could not be loaded.' }], 'GET /api/calibration/automatic': [200, { available: true }] } };
+    open(`#/incident/${ID}/pitch`);
+    expect(await within(right()).findByText('The model could not be loaded.')).toBeInTheDocument();
+    const asked = () => calls.filter((c) => c === 'POST ~/calibration/automatic').length;
+    const before = asked();
+    fireEvent.click(within(right()).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(asked()).toBeGreaterThan(before));
+    fireEvent.click(await within(right()).findByRole('button', { name: 'Place them by hand' }));
+    expect(within(right()).getByRole('button', { name: 'Manual' })).toHaveAttribute('aria-pressed', 'true');
+  });
+  it('there is no verdict while something it depends on is open, and it is settled where it is said', async () => {
+    have.offside = doubted(about('attack_contested', 'det_000 and det_002 are about as near the ball.', { key: 'det_000' }));
+    open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('Not enough to tell');
+    expect(right()).toHaveTextContent('90 cmbeyond the line'); // what was measured is still given
+    expect(right()).not.toHaveTextContent('Chance of being offside');
+    expect(right()).toHaveTextContent('Player 1 and Player 3 are about as near the ball.');
+    fireEvent.click(within(right()).getByRole('button', { name: /^Red attacks$/ }));
+    await waitFor(() => expect(calls).toContain('PUT ~/selection/attack/team'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Matchday view' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Matchday view' }));
+    expect(screen.getByRole('dialog', { name: 'Matchday view' })).toHaveTextContent('Not enough to tell');
+  });
+  it('a missing ball can be placed right beside the answer that lacks it', async () => {
+    have.offside = doubted(about('no_ball', 'The ball was not found.', { key: 'ball', withholds: 'beyond' }));
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click(await within(right()).findByRole('button', { name: 'Place the ball' }));
+    expect(right()).toHaveAttribute('data-tool', 'ball');
+  });
+  it('an uncertain pitch is said beside the answer too, which stands', async () => {
+    have.offside = offsideStatus({ result: { ...RESULT, attackers: [attackerMargin('det_001', 0.9, { classification: 'offside_position' })], doubts: [about('pitch_low', 'The pitch is uncertain.', { withholds: 'none' })] as never } });
+    open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('Offside position');
+    expect(right()).toHaveTextContent('Worth a look');
+    expect(right()).toHaveTextContent('PitchUncertain');
+    fireEvent.click(within(right()).getByRole('button', { name: 'Go to Pitch' }));
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/pitch`));
+  });
+  it('bodies that cannot be made again do not keep the answer from being reached', async () => {
+    have = { ...have, bodies: 'stale', fails: { 'POST ^/reconstruction': jobThat('The graphics card is out of memory.') } };
+    open(`#/incident/${ID}/bodies`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
+    expect(await within(right()).findByText('The graphics card is out of memory.')).toBeInTheDocument();
+    expect(within(right()).getByRole('button', { name: 'Use Geometric' })).toBeInTheDocument();
+    fireEvent.click(within(right()).getByRole('button', { name: 'Go on without them' }));
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/offside`));
+    expect(calls).toContain('PUT ~/offside/bodies');
+  });
+  it('bodies are not offered where there can be none', async () => {
+    have = { ...have, bodies: 'none', flat: true };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/bodies`);
+    expect(await within(right()).findByText(/No camera could be worked out from the pitch/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue without bodies' }));
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/offside`));
+    expect(calls).not.toContain('POST ^/reconstruction');
+  });
+  it('the play is followed all the same when nobody’s feet can be found', async () => {
+    have = { ...have, bodies: 'none', placement: 'boxes', video: true, made: ['moment'], fails: { 'POST ~/ground-positions': [503, { detail: 'No pose model.' }] } };
+    open(`#/incident/${ID}/players`);
+    expect(await within(right()).findByText('Their feet could not be found')).toBeInTheDocument();
+    await waitFor(() => expect(have.made).toContain('ball'));
+  });
+  it('an incident that could not be read can be opened again', async () => {
+    have.fails = { 'GET ~/selection': [500, { detail: 'It broke.' }] };
+    open(`#/incident/${ID}/offside`);
+    expect(await screen.findByText('It broke.')).toBeInTheDocument();
+    have.fails = {};
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await within(right()).findByText('Too close to tell');
+  });
+});
 
 describe('the incident list', () => {
   it('groups incidents by video, finds them, and opens one where it has got to', async () => {

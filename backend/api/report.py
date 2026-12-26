@@ -118,7 +118,7 @@ class Page:
 def _facts(a: AttackerMargin, answer: OffsideStatus, names: _Names) -> list[tuple[str, str]]:
     line = answer.result.line
     ground = a.geometry == "ground" and a.leading.point.origin != "marked"
-    out = [("The app’s answer", CLASSIFICATION[a.classification])]
+    out = [("The app’s answer", "not enough to tell" if a.doubts else CLASSIFICATION[a.classification])]
     if a.chance_beyond is not None:
         out.append(("Chance of being offside", _chance(a.chance_beyond)))
     out.append(("Decided by", "where they stand" if ground else a.leading.point.part))

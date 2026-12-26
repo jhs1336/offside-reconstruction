@@ -9,6 +9,7 @@ import { Running } from './Running';
 import { Sides, Who } from './parts';
 import { stageIn, type StageId } from './plan';
 import { MadeWith, Ran } from './Past';
+import { stepIndex } from './steps';
 import type { Work, WorkProps } from './work';
 
 const METHODS: readonly (readonly [BodyApproach, string])[] = [['hybrid', 'Hybrid'], ['appearance', 'Appearance'], ['geometric', 'Geometric']];
@@ -54,6 +55,19 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
       </Section>
     );
   }
+  if (work.noBodies !== null) {
+    return (
+      <>
+        <Section>
+          <Alert title="There will be no bodies here">
+            <p>{work.noBodies} Everyone is measured where they stand, which is much less exact.</p>
+            {work.selection?.camera === null ? <Button onClick={() => work.goTo(stepIndex('pitch'))}>Go to Pitch</Button> : null}
+          </Alert>
+        </Section>
+        <Ran work={work} />
+      </>
+    );
+  }
   const made = bodies.current.includes(method);
   // The frames around can only be used once the camera and the players have been followed through them.
   const followed = method === 'hybrid' && ['camera', 'tracks'].every((s) => stageIn(work.plan, s as StageId)?.state === 'done');
@@ -79,7 +93,28 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
       {follow.running !== null && follow.running.part !== 'moment' ? <p className="note">The play is still being followed. Rebuilding starts when that is done, as it shows who is off the ground.</p> : null}
     </Section>
   );
-  const failed = jobError?.id === 'bodies' ? <Section><Alert tone="bad" title="The bodies were not made"><p>{jobError.message}</p></Alert></Section> : null;
+  const failed = jobError?.id === 'bodies' ? (
+    <Section>
+      <Alert tone="bad" title="The bodies were not made">
+        <p>{jobError.message}</p>
+        <div className="actions">
+          <Button onClick={() => work.rebuild(method, who)}>Try again</Button>
+          {method !== 'geometric' ? (
+            <Button
+              tip={METHOD_NOTE.geometric}
+              onClick={() => {
+                onMethod('geometric');
+                work.rebuild('geometric', who);
+              }}
+            >
+              Use Geometric
+            </Button>
+          ) : null}
+          {built ? <Button tip="Everyone is measured where they stand, which is much less exact" onClick={work.goWithoutBodies}>Go on without them</Button> : null}
+        </div>
+      </Alert>
+    </Section>
+  ) : null;
   if (!built) {
     return (
       <>
@@ -87,7 +122,7 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
         {how}
         <Section title="Without bodies">
           <p className="note">Everyone is then measured where they stand, which is much less exact: expect a range two to three times as wide.</p>
-          <div className="actions"><Button kind="quiet" onClick={() => work.skipBodies(true)}>Go on without them</Button></div>
+          <div className="actions"><Button kind="quiet" onClick={work.goWithoutBodies}>Go on without them</Button></div>
         </Section>
         <MadeWith work={work} />
         <Ran work={work} />
@@ -99,9 +134,11 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
   const groups = (r?.groups ?? []).filter((g) => g.median_px !== null);
   const most = Math.max(1, ...groups.map((g) => g.median_px!));
   const checks = p === null || work.scene3d === null ? [] : checksOf(work.scene3d, p.key);
+  const unloaded = work.hasBodies && work.meshes === null ? work.scene.error : null;
   return (
     <>
       {failed}
+      {unloaded !== null ? <Section><Alert tone="bad" title="The bodies could not be loaded"><p>{unloaded}</p><Button onClick={work.scene.reload}>Try again</Button></Alert></Section> : null}
       {p !== null ? (
         <Who work={work}>
           {r === null ? <p className="note">{work.scene3d === null || work.meshes === null && work.hasBodies ? 'Loading the bodies.' : !work.hasBodies ? 'Rebuild everyone to see how well they match.' : p.origin === 'manual' ? 'Added by hand, so there is no outline to make a body from.' : 'No body was made for them.'}</p> : (

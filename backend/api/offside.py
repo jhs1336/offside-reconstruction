@@ -7,7 +7,8 @@ view ranked by their most goal-side eligible body part, the second-last
 opponent, and the ball at its reconstructed height (``inputs``); then the
 boundary, and for every attacker the margin of each eligible body part, its
 uncertainty by source, and whether that allows calling it an offside or an
-onside position (``result``). It is an estimate of a position, not of an
+onside position (``result``). Where something it rests on is not settled, such
+as which team attacks, no verdict is given and ``doubts`` say why. It is an estimate of a position, not of an
 offence. ``approach`` chooses the bodies as for the final scene (``auto``:
 the ones the user measures on, else the first current one of hybrid,
 appearance and geometric; ``none``: where people stand).
@@ -35,6 +36,7 @@ corrected here; each route returns the new ``SelectionStatus``, as those do:
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
 
@@ -51,6 +53,7 @@ from backend.vision.offside import (
     resolve_attack,
     speed_along,
     why_opponent,
+    with_doubts,
 )
 from backend.vision.reconstruction.models import Approach
 from backend.vision.selection import AttackDirection, OffsideSelection
@@ -59,6 +62,7 @@ from backend.vision.world.models import AlignMode, WorldScene
 
 from . import answers
 from . import selection as selection_api
+from .calibration_models import CalibrationRecord
 from .incident_models import IncidentRecord
 from .incident_store import IncidentStore
 from .offside_models import (
@@ -88,6 +92,14 @@ router = APIRouter(tags=["offside"])
 DEFAULT_FRAME_RATE = 25.0
 
 
+def _against_the_pitch(calibration: CalibrationRecord) -> Literal["unchecked", "poor", "low"] | None:
+    """What the fit says against itself (``backend.vision.offside.doubts``)."""
+    if calibration.automatic is not None:
+        return "low" if calibration.automatic.confidence == "low" else None
+    quality = calibration.fit.quality if calibration.fit is not None else None
+    return quality.rating if quality is not None and quality.rating in ("unchecked", "poor") else None
+
+
 def _errors(incident: IncidentRecord, ctx: selection_api.Context) -> ErrorInputs:
     """What the saved records say about the calculation's errors."""
     timing, camera = incident.timing, ctx.calibration.camera
@@ -105,6 +117,7 @@ def _errors(incident: IncidentRecord, ctx: selection_api.Context) -> ErrorInputs
         if at is not None:
             speeds = {key: v for key, path in paths.items() if (v := speed_along(*zip(*path), at)) is not None}
     return ErrorInputs(
+        pitch=_against_the_pitch(ctx.calibration),
         projector=ctx.projector, camera_parameters=known.parameters if known is not None else (),
         camera_covariance=known.covariance if known is not None else (),
         calibrated_automatically=ctx.calibration.method == "automatic",
@@ -142,8 +155,11 @@ def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api
         second_last=choices.second_last, parts={p.key: MeasuredPart(p.part, p.image) for p in choices.parts},
         boundary_x_m=choices.boundary_x_m, camera=ctx.projector.camera)
     inputs = offside_inputs(selection, scene, moment, meshes, corrections)
-    return OffsideEstimate(inputs=inputs, result=offside_result(inputs, selection, scene, meshes, _errors(incident, ctx),
-                                                                corrections))
+    errors = _errors(incident, ctx)
+    result = offside_result(inputs, selection, scene, meshes, errors, corrections)
+    if result is not None:
+        result = with_doubts(inputs, result, selection, scene, meshes, errors, corrections)
+    return OffsideEstimate(inputs=inputs, result=result)
 
 
 def _applied(ctx: selection_api.Context, selection: OffsideSelection, choices: OffsideChoices,

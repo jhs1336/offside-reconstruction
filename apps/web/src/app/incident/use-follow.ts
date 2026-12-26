@@ -84,7 +84,8 @@ export function useFollow({ incidentId, videoId, pts, frame, version, calibratio
   const [jobs, setJobs] = useState<Partial<Record<Part, Job | null>>>({});
   const [problems, setProblems] = useState<Partial<Record<Part, string>>>({});
   const state = { camera: camera.status?.state, tracks: people.status?.state, ball: ball.status?.state };
-  const loaded = state.camera !== undefined && state.tracks !== undefined && state.ball !== undefined;
+  // One that could not be read is not waited for: the plan says what is there.
+  const loaded = [camera, people, ball].every((s) => s.status !== null || s.error !== null);
   const running: Part | null =
     state.camera === 'running' ? 'camera' : state.tracks === 'running' ? 'tracks' : state.ball === 'running' ? 'ball' : moment.running ? 'moment' : (making[0] ?? null);
   const todo = partsToDo(plan, tried, calibration, running);

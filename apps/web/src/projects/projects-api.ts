@@ -4,7 +4,7 @@
  * job, which is then asked about until it has ended.
  */
 import type { BodyApproach, BodyPeople } from '../bodies/bodies-api';
-import { requestJson } from '../video/api';
+import { isUnreachable, requestJson } from '../video/api';
 
 /** How far the stage in hand is, when it can say; `part`: which part of it this counts. */
 export interface JobProgress {
@@ -173,10 +173,25 @@ interface Waiting {
   readonly signal?: AbortSignal;
 }
 
+/** How long the backend may not answer before a job is given up: it can be busy, or starting again. */
+const PATIENCE_MS = 60_000;
+/** A job, asked about again while the backend does not answer: the job goes on without being asked about. */
+async function askAgain(id: string, signal?: AbortSignal): Promise<Job> {
+  for (const until = Date.now() + PATIENCE_MS; ; ) {
+    try {
+      return await getJob(id);
+    } catch (err) {
+      if (!isUnreachable(err) || Date.now() > until) throw err;
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      signal?.throwIfAborted();
+    }
+  }
+}
+
 /** Wait until a job is done; throws what went wrong, or `Stopped`. */
 export async function finished(started: Job, { onStage, onPoll, signal }: Waiting = {}): Promise<void> {
   let stage: string | null = null;
-  for (let job = started; ; job = await getJob(job.id)) {
+  for (let job = started; ; job = await askAgain(job.id, signal)) {
     if (job.state === 'done') return;
     if (job.state === 'failed') throw new Error(job.error ?? 'It did not work.');
     if (job.state === 'cancelled') throw new Stopped();

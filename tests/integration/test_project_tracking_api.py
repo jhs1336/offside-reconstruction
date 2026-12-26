@@ -174,7 +174,7 @@ def _why_not_bodies(api: TestClient, url: str) -> str:
     from backend.api import projects
 
     real = projects.selection_api._ready, projects.frame_camera
-    projects.selection_api._ready = lambda *_: type("Ready", (), {"calibration": None})
+    projects.selection_api._ready = lambda *_: type("Ready", (), {"calibration": None, "people": ["someone"]})
     projects.frame_camera = lambda _: None
     try:
         response = api.post(f"{url}/reconstruction")

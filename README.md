@@ -6,7 +6,7 @@ It runs on your own machine: a Python backend (FastAPI) and a web app (React and
 
 **What to expect:**
 
-- **An estimate, not a decision.** On the incidents saved so far, a margin's 95% range is mostly ±30-80 cm when an opponent sets the line, and wider when the ball does. A margin inside its range is called *indeterminate*.
+- **An estimate, not a decision.** On the incidents saved so far, a margin's 95% range is mostly ±30-80 cm when an opponent sets the line, and wider when the ball does. A margin inside its range is called *indeterminate*. So is any margin that rests on something nobody has settled, such as which team attacks: the app then says what to settle.
 - **No margin has been checked against a measured truth.** The parts are measured one by one, mostly on SoccerNet; the uncertainty of the whole is a model.
 - **Broadcast footage works best.** Automatic calibration learned from broadcasts. It failed on all three frames checked from a Veo camera, and such footage is calibrated by hand.
 
@@ -491,6 +491,7 @@ The model loads in the background (about 15 s). After that, a 1280×720 frame ta
 | `POST /api/incidents/{id}/detection` | Detect in the stored frame and save the result |
 | `GET /api/incidents/{id}/detection` | The saved detections |
 | `GET /api/incidents/{id}/detection/debug.png` | The saved detections drawn over the frame |
+| `POST /api/incidents/{id}/detection/by-hand` | Go on when the detector cannot run: nobody is found, and everyone is added by hand. Never replaces what was found |
 | `PUT /api/incidents/{id}/detection/detections/{detection_id}/role` | Set a person's role by hand: `{"class_name": "referee"}` |
 | `DELETE /api/incidents/{id}/detection/detections/{detection_id}/role` | Back to the automatic role |
 

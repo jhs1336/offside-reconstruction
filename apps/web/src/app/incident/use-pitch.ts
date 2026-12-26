@@ -118,7 +118,7 @@ function manualVerdict(rating: string | undefined, missed = 0): Verdict {
     case 'poor':
       return { tone: 'bad', title: 'Probably off', text: 'Something you drew does not agree with the rest. Check which line each one is.' };
     default:
-      return { tone: 'warn', title: 'Draw one more to check it', text: 'Four lines or corners always fit exactly, so nothing says whether they are right.' };
+      return { tone: 'warn', title: 'Draw one more to check it', text: 'Four lines or corners always fit exactly, so nothing says whether they are right. Without one more, the answer gives no verdict.' };
   }
 }
 const metres = (d: PitchDimensions) => `${d.length.toFixed(0)} × ${d.width.toFixed(0)} m`;
@@ -148,6 +148,8 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
   const [template, setTemplate] = useState<PitchTemplate | null>(null);
   const [settings, setSettings] = useState<FieldSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Goes up to ask again for what failed. */
+  const [goes, setGoes] = useState(0);
   const standard = settings?.football?.standard ?? null;
   useEffect(() => {
     if (!active || videoId === null || settings?.video_id === videoId) return;
@@ -165,7 +167,7 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
       if (!controller.signal.aborted) setError(messageOf(err));
     });
     return () => controller.abort();
-  }, [active, standard]);
+  }, [active, standard, goes]);
 
   // What is being tried: as saved, until something changes.
   const [mode, setModeOnly] = useState<PitchMode>('automatic');
@@ -209,7 +211,7 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
   );
   const named = lines.length + points.length;
   // Fitted again once the frames around it are known: the backend starts a weak fit from them.
-  const refresh = JSON.stringify([settings?.line_colours, settings?.pitch_length, settings?.pitch_width, standard, around.madeAt]);
+  const refresh = JSON.stringify([settings?.line_colours, settings?.pitch_length, settings?.pitch_width, standard, around.madeAt, goes]);
   const auto = useAutomaticCalibration(incidentId, points, trying && effective === 'automatic', swapEnds, refresh, lines);
   const manual = useCalibrationFit(incidentId, width, height, points, trying && effective === 'manual' && named > 0, lines, refresh);
   const pending = trying && (effective === 'automatic' ? auto.pending : named > 0 && manual.pending);
@@ -465,6 +467,10 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
     /** Fit the saved one again, as something that helps it is known now. */
     fitAgain: () => setEdited(true),
     error: error ?? (trying ? (effective === 'automatic' ? auto.error : manual.error) : null),
+    tryAgain: () => {
+      setError(null);
+      setGoes((n) => n + 1);
+    },
     unsaved: trying,
     canSave: fit !== null && !pending && !saving && settings !== null,
     saving,

@@ -103,9 +103,12 @@ def _panel(out: np.ndarray, result: FrameDetections, unit: float) -> None:
         else:
             below += 1
     lines: list[tuple[str, tuple[int, int, int]]] = []
-    model = result.detector.models[0]
-    lines.append((f"{model.architecture} ({model.trained_on}) on {result.detector.device}, "
-                  f"{result.elapsed_s:.2f} s", (230, 230, 230)))
+    if result.detector.models:
+        model = result.detector.models[0]
+        lines.append((f"{model.architecture} ({model.trained_on}) on {result.detector.device}, "
+                      f"{result.elapsed_s:.2f} s", (230, 230, 230)))
+    else:
+        lines.append(("Nobody was looked for: everyone is placed by hand", (230, 230, 230)))
     for cls in DETECTION_CLASSES:
         if cls in result.detector.classes or counts[cls]:
             lines.append((f"{cls}: {counts[cls]}", COLOURS[cls]))

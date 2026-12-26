@@ -74,3 +74,32 @@ it('finds the project of an incident and starts its reconstruction', async () =>
     ['POST', '/api/projects/prj_1/reconstruction', { approach: 'hybrid', people: 'roles', frames: 2 }],
   ]);
 });
+
+it('waits for a backend that does not answer for a moment, as the job goes on without being asked about', async () => {
+  const answering = fetch;
+  let away = 3;
+  // Not there at all, then the development server answering in its place, with nothing in it.
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (away-- <= 0) return answering(url, init);
+    if (away > 0) throw new TypeError('Failed to fetch');
+    return new Response(null, { status: 500 });
+  });
+  answers = [job({ state: 'done' })];
+  const end = finished(job({}));
+  await vi.runAllTimersAsync();
+  await end;
+  expect(calls).toHaveLength(1);
+});
+
+it('gives up on one that stays away, and takes an error of its own at its word', async () => {
+  vi.stubGlobal('fetch', async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  let end = expect(finished(job({}))).rejects.toThrow('Could not reach the backend');
+  await vi.runAllTimersAsync();
+  await end;
+  vi.stubGlobal('fetch', async () => new Response('Internal Server Error', { status: 500, statusText: 'Internal Server Error' }));
+  end = expect(finished(job({}))).rejects.toThrow('500 Internal Server Error');
+  await vi.runAllTimersAsync();
+  await end;
+});

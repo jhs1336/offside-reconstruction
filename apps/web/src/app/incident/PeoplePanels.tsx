@@ -3,13 +3,14 @@ import type { PersonRole } from '../../detection/detection-api';
 import { BALL_KEY } from '../../selection/selection';
 import {
   removePerson, resetAttackDirection, resetAttackTeam, resetBall, resetBallHeight, resetOffsideRole, resetOpponentsOutOfView, resetPlacement,
-  setAttackDirection, setAttackTeam, setBall, setOffsideRole, setOpponentsOutOfView, setPersonTeam,
+  setAttackDirection, setAttackTeam, setBall, setOffsideRole, setOpponentsOutOfView,
   type OffsideRole, type ScenePerson,
 } from '../../selection/selection-api';
 import type { TeamId } from '../../teams/teams-api';
 import { plural } from '../format';
 import { byNumber } from '../people';
 import { Alert, Button, Facts, IconButton, NameField, NumberField, Section, Setting } from '../ui/controls';
+import { putInTeam, Settle } from './Doubts';
 import { FromAbove, PeopleRows, Sides, Who } from './parts';
 import { PART_LABEL, stageIn } from './plan';
 import { Running } from './Running';
@@ -68,8 +69,14 @@ export function PlayersList({ work }: WorkProps) {
     return (
       <Section title="People">
         {job !== null ? <Running label={job.label} run={job.run} usual={job.usual} note={job.note} onStop={() => work.stop(job.id)} />
-          : work.stopped === 'detect' && !detections ? <><p className="note">Stopped before anyone was found.</p><div className="actions"><Button onClick={() => void work.detect()}>Find everyone</Button></div></>
-          : jobError ? <Alert tone="bad" title="Nobody could be found"><p>{jobError.message}</p><Button onClick={() => void work.detect()}>Try again</Button></Alert>
+          : work.stopped === 'detect' && !detections ? <><p className="note">Stopped before anyone was found.</p><div className="actions"><Button onClick={() => void work.detect()}>Find everyone</Button><Button kind="quiet" onClick={() => void work.byHand()}>Place them by hand</Button></div></>
+          : jobError ? (
+            <Alert tone="bad" title="Nobody could be found">
+              <p>{jobError.message}</p>
+              <p>You can place everyone who matters yourself, and the ball.</p>
+              <div className="actions"><Button onClick={() => void work.detect()}>Try again</Button><Button onClick={() => void work.byHand()}>Place them by hand</Button></div>
+            </Alert>
+          )
           : <p className="note">{detections ? (work.people.status?.reason ?? 'Loading') : 'Loading'}</p>}
       </Section>
     );
@@ -80,6 +87,12 @@ export function PlayersList({ work }: WorkProps) {
   return (
     <>
       <Section title="People" aside={<><span className="count">{people.length}</span><IconButton icon="plus" label="Add someone who was missed" on={tool?.id === 'add'} onClick={() => setTool(tool?.id === 'add' ? null : { id: 'add' })} /></>}>
+        {people.length === 0 && job === null ? (
+          <Alert title="Nobody is here yet">
+            <p>Click where their feet meet the grass: the attackers near the line, whoever passes, and the last two defenders with their goalkeeper. Their teams come in the next step.</p>
+            <Button onClick={() => setTool({ id: 'add' })}>Add someone</Button>
+          </Alert>
+        ) : null}
         <PeopleRows work={work} of={people} note={(p) => (work.referees.suggested.includes(p.key) ? <em>Referee?</em> : p.airborne ? 'In the air' : doubt(p) ? <em>Check</em> : p.origin === 'manual' ? 'Added' : '')} />
         <ul className="rows">
           <li>
@@ -131,6 +144,14 @@ export function PlayersDetails({ work }: WorkProps) {
   return (
     <>
       <Errors work={work} />
+      {work.noFeet ? (
+        <Section>
+          <Alert title="Their feet could not be found">
+            <p>Everyone stands at the bottom of their outline instead, which can be half a metre off. The ± allows for it.</p>
+            <Button disabled={people.busy} onClick={() => void people.findGround()}>Try again</Button>
+          </Alert>
+        </Section>
+      ) : null}
       {work.current === BALL_KEY ? <BallDetails work={work} /> : p !== null ? (
         <Who
           work={work}
@@ -212,10 +233,8 @@ export function TeamsDetails({ work }: WorkProps) {
   const member = p === null ? null : memberOf(work, p.key);
   const hidden = inputs?.hidden ?? null;
   const teams = [['0', work.teamName(0)], ['1', work.teamName(1)]] as const;
-  const setTeam = (key: string, manual: boolean, v: string) => {
-    const team = v === 'none' ? null : (Number(v) as TeamId);
-    return manual ? people.change(() => setPersonTeam(id, key, team)) : people.setTeam(key, team);
-  };
+  /** Who attacks is a guess, or a close call: pressing the right team settles it. */
+  const guessed = attack.team_source === 'automatic' ? (work.result?.doubts ?? []).filter((d) => d.code.startsWith('attack_')) : [];
   return (
     <>
       <Errors work={work} />
@@ -248,17 +267,20 @@ export function TeamsDetails({ work }: WorkProps) {
         ) : null}
         {hidden !== null && hidden.source === 'automatic' && hidden.count > 0 ? <p className="note"><em>Check:</em> the goalkeeper is taken to be out of view, nearer the goal.</p> : null}
         {attack.team === null || attack.direction === null ? <p className="note"><em>Choose both to go on.</em></p> : null}
-        {attack.contested?.length === 2 && attack.team_source === 'automatic' ? (
-          <p className="note"><em>Check who plays the ball:</em> {work.nameOf(attack.contested[0])} and {work.nameOf(attack.contested[1])} are about as near it. {work.nameOf(attack.contested[0])} is taken to, which decides who attacks.</p>
-        ) : null}
+        {guessed.map((d) => <Alert key={d.code} title="Who attacks?"><Settle work={work} doubt={d} /></Alert>)}
       </Section>
       {p !== null && work.current !== BALL_KEY ? (
         <Who work={work}>
-          {p.team_uncertain && p.team_source === 'automatic' ? <p className="note"><em>Check:</em> their kit is nearly as close to the other team’s.</p> : null}
+          {p.team_uncertain && p.team_source === 'automatic' ? (
+            <>
+              <p className="note"><em>Check:</em> their kit is nearly as close to the other team’s.</p>
+              <div className="actions"><Button disabled={people.busy} onClick={() => void putInTeam(work, p.key, p.team)}>Keep in {work.teamName(p.team)}</Button></div>
+            </>
+          ) : null}
           {p.team_from === 'tracks' && !p.team_uncertain && p.team_source === 'automatic' ? <p className="note">Their kit is a close call in this frame alone. The seconds around it say {work.teamName(p.team)}.</p> : null}
           {p.class_name === 'referee' ? <p className="note">A referee is on neither team. If this is a player, change it in Players.</p> : (
             <>
-              <Setting label="Team" value={p.team === null ? 'none' : String(p.team)} options={[...teams, ['none', p.class_name === 'goalkeeper' ? 'By where they stand' : 'Neither']]} disabled={people.busy} onChange={(v) => void setTeam(p.key, p.origin === 'manual', v)} onReset={p.team_source === 'corrected' && p.origin === 'detection' ? () => void people.resetTeam(p.key) : undefined} />
+              <Setting label="Team" value={p.team === null ? 'none' : String(p.team)} options={[...teams, ['none', p.class_name === 'goalkeeper' ? 'By where they stand' : 'Neither']]} disabled={people.busy} onChange={(v) => void putInTeam(work, p.key, v === 'none' ? null : (Number(v) as TeamId))} onReset={p.team_source === 'corrected' && p.origin === 'detection' ? () => void people.resetTeam(p.key) : undefined} />
               <Setting label="Part in this" value={member?.role ?? 'none'} options={PARTS} disabled={people.busy} onChange={(v) => void people.change(() => setOffsideRole(id, p.key, v === 'none' ? null : (v as OffsideRole)))} onReset={member?.source === 'corrected' ? () => void people.change(() => resetOffsideRole(id, p.key)) : undefined} />
             </>
           )}

@@ -16,8 +16,8 @@ export interface SelectionState {
   /** A detected person's team (through the teams routes, which the selection follows). */
   readonly setTeam: (key: string, team: TeamId | null) => Promise<void>;
   readonly resetTeam: (key: string) => Promise<void>;
-  /** Find the people's feet (the pose network), then reload. */
-  readonly findGround: () => Promise<void>;
+  /** Find the people's feet (the pose network), then reload. False: it did not work. */
+  readonly findGround: () => Promise<boolean>;
 }
 
 /** The selection, after classifying the frame's teams when they are missing or of older detections. */
@@ -97,7 +97,7 @@ export function useSelection(incidentId: string): SelectionState {
       run(async () => {
         await estimateFrameGround(incidentId);
         setStatus(await getSelection(incidentId));
-      }).then(() => undefined),
+      }),
     [incidentId, run],
   );
 

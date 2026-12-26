@@ -1,0 +1,153 @@
+"""No verdict where the answer rests on something nobody has settled, and the
+verdict as it was where it does not: on hand-made scenes."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from backend.vision.calibration.models import PitchKnowledge
+from backend.vision.offside import ErrorInputs, offside_inputs, offside_result, with_doubts
+from backend.vision.selection import compose
+from tests.unit.test_offside import KEEPER, MOMENT, ball_reading, build, person
+
+#: The second-last opponent is at 92 m, and the passer at the ball.
+DEFENCE = [KEEPER, person("d92", 92, 1), person("d80", 80, 1)]
+PASSER = person("p", 70, 0)
+BEYOND, BEHIND = person("beyond", 97, 0), person("behind", 85, 0)
+PEOPLE = [*DEFENCE, PASSER, BEYOND, BEHIND]
+GROUND = ball_reading("ground", 0.11)
+
+
+def answer(people=PEOPLE, *, errors=ErrorInputs(), suggested=False, **options):
+    options = {"ball": (70.0, 0.11, 30.0), "reading": GROUND, **options}
+    selection, scene = build(people, **options)
+    if suggested:  # nobody has said who attacks
+        selection = compose(selection.people, selection.dimensions, ball=selection.ball)
+    inputs = offside_inputs(selection, scene, MOMENT)
+    return with_doubts(inputs, offside_result(inputs, selection, scene, None, errors), selection, scene, None, errors)
+
+
+def said(r) -> dict[str, str]:
+    # Without a ball nobody passes it, and "p" is an attacker like any other.
+    return {a.key: a.classification.removesuffix("_position") for a in r.attackers if a.key != "p"}
+
+
+def codes(r, key) -> list[str]:
+    return [d.code for d in next(a for a in r.attackers if a.key == key).doubts]
+
+
+def unsure(p, **changes):
+    return p.model_copy(update={"team_uncertain": True, **changes})
+
+
+def test_nothing_is_withheld_where_everything_is_settled() -> None:
+    for r in (answer(), answer(suggested=True)):
+        assert said(r) == {"beyond": "offside", "behind": "onside"} and r.doubts == []
+        assert all(a.doubts == [] and a.chance_beyond is not None for a in r.attackers)
+
+
+@pytest.mark.parametrize("pitch", ["unchecked", "poor"])
+def test_marks_that_nothing_checks_or_that_disagree_allow_no_verdict(pitch) -> None:
+    r = answer(errors=ErrorInputs(pitch=pitch))
+    assert said(r) == {"beyond": "indeterminate", "behind": "indeterminate"}
+    assert codes(r, "beyond") == [f"pitch_{pitch}"] and r.attackers[0].chance_beyond is None
+    # What was measured is still given.
+    assert r.attackers[0].margin_m == answer().attackers[0].margin_m
+
+
+def test_a_low_rated_automatic_pitch_is_only_pointed_out() -> None:
+    r = answer(errors=ErrorInputs(pitch="low"))
+    assert said(r) == {"beyond": "offside", "behind": "onside"}
+    assert [(d.code, d.withholds) for d in r.doubts] == [("pitch_low", "none")] and codes(r, "beyond") == []
+
+
+def test_what_could_only_be_nearer_the_goal_withholds_an_offside_position_alone() -> None:
+    r = answer(ball=None)
+    assert said(r) == {"beyond": "indeterminate", "behind": "onside"} and codes(r, "beyond") == ["no_ball"]
+    # The keeper is in view, and most of what is behind the line is not.
+    r = answer(footprint=[(0, 0), (93, 0), (93, 68), (0, 68)])
+    assert said(r) == {"beyond": "indeterminate", "behind": "onside"} and codes(r, "beyond") == ["unseen"]
+    assert said(answer(footprint=[(0, 0), (93, 0), (93, 68), (0, 68)], hidden=0))["beyond"] == "offside"
+    r = answer([KEEPER, PASSER, BEYOND, person("back", 60, 0)])
+    assert codes(r, "beyond") == ["no_second_last"] and said(r)["back"] == "onside"
+
+
+def test_a_ball_whose_height_nothing_can_tell() -> None:
+    assert codes(answer(reading=None), "beyond") == ["no_ball_height"] and said(answer(reading=None))["behind"] == "onside"
+    # Where it sets the line, that could be on either side.
+    r = answer([*DEFENCE, person("p", 93, 0), BEYOND, BEHIND], ball=(93.0, 0.11, 30.0), reading=None)
+    assert said(r) == {"beyond": "indeterminate", "behind": "indeterminate"}
+
+
+def test_who_attacks_must_not_be_a_guess() -> None:
+    far = person("p", 60, 0)
+    r = answer([*DEFENCE, far, BEYOND, BEHIND], suggested=True)
+    assert {d.code for d in r.doubts} == {"attack_guessed"} and set(said(r).values()) == {"indeterminate"}
+    # The user says who attacks.
+    assert set(said(answer([*DEFENCE, far, BEYOND, BEHIND])).values()) == {"offside", "onside"}
+    r = answer([*PEOPLE, person("rival", 70.1, 1)], suggested=True)
+    assert {d.code for d in r.doubts} == {"attack_contested"}
+    r = answer([*DEFENCE, unsure(PASSER), BEYOND, BEHIND], suggested=True)
+    assert [(d.code, d.key) for d in r.doubts] == [("attack_passer", "p")]
+
+
+def test_the_attackers_own_keeper_at_the_goal_they_attack() -> None:
+    odd = [person("theirs", 104, 0, "goalkeeper"), *PEOPLE]
+    selection, scene = build(odd, ball=(70.0, 0.11, 30.0), reading=GROUND)
+    selection = selection.model_copy(update={"attack": selection.attack.model_copy(update={"direction_source": "automatic"})})
+    inputs = offside_inputs(selection, scene, MOMENT)
+    r = with_doubts(inputs, offside_result(inputs, selection, scene), selection, scene)
+    assert "attack_contradicted" in {d.code for d in r.doubts} and set(said(r).values()) == {"indeterminate"}
+    # Both set by the user: a keeper who came forward.
+    assert answer(odd).doubts == []
+
+
+def test_a_close_call_between_the_teams_withholds_only_what_it_would_change() -> None:
+    # The second-last opponent: in the other team, the line is at 80 m, and "behind" is beyond it.
+    r = answer([KEEPER, unsure(DEFENCE[1]), DEFENCE[2], PASSER, BEYOND, BEHIND])
+    assert said(r) == {"beyond": "offside", "behind": "indeterminate"}
+    assert [(d.code, d.key) for d in r.attackers[1].doubts] == [("team", "d92")]
+    # Someone far from it changes nothing.
+    assert said(answer([*DEFENCE, unsure(person("d50", 50, 1)), PASSER, BEYOND, BEHIND]))["behind"] == "onside"
+    # In the attacker's own case there is no verdict on them, and it stands for the others.
+    r = answer([*DEFENCE, PASSER, BEYOND, unsure(BEHIND)])
+    assert said(r) == {"beyond": "offside", "behind": "indeterminate"}
+    # Said by the user, it is settled.
+    assert said(answer([KEEPER, unsure(DEFENCE[1], team_source="corrected"), DEFENCE[2], PASSER, BEYOND, BEHIND]))["behind"] == "onside"
+
+
+def test_someone_in_neither_team_who_would_move_the_line() -> None:
+    nobodys = person("x", 98, None)
+    r = answer([*PEOPLE, nobodys])
+    # As an opponent they would be the last but one, ahead of "beyond".
+    assert said(r) == {"beyond": "indeterminate", "behind": "onside"} and codes(r, "beyond") == ["team"]
+    assert said(answer([*PEOPLE, nobodys.model_copy(update={"origin": "manual", "team_source": "corrected"})]))["beyond"] == "indeterminate"
+    assert said(answer([*PEOPLE, nobodys.model_copy(update={"team_source": "corrected"})]))["beyond"] == "offside"
+
+
+def test_an_unknown_halfway_line_and_a_pitch_that_failed() -> None:
+    people = [person("gk", 103, 1, "goalkeeper"), person("d", 48, 1), person("p", 30, 0), person("a", 53, 0)]
+    r = answer(people, ball=(30.0, 0.11, 30.0), pitch=PitchKnowledge(length_known=False, width_known=True, anchor_end="right"), hidden=0)
+    assert said(r)["a"] == "indeterminate" and codes(r, "a") == ["own_half"]
+
+    from backend.vision.calibration.camera_model.camera import look_at
+    from backend.vision.ground_positions.projection import GroundProjector
+
+    camera = look_at(np.array([52.5, 15.0, 100.0]), np.array([90.0, 0.0, 35.0]), 3000.0, 1920, 1080)
+    names = ["log_focal", "rot_x", "rot_y", "rot_z", "centre_x", "centre_y", "centre_z"]
+    lost = ErrorInputs(projector=GroundProjector.of_camera(camera), camera_parameters=names,
+                       camera_covariance=(np.eye(7) * 1e12).tolist())
+    r = answer(errors=lost)
+    assert "pitch_failed" in codes(r, "beyond") and set(said(r).values()) == {"indeterminate"}
+
+
+def test_a_line_put_there_by_the_user_is_not_doubted_for_what_it_replaces() -> None:
+    from backend.vision.offside import OffsideCorrections
+
+    selection, scene = build(PEOPLE, ball=None)
+    mine = OffsideCorrections(boundary_x_m=90.0)
+    inputs = offside_inputs(selection, scene, MOMENT, None, mine)
+    r = with_doubts(inputs, offside_result(inputs, selection, scene, None, ErrorInputs(), mine), selection, scene, None,
+                    ErrorInputs(), mine)
+    assert r.doubts == [] and said(r) == {"beyond": "offside", "behind": "onside"}

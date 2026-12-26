@@ -160,6 +160,20 @@ export interface PartMargin {
 
 export type Classification = 'offside_position' | 'onside_position' | 'indeterminate';
 
+/** Something the answer rests on that is not settled, and that its uncertainty does not count. */
+export interface Doubt {
+  readonly code:
+    | 'pitch_unchecked' | 'pitch_poor' | 'pitch_failed' | 'pitch_low' | 'no_ball_height'
+    | 'attack_guessed' | 'attack_contested' | 'attack_passer' | 'attack_contradicted'
+    | 'team' | 'unseen' | 'no_ball' | 'no_second_last' | 'own_half';
+  /** Whom it is about, or `ball`. */
+  readonly key: string | null;
+  /** Which verdicts are not given while it is open: all of them, an offside position, or none. */
+  readonly withholds: 'all' | 'beyond' | 'none';
+  /** In words, naming people by their keys. */
+  readonly text: string;
+}
+
 export interface AttackerMargin {
   readonly key: string;
   readonly team: TeamId | null;
@@ -183,6 +197,8 @@ export interface AttackerMargin {
   readonly chance_beyond: number | null;
   readonly classification: Classification;
   readonly explanation: string;
+  /** What keeps them from having a verdict, whatever the margin. Empty: the margin alone decided. */
+  readonly doubts?: readonly Doubt[];
   readonly notes: readonly string[];
 }
 
@@ -193,6 +209,8 @@ export interface OffsideResult {
   readonly attackers: readonly AttackerMargin[];
   readonly off_pitch: readonly string[];
   readonly cautions: readonly string[];
+  /** What is not settled for everyone alike, also what withholds nothing. */
+  readonly doubts?: readonly Doubt[];
 }
 
 /** Something the user set that the estimate rests on, in words. */
@@ -259,6 +277,8 @@ export interface PastAnswer {
     readonly range_m: number;
     readonly classification: Classification;
     readonly chance_beyond: number | null;
+    /** Without a verdict because something was not settled, not because it was too close. */
+    readonly unsettled?: boolean;
   }[];
   readonly corrections: readonly AppliedCorrection[];
 }

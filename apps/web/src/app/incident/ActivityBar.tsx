@@ -16,7 +16,7 @@ const activityIn = (work: Work) => {
     run: follow.running?.run ?? JUST_STARTED,
     todo: follow.todo,
     byItself: follow.can && (work.unfinished || follow.asked),
-    missing: work.selection === null ? 'people' : people.status?.inputs?.placement === 'boxes' ? 'feet' : null,
+    missing: work.selection === null ? 'people' : people.status?.inputs?.placement === 'boxes' && !work.noFeet ? 'feet' : null,
     job,
     pitch: pitch.lookingAround ? 'around' : pitch.pending && pitch.fit === null && pitch.mode === 'automatic' ? 'fitting' : null,
     bodiesQueued: work.queued,

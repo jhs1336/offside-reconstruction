@@ -1,5 +1,5 @@
 /** The 3D: the pitch under floodlights, everyone's body with their number, and the offside plane from touchline to touchline. */
-import { memo, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent, type Ref, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type Ref, type RefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Line, Outlines } from '@react-three/drei';
 import {
@@ -21,6 +21,8 @@ import { DevSlot } from '../dev/slots';
 import { distance } from '../format';
 import { badgeOf, paintOf, type Teams } from '../people';
 import { markingsOf, type P2 } from '../pitch';
+import { Boundary } from '../ui/Boundary';
+import { Alert, Button } from '../ui/controls';
 import { laidOut, paintOfDistance, tagBox, type Box } from './distances';
 import { FlyRig, type Flying } from './FlyRig';
 import { subjectAt, thingsOf, whole } from './focus';
@@ -191,11 +193,17 @@ function Anchors({ at, spots, elements, measured, lineX, written }: {
 /** The element with somebody's distance, beside the one with their number. */
 const toLine = (key: string) => `${key} to the line`;
 
-function Keep({ into }: { readonly into: RefObject<{ gl: WebGLRenderer; scene: Scene; camera: PerspectiveCamera } | null> }) {
+/** `onLost`: the graphics card dropped it, as it does when a model needs all its memory. */
+function Keep({ into, onLost }: { readonly onLost: () => void; readonly into: RefObject<{ gl: WebGLRenderer; scene: Scene; camera: PerspectiveCamera } | null> }) {
   const { gl, scene, camera } = useThree();
   useEffect(() => {
     into.current = { gl, scene, camera: camera as PerspectiveCamera };
   }, [into, gl, scene, camera]);
+  useEffect(() => {
+    const canvas = gl.domElement;
+    canvas.addEventListener('webglcontextlost', onLost);
+    return () => canvas.removeEventListener('webglcontextlost', onLost);
+  }, [gl, onLost]);
   return null;
 }
 
@@ -327,7 +335,8 @@ export interface WorldHandle {
 const NOBODY = new Map<string, BodyGeometry>();
 const NONE: readonly AttackerMargin[] = [];
 
-export const World = memo(function World({ scene, meshes, teams, view, turn = 0, line, attacker, others = NONE, current, hover, display, look = FLOODLIT, shift = NO_SHIFT, fly = null, onPick, onHover, ref }: {
+const Drawn = memo(function Drawn({ onLost, scene, meshes, teams, view, turn = 0, line, attacker, others = NONE, current, hover, display, look = FLOODLIT, shift = NO_SHIFT, fly = null, onPick, onHover, ref }: {
+  readonly onLost: () => void;
   readonly scene: FinalScene;
   readonly meshes: ReadonlyMap<string, BodyGeometry> | null;
   readonly teams: Teams;
@@ -502,7 +511,7 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
             solids={solids} plane={plane} obstacles={obstacles} onLine={() => setFlownTo(true)}
           />
         ) : <Rig pose={pose} camera={view === 'camera' ? world.camera : null} shift={shift} closer={closer} />}
-        <Keep into={three} />
+        <Keep into={three} onLost={onLost} />
         <hemisphereLight args={['#f4f7ff', '#2c4433', 1.25]} />
         <primitive object={target} position={[middle[0], 0, middle[1]]} />
         <directionalLight
@@ -588,3 +597,21 @@ export const World = memo(function World({ scene, meshes, teams, view, turn = 0,
     </div>
   );
 });
+
+/** The 3D, or why it is not there: the footage and the answer go on without it. */
+export function World(props: Omit<ComponentProps<typeof Drawn>, 'onLost'>) {
+  const [lost, setLost] = useState(false);
+  const { fly } = props;
+  const drop = useCallback(() => {
+    setLost(true);
+    // There is nothing to fly through: it lands at once.
+    fly?.onEnd();
+  }, [fly]);
+  const instead = (again: () => void) => (
+    <div className="world empty">
+      <Alert title="The 3D stopped"><p>The graphics card could not draw it. The footage and the answer are not affected.</p><Button onClick={again}>Show it again</Button></Alert>
+    </div>
+  );
+  if (lost) return instead(() => setLost(false));
+  return <Boundary onError={fly?.onEnd} instead={(_, again) => instead(again)}><Drawn {...props} onLost={drop} /></Boundary>;
+}

@@ -276,6 +276,24 @@ class PartMargin(_Model):
 Classification = Literal["offside_position", "onside_position", "indeterminate"]
 
 
+#: ``doubts`` says what each is.
+DoubtCode = Literal["pitch_unchecked", "pitch_poor", "pitch_failed", "pitch_low", "no_ball_height", "attack_guessed",
+                    "attack_contested", "attack_passer", "attack_contradicted", "team", "unseen", "no_ball",
+                    "no_second_last", "own_half"]
+
+
+class Doubt(_Model):
+    """Something the answer rests on that is not settled (``doubts``)."""
+
+    code: DoubtCode
+    #: Whom it is about, or ``ball``.
+    key: str | None = None
+    #: Which verdicts it keeps from being given.
+    withholds: Literal["all", "beyond", "none"]
+    #: What is not settled and why it matters, for the user, naming people by their keys.
+    text: str
+
+
 class AttackerMargin(_Model):
     key: str
     team: TeamId | None
@@ -306,6 +324,9 @@ class AttackerMargin(_Model):
     classification: Classification
     #: Why, in words.
     explanation: str
+    #: What keeps them from having a verdict, whatever the margin: they are
+    #: then ``indeterminate``. Empty: the margin alone decided.
+    doubts: list[Doubt] = []
     notes: list[str] = []
 
 
@@ -319,3 +340,5 @@ class OffsideResult(_Model):
     off_pitch: list[str] = []
     #: What the result rests on, where that is an assumption.
     cautions: list[str] = []
+    #: What is not settled for everyone alike, also what withholds nothing.
+    doubts: list[Doubt] = []

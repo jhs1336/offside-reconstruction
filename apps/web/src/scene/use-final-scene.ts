@@ -53,6 +53,8 @@ export function useFinalScene(incidentId: string, approach: SceneApproach, sourc
   const [meshError, setMeshError] = useState<{ url: string; error: string } | null>(null);
   const [storing, setStoring] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [version, setVersion] = useState(0);
+  /** Goes up when meshes that could not be loaded are asked for again. */
+  const [meshTry, setMeshTry] = useState(0);
   const key = `${incidentId}|${approach}|${source}|${version}`;
 
   useEffect(() => {
@@ -84,9 +86,15 @@ export function useFinalScene(incidentId: string, approach: SceneApproach, sourc
       },
     );
     return () => controller.abort();
-  }, [url]);
+  }, [url, meshTry]);
 
-  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  const meshesFailed = meshError !== null;
+  const reload = useCallback(() => {
+    setVersion((v) => v + 1);
+    if (!meshesFailed) return;
+    setMeshError(null);
+    setMeshTry((n) => n + 1);
+  }, [meshesFailed]);
   const store = useCallback(async () => {
     setStoring({ busy: true, error: null });
     try {

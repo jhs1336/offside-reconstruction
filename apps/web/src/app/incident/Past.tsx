@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { getHistory, type PastAnswer } from '../../offside/offside-api';
 import { listJobs, type Job } from '../../projects/projects-api';
-import { plural, plusMinus, signed, VERDICT, whenText } from '../format';
+import { pastVerdictOf, plural, plusMinus, signed, whenText } from '../format';
 import { Button, Facts, Fold } from '../ui/controls';
 import type { StageId } from './plan';
 import { useRead } from './use-read';
@@ -29,7 +29,7 @@ function Answer({ work, past, first }: WorkProps & { readonly past: PastAnswer; 
         <strong>{then === null ? 'Not measured' : signed(then.margin_m)}</strong>
         {then === null ? null : <small>{plusMinus(then.range_m)}</small>}
       </header>
-      <p>{then === null ? '' : `${VERDICT[then.classification]}. `}{past.line_goal_distance_m === null ? 'There was no line.' : `Line ${past.line_goal_distance_m.toFixed(2)} m from the goal.`}</p>
+      <p>{then === null ? '' : `${pastVerdictOf(then)}. `}{past.line_goal_distance_m === null ? 'There was no line.' : `Line ${past.line_goal_distance_m.toFixed(2)} m from the goal.`}</p>
       {past.back_to !== null ? <p>You went back to {whenText(past.back_to)}.</p> : null}
       <ul>{first ? <li>The first answer</li> : past.back_to !== null ? null : past.changes.length === 0 ? <li>Worked out again</li> : past.changes.map((c) => <li key={c}>{work.say(inShort(c))}</li>)}</ul>
       {past.corrected === 'other' ? <Button kind="quiet" disabled={work.settling} tip="Your corrections are set as they were then" onClick={() => void work.returnTo(past)}>Go back to this</Button> : null}

@@ -1,18 +1,44 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Workspace } from './incident/Workspace';
 import { Library } from './library/Library';
 import { NewIncident } from './moment/NewIncident';
-import { parseRoute, useHash } from './route';
+import { go, parseRoute, useHash } from './route';
+import { Boundary } from './ui/Boundary';
+import { Alert, Button } from './ui/controls';
 
-export function App() {
-  const hash = useHash();
-  const route = useMemo(() => parseRoute(hash), [hash]);
+function Screen({ route, onAgain }: { readonly route: ReturnType<typeof parseRoute>; readonly onAgain: () => void }) {
   switch (route.screen) {
     case 'incident':
-      return <Workspace key={route.id} id={route.id} step={route.step} />;
+      return <Workspace key={route.id} id={route.id} step={route.step} onAgain={onAgain} />;
     case 'new':
       return <NewIncident video={route.video} at={route.at} />;
     default:
       return <Library />;
   }
+}
+
+export function App() {
+  const hash = useHash();
+  const route = useMemo(() => parseRoute(hash), [hash]);
+  /** Goes up to open the screen afresh. */
+  const [round, setRound] = useState(0);
+  const again = () => setRound((n) => n + 1);
+  return (
+    <Boundary
+      key={`${route.screen} ${route.screen === 'incident' ? route.id : ''} ${round}`}
+      instead={(error) => (
+        <div className="empty">
+          <Alert tone="bad" title="This page stopped working">
+            <p>Everything you did up to here is saved. What went wrong: {error.message}</p>
+            <div className="actions">
+              <Button onClick={again}>Open it again</Button>
+              {route.screen === 'library' ? null : <Button onClick={() => go({ screen: 'library' })}>All incidents</Button>}
+            </div>
+          </Alert>
+        </div>
+      )}
+    >
+      <Screen route={route} onAgain={again} />
+    </Boundary>
+  );
 }

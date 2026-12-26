@@ -31,6 +31,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 
@@ -176,6 +177,10 @@ class ErrorInputs:
     #: People's speed along world ``x`` at the moment analysed (m/s), by key,
     #: for those with a track (``motion``).
     speeds: Mapping[str, float] = field(default_factory=dict)
+    #: What is known against the calibration, beyond its errors (``doubts``):
+    #: marks placed by hand that nothing checks, or that disagree; or a low
+    #: rating of an automatic one.
+    pitch: Literal["unchecked", "poor", "low"] | None = None
 
 
 @dataclass(frozen=True)

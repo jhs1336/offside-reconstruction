@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getBodies, type BodyApproach, type BodyPeople, type BodyStatus } from '../../bodies/bodies-api';
 import { getAutomaticStatus, getCalibration, warmUpAutomatic, type CalibrationRecord } from '../../calibration/calibration-api';
-import { getDetections, getDetectionStatus, resetRole, setRole, warmUpDetection, type DetectionRecord, type PersonRole } from '../../detection/detection-api';
+import { getDetections, getDetectionStatus, placeByHand, resetRole, setRole, warmUpDetection, type DetectionRecord, type PersonRole } from '../../detection/detection-api';
 import { returnTo, setMeasuredBodies, type ReturnedAnswer } from '../../offside/offside-api';
 import { activeJobs, cancelJob, finished, projectOf, startDetection, startReconstruction, startRefresh, Stopped, type Job } from '../../projects/projects-api';
 import { useFinalScene } from '../../scene/use-final-scene';
@@ -82,7 +82,7 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
   }, [undetected]);
 
   const people = useSelection(id);
-  const { reload: reloadPeople } = people;
+  const { reload: reloadPeople, findGround: findFeet } = people;
   const status = people.status;
   const selection = status?.selection ?? null;
   const scene = useFinalScene(id, 'auto', 'live');
@@ -143,6 +143,7 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
     await cancelJob(behind.current).catch((err: unknown) => setError(messageOf(err)));
   }, []);
 
+  const [changing, setChanging] = useState(false);
   const detectUnder = useCallback(
     (start: () => Promise<Job>) => make({ id: 'detect', label: 'Finding everyone and the ball', usual: null, note: 'The first time takes longer' }, start, async () => {
       const [found] = await Promise.all([getDetections(id), onFound()]);
@@ -152,8 +153,27 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
     [id, make, reloadPeople, onFound],
   );
   const detect = useCallback(() => detectUnder(async () => startDetection(await projectOf(id))), [id, detectUnder]);
+  /** Whoever matters is placed by the user: the way on when nobody can be found. */
+  const byHand = useCallback(async () => {
+    setJobError(null);
+    setChanging(true);
+    try {
+      setDetections(await placeByHand(id));
+      await reloadPeople();
+    } catch (err) {
+      setJobError({ id: 'detect', message: messageOf(err) });
+    } finally {
+      setChanging(false);
+    }
+  }, [id, reloadPeople]);
+  /** Their feet were looked for and could not be: everyone stays at the bottom of their box. */
+  const [feetFailed, setFeetFailed] = useState(false);
+  const findGround = useCallback(async () => {
+    const found = await findFeet();
+    setFeetFailed(!found);
+    return found;
+  }, [findFeet]);
   /** What someone is (null: back to what was found). Their team and part are then worked out again. */
-  const [changing, setChanging] = useState(false);
   const changeRole = useCallback(
     async (key: string, role: PersonRole | null) => {
       setJobError(null);
@@ -200,7 +220,9 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
   const shown = scene.scene?.bodies?.approach ?? null;
   /** The method in use: what is measured, else the best one made, else the usual one. */
   const method: BodyApproach = shown ?? byApproach[0] ?? 'hybrid';
-  const staleBodies = byApproach.length > 0 && current.length === 0 ? (bodies![byApproach[0]].reason ?? 'Something they were made from changed.') : null;
+  // Measured where people stand, as the user chose: the answer does not rest on any bodies.
+  const without = scene.scene?.offside?.choices.bodies === 'none';
+  const staleBodies = !without && byApproach.length > 0 && current.length === 0 ? (bodies![byApproach[0]].reason ?? 'Something they were made from changed.') : null;
 
   /** Rebuild everyone in 3D: first whatever the bodies rest on that is missing or out of date. */
   const buildUnder = useCallback(
@@ -258,7 +280,8 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
     onCalibrated,
     automaticReady,
     detections,
-    people: { ...people, busy: people.busy || changing },
+    people: { ...people, findGround, busy: people.busy || changing },
+    noFeet: feetFailed && inputs?.placement === 'boxes',
     selection,
     scene,
     bodies: useMemo(() => ({ made: byApproach, current, method, stale: staleBodies, loaded: bodies !== null, madeAt: bodies === null ? null : APPROACHES.map((a) => bodies[a].record?.created_at ?? null).join() }), [byApproach.join(), current.join(), method, staleBodies, bodies]), // eslint-disable-line react-hooks/exhaustive-deps
@@ -269,8 +292,9 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
     stopped,
     stopJob,
     /** Loading, or a request that failed outside any job. */
-    error: error ?? (video.status === 'error' && video.incident === null ? video.error : null),
+    error: error ?? (status === null ? people.error : null) ?? (video.status === 'error' && video.incident === null ? video.error : null),
     detect,
+    byHand,
     changeRole,
     build,
     loadBodies,

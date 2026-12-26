@@ -95,6 +95,9 @@ class PastMargin(_Model):
     range_m: float
     classification: Classification
     chance_beyond: float | None
+    #: It had no verdict because something was not settled (``doubts``), and
+    #: not because the margin was too small.
+    unsettled: bool = False
 
 
 class AnswerSummary(_Model):
@@ -154,7 +157,7 @@ def summary_of(status: OffsideStatus) -> AnswerSummary:
         approach=status.inputs.approach, line_goal_distance_m=line.goal_distance_m if line is not None else None,
         line_set_by=line.set_by if line is not None else None, line_key=line.key if line is not None else None,
         margins=[PastMargin(key=a.key, margin_m=a.margin_m, range_m=a.uncertainty.range_m,
-                            classification=a.classification, chance_beyond=a.chance_beyond)
+                            classification=a.classification, chance_beyond=a.chance_beyond, unsettled=bool(a.doubts))
                  for a in status.result.attackers],
         corrections=status.corrections)
 

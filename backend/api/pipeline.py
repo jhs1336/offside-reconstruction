@@ -337,6 +337,9 @@ def build(store: IncidentStore, videos: VideoStore, incident_id: str,
         current = ready is not None and ready.ground is not None
         feet = PipelineStage(id="feet", state="done" if current else "outdated", made_at=ground_record.created_at,
                              reason=None if current else "The people or the pitch changed since.")
+    if ready is not None and not ready.people:
+        # Everyone was added by hand, or nobody: there are no feet to find.
+        feet = PipelineStage(id="feet", state="done", made_at=feet.made_at)
 
     camera = _camera(store, incident_id, ctx)
     tracks = _tracks(store, incident_id)

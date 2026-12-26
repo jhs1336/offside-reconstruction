@@ -1,7 +1,7 @@
 /** The answer as live TV graphics, over the whole window. */
 import { useEffect, useRef, useState } from 'react';
 import { incidentFrameUrl } from '../../video/incidents-api';
-import { clock, distance, messageOf, sideOf, videoName, VERDICT } from '../format';
+import { clock, distance, messageOf, sideOf, verdictOf, videoName } from '../format';
 import { footagePicture, savePicture } from './export';
 import { distancesOn, Layers } from './Footage';
 import { Scale } from './OffsidePanels';
@@ -86,7 +86,7 @@ export function Matchday({ work: given, onClose }: WorkProps & { readonly onClos
         ) : null}
         <div className="md__plate" key={a.key}>
           <div className="md__who" data-verdict={a.classification}>
-            <h1>{VERDICT[a.classification]}</h1>
+            <h1>{verdictOf(a)}</h1>
             <p>{work.nameOf(a.key)}, measured {a.geometry === 'ground' ? 'where they stand' : `at the ${a.leading.point.part}`}</p>
           </div>
           <p className="md__number">{distance(a.margin_m)}<small>{sideOf(a.margin_m)}</small></p>

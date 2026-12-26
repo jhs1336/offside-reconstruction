@@ -532,9 +532,11 @@ def _automatic_ball(ctx: Context) -> SceneBall | None:
 def _status(ctx: Context) -> SelectionStatus:
     people, warnings = _scene_people(ctx)
     warnings += ctx.track_warnings
-    if ctx.teams is None:
+    if ctx.teams is None and ctx.people:
         warnings.append("No teams of these detections yet: classify the teams (Player detection) to get suggestions.")
-    if ctx.ground is None:
+    # With nobody found there are no feet to find: whoever was added stands where the user clicked.
+    from_feet = ctx.ground is not None or not ctx.people
+    if not from_feet:
         warnings.append("The people stand at the bottoms of their boxes; find where they stand from their feet "
                         "(ground positions) for better positions.")
     automatic = _automatic_ball(ctx)
@@ -559,7 +561,7 @@ def _status(ctx: Context) -> SelectionStatus:
         detections_created_at=ctx.detections.created_at, detections_corrected_at=ctx.detections.corrected_at,
         teams_created_at=ctx.teams.created_at if ctx.teams else None,
         calibration_updated_at=ctx.calibration.updated_at,
-        placement="ground_positions" if ctx.ground is not None else "boxes",
+        placement="ground_positions" if from_feet else "boxes",
         ground_positions_created_at=ctx.ground.created_at if ctx.ground else None,
         track_positions_created_at=ctx.track_positions.created_at if ctx.track_positions else None,
         ball_track_created_at=ctx.ball_track.created_at if ctx.ball_track else None,

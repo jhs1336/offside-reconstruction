@@ -3,12 +3,12 @@
 **Date:** 2026-12-22
 **Scope:** at the frame the ball is played: which goal is attacked, the second-last opponent, the ball, the offside boundary, each attacker's signed margin to it, how uncertain that margin is, the plane in the 3D viewer, and correcting any of it by hand. It estimates a *position*. Whether an offence happened (interfering with play, a goal kick, a throw-in) is not looked at.
 **Code:**
-- [`backend/vision/offside`](../../backend/vision/offside): the calculation. It takes the selection, the world scene and the bodies' meshes and returns numbers with reasons; it draws nothing and does not know the 3D viewer. `attack.py`, `body_parts.py`, `opponents.py`, `ball.py`, `inputs.py`, then `boundary.py`, `margins.py`, `uncertainty.py`, `motion.py`, `corrections.py`.
+- [`backend/vision/offside`](../../backend/vision/offside): the calculation. It takes the selection, the world scene and the bodies' meshes and returns numbers with reasons; it draws nothing and does not know the 3D viewer. `attack.py`, `body_parts.py`, `opponents.py`, `ball.py`, `inputs.py`, then `boundary.py`, `margins.py`, `uncertainty.py`, `motion.py`, `corrections.py`, `doubts.py`.
 - [`backend/api/offside.py`](../../backend/api/offside.py): `GET /api/incidents/{id}/offside` and the routes that correct the calculation; `offside_models.py`. `world.place` is factored out of `world.assemble`, so the scene is built without the reprojection check.
 - `selection`: the user's count of opponents out of the frame (`opponents_out_of_view`).
 - [`backend/vision/evaluation/arm_boundary.py`](../../backend/vision/evaluation/arm_boundary.py): the `arm-boundary` command. [`offside_errors.py`](../../backend/vision/evaluation/offside_errors.py): `offside-errors calibration`, `bodies` and `incidents`.
 - Web: `apps/web/src/offside/` (sections of the Offside selection panel; the margins also in the 3D viewer), `scene/OffsidePlane.tsx`, `scene/offside-scene.ts` (pure: distances, label, band), `scene/FramePlaneOverlay.tsx`.
-- Tests: `tests/unit/test_offside.py`, `tests/unit/test_offside_margins.py`, `tests/unit/test_offside_corrections.py`, `tests/integration/test_offside_api.py`, `test_scene_api.py`, `selection.test.tsx`, `viewer.test.tsx`, `offside-scene.test.ts`.
+- Tests: `tests/unit/test_offside.py`, `tests/unit/test_offside_margins.py`, `tests/unit/test_offside_corrections.py`, `tests/unit/test_offside_doubts.py`, `tests/integration/test_offside_api.py`, `test_scene_api.py`, `selection.test.tsx`, `viewer.test.tsx`, `offside-scene.test.ts`.
 
 **Status:** implemented and tested on hand-made scenes with known answers, and run on the 17 saved incidents that have detections, a calibration and an attacking team. There is no ground truth for real margins: the calibration's part of the error is measured against annotated frames, the rest is built from component measurements and, where there are none, assumptions. Each is marked.
 
@@ -105,6 +105,39 @@ The same people by different reconstructions, on the saved incidents (`offside-e
 | appearance, hybrid | 46 | 1.9 / 3.5 / 6.9 cm | 8.4 cm | 96% / 100% |
 
 The model is not contradicted, but this is agreement and not accuracy: the approaches share the 2D landmarks and the calibration, and hybrid starts from the appearance body.
+
+## No verdict while something it depends on is open
+
+**Date:** 2026-12-26. **Code:** [`doubts.py`](../../backend/vision/offside/doubts.py).
+
+The ± is that of measurements. It says nothing of a question with a wrong answer: which team someone is in, who attacks, whether a mark on the pitch was put on the right line. Where such a question is open **and the verdict depends on it**, the position is *indeterminate* whatever the margin, no chance is given, and the answer says what would settle it. The margin itself is still shown.
+
+| What is open | Withheld | Why |
+|---|---|---|
+| The pitch has only as many marks as it takes, or marks that disagree | every verdict | a mark on the wrong line does not show, and the ± of a manual pitch does not count it |
+| Who attacks is a guess, a tie, or rests on a passer whose team is a close call | every verdict | measured, below |
+| The attackers' own goalkeeper is at the goal they attack | every verdict | one of the three is wrong |
+| Someone's team is a close call, or not known | only the verdicts that change with it | the calculation is made again with them in the other team |
+| No ball, no second-last opponent, or most of the pitch behind the line out of the frame | an offside position | the real line is this one or nearer the goal |
+| No camera, so the ball's height cannot be read | an offside position; every verdict if the ball sets the line | a ball in the air is put where it is not |
+| They may be in their own half | an offside position | the halfway line is only assumed |
+| A low-rated automatic pitch | **nothing**: it is pointed out | measured, below |
+
+**A low rating does not make the ± wrong.** The frames behind the calibration table above, by the calibration's own confidence (`val` and `test` together, from the saved reports; two people 5-15 m apart across the pitch):
+
+| Confidence | Frames | Error: median / 95% | Within the 95% range |
+|---|---|---|---|
+| high | 223 | 3.2 / 10.2 cm | 96% |
+| medium | 88 | 4.8 / 13.4 cm | 94% |
+| low | 37 | 8.5 / 21.4 cm | 97% |
+
+The errors are larger and the ± grows with them, so withholding the verdict would hide answers the ± already covers. One of the 37 had failed (16 m out). Its covariance has no finite effect, which gives a ± of tens of metres and no verdict. Frames where the two cameras could not be compared are not counted, and a failed low-rated fit is more likely to be among those.
+
+**Who attacks must not be a guess.** With nobody at the ball, the team that stands farther from the goal is taken to attack. On the 21 saved incidents that have a passer too, that rule names the passer's team in 12. The same rule breaks the tie when two opponents are as near the ball. These incidents come from few videos, so the share is rough, but it is nowhere near enough to rest a verdict on.
+
+**What it changed.** Of the 25 saved incidents with an answer, 20 are as before. Four have no verdict until the user says who attacks (one of them also has no camera), and in one a single far-off player, whose team is a close call, has none. In `inc_edbf` two opponents go up for a header: the app said onside by 6.2 m, and with the other team attacking it is offside by 6.2 m, over 99%.
+
+Not covered: a touch of the ball found some frames from the chosen one is pointed out in the app, but does not withhold the verdict, as the user chose that frame.
 
 ## The plane in the 3D viewer
 

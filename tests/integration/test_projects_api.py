@@ -166,6 +166,22 @@ def test_a_job_that_cannot_be_done_says_why(api: TestClient, incident: dict) -> 
 
 
 @needs_ffmpeg
+def test_bodies_are_made_without_what_only_helps_them(api: TestClient, incident: dict) -> None:
+    url = _calibrated_and_detected(api, incident)
+
+    def missing():
+        raise RuntimeError("no weights")
+
+    api.app.state.pose_landmarks = LandmarkService(factory=missing)
+    job = _ended(api, api.post(f"{url}/reconstruction"))
+    assert (job["state"], job["error"]) == ("done", None)
+    # It is not passed over in silence: with them the bodies would be better.
+    stages = {s["id"]: s for s in api.get(url).json()["stages"]}
+    assert stages["landmarks"]["state"] == "missing" and stages["bodies"]["state"] == "improvable"
+    assert "head, hands and feet" in stages["bodies"]["reason"]
+
+
+@needs_ffmpeg
 def test_steps_out_of_order_say_what_comes_first(api: TestClient, incident: dict) -> None:
     empty = f"/api/projects/{api.post('/api/projects', json={}).json()['id']}"
     for method, step, body in (("get", "frames", None), ("put", "moment", {"pts": 0})):

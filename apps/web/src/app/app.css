@@ -239,6 +239,10 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .alert[data-tone='bad'] { background: rgb(255 120 100 / 13%); }
 .alert[data-tone='bad'] strong { color: var(--bad); }
 .alert .button { margin-top: 8px; }
+.alert .actions .button { margin-top: 0; }
+.alert p + p { margin-top: 6px; }
+.doubts > li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.doubts .actions:empty { display: none; }
 .alert p { overflow-wrap: anywhere; }
 .alert + .note, .alert + .alert, .note + .alert { margin-top: 10px; }
 .working { display: grid; gap: 7px; padding: 4px 0; }

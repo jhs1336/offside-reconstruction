@@ -132,11 +132,19 @@ export function PitchDetails({ work }: WorkProps) {
             <Button onClick={() => pitch.setMode('manual')}>Place them by hand</Button>
           </Alert>
         ) : pitch.error ? (
-          <Alert tone="bad" title="That did not work"><p>{pitch.error}</p></Alert>
+          <Alert tone="bad" title="That did not work">
+            <p>{pitch.error}</p>
+            <div className="actions">
+              <Button disabled={pitch.pending || pitch.saving} onClick={pitch.tryAgain}>Try again</Button>
+              {pitch.mode === 'automatic' ? <Button onClick={() => pitch.setMode('manual')}>Place them by hand</Button> : null}
+            </div>
+          </Alert>
         ) : fit ? (
           <Alert tone={fit.verdict.tone} title={fit.verdict.title}><p>{fit.verdict.text}</p></Alert>
         ) : <p className="note">{pitch.pending && pitch.mode === 'automatic' ? 'Looking for the painted lines.' : (pitch.byHandOnly ?? 'Pick a corner or a line on the map, then place it on the footage.')}</p>}
-        {forUser('pitch', fit?.warnings ?? []).map((w) => <p key={w} className="note">{w}</p>)}
+        {/* That nothing checks the marks is what the verdict above says. */}
+        {forUser('pitch', (fit?.warnings ?? []).filter((w) => !/fit any homography exactly/.test(w))).map((w) => <p key={w} className="note">{w}</p>)}
+        {fit !== null && !pitch.pending && camera === null ? <p className="note"><em>No camera could be worked out from this:</em> there will be no bodies, and no heights. A corner of the goal, top or bottom, usually settles it.</p> : null}
         {!pitch.unsaved && !pitch.pending && work.looks.pitch && saved?.reason ? (
           <Alert title="This can be better">
             <p>{saved.reason}</p>

@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BodyApproach, BodyPeople } from '../../bodies/bodies-api';
+import { setMeasuredBodies } from '../../offside/offside-api';
 import type { AttackerMargin, EligiblePart, OpponentPosition, PastAnswer } from '../../offside/offside-api';
 import { cameraSide, scenePitch, sceneFigures, worldBodies } from '../../scene/incident-scene';
 import { systemBoundary } from '../../scene/offside-scene';
@@ -114,7 +115,7 @@ export function useWork(id: string, routeStep: StepId | null) {
     calibration: calibration?.updated_at ?? null,
     // The pitch comes first where the two would run at once: the user is looking at it.
     checkMoment: unfinished && at >= stepIndex('pitch') && !fitting,
-    followPlay: unfinished && at >= stepIndex('players') && !!calibration && selection !== null && data.job === null && !data.people.busy && status?.inputs?.placement !== 'boxes',
+    followPlay: unfinished && at >= stepIndex('players') && !!calibration && selection !== null && data.job === null && !data.people.busy && (status?.inputs?.placement !== 'boxes' || data.noFeet),
     ready: saved.ready,
     held: kept.held,
     keepHeld: (held) => keepProgress((k) => ({ ...k, held })),
@@ -280,7 +281,11 @@ export function useWork(id: string, routeStep: StepId | null) {
     );
   }, [scene, meshes, teams]);
   /** There are bodies to look at: made, not being made again, and not out of date. */
-  const hasBodies = progress.bodies && !building && data.bodies.stale === null;
+  const hasBodies = data.bodies.current.length > 0 && !building;
+  /** Why there cannot be any here (null: there can). */
+  const noBodies = selection === null || progress.bodies ? null
+    : selection.camera === null ? 'No camera could be worked out from the pitch, and bodies are placed through it.'
+      : bodiesOf(selection, 'all') === 0 ? 'Bodies are made from the outlines of the people the app found, and everyone here was added by you.' : null;
   const drawBodies = step.id === 'bodies' || step.id === 'offside';
   const silhouettes = useSilhouettes(world?.camera ?? null, drawBodies ? placed : null, line?.world_x_m ?? null);
   const playZ = attacker?.leading.point.world_m[2] ?? line?.point_m[2] ?? null;
@@ -307,6 +312,11 @@ export function useWork(id: string, routeStep: StepId | null) {
     pitch: calibration && stageIn(plan, 'pitch')?.state === 'improvable' ? (stageIn(plan, 'pitch')?.reason ?? undefined) : undefined,
   };
 
+  const skipBodies = (skip: boolean) => {
+    keepProgress((k) => ({ ...k, confirmed: skip ? 5 : k.confirmed, skippedBodies: skip, flights: skip && k.confirmed < 5 ? ['offside'] : k.flights }));
+    if (skip) goTo(5);
+  };
+
   return {
     ...data,
     error: data.error ?? saved.error,
@@ -331,10 +341,12 @@ export function useWork(id: string, routeStep: StepId | null) {
     stateOf: (i: number) => stateOf(i, open, staleFrom),
     goTo, goOn,
     pitch, map, seen, side, dimensions, width, height,
-    skipBodies: (skip: boolean) => {
-      keepProgress((k) => ({ ...k, confirmed: skip ? 5 : k.confirmed, skippedBodies: skip, flights: skip && k.confirmed < 5 ? ['offside'] : k.flights }));
-      if (skip) goTo(5);
-    },
+    noBodies,
+    /** Measure everyone where they stand. Bodies that are out of date are left out of it until they are made again. */
+    goWithoutBodies: () => void (async () => {
+      if (progress.bodies && !(await data.people.change(() => setMeasuredBodies(id, 'none')))) return;
+      skipBodies(true);
+    })(),
     names, rename, nameOf, teams, paint, byKey, sides, opponents, margins,
     teamName: (team: TeamId | null) => (team === null ? 'Nobody' : teams.nameOf(team)),
     current, person: current === null ? null : (byKey.get(current) ?? null), attacker, others, pick, hover, setHover, lit, setLit,

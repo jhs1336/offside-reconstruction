@@ -7,14 +7,16 @@ import {
 import { chanceText } from '../../offside/margins';
 import { BALL_KEY } from '../../selection/selection';
 import type { ScenePerson } from '../../selection/selection-api';
-import { distance, plusMinus, sentence, sideOf, signed, VERDICT } from '../format';
+import { distance, plusMinus, sentence, sideOf, signed, verdictOf } from '../format';
 import { badgeOf } from '../people';
 import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Setting } from '../ui/controls';
 import { Badge, FromAbove, Sides, zoomTo } from './parts';
 import { Basis } from './Basis';
 import { Decide } from './Decide';
+import { Doubts } from './Doubts';
 import { EarlierAnswers, MadeWith, Ran } from './Past';
 import { partWords, shortPart } from './PeoplePanels';
+import { stepIndex } from './steps';
 import type { WorkProps } from './work';
 
 /** 95% of the time within: the calculation gives one standard deviation. */
@@ -66,7 +68,8 @@ function measuredOn(a: AttackerMargin): string {
 }
 function Result({ work, a }: WorkProps & { readonly a: AttackerMargin }) {
   const p = work.byKey.get(a.key);
-  const lower = work.line?.complete === false;
+  // Said by the doubts already, where it keeps them from having a verdict.
+  const lower = work.line?.complete === false && !a.doubts?.length;
   return (
     <section className="section result" data-verdict={a.classification}>
       <header>
@@ -74,7 +77,7 @@ function Result({ work, a }: WorkProps & { readonly a: AttackerMargin }) {
         <h2>{work.nameOf(a.key)}</h2>
         <IconButton icon="target" label="Zoom to them on the footage" onClick={() => zoomTo(work, a.key)} />
       </header>
-      <p>{VERDICT[a.classification]}</p>
+      <p>{verdictOf(a)}</p>
       <strong>{distance(a.margin_m)}<small>{sideOf(a.margin_m)}</small></strong>
       <Scale a={a} />
       <Facts rows={[
@@ -179,7 +182,8 @@ function ByHand({ work, a }: WorkProps & { readonly a: AttackerMargin | null }) 
 /** With anything corrected: what the app itself says, beside it. */
 function Own({ work, a }: WorkProps & { readonly a: AttackerMargin | null }) {
   const automatic = work.offside?.automatic ?? null;
-  if (automatic === null || work.offside === null) return null;
+  // With everyone placed by hand there is nothing of the app's own to compare with.
+  if (automatic === null || work.offside === null || work.selection?.people.every((p) => p.origin === 'manual')) return null;
   const theirs = automatic.result?.attackers.find((x) => x.key === a?.key);
   const words = (x: AttackerMargin | undefined | null) => (x ? `${signed(x.margin_m)}, ${plusMinus(x.uncertainty.range_m)}` : 'not measured');
   return (
@@ -197,7 +201,8 @@ function Own({ work, a }: WorkProps & { readonly a: AttackerMargin | null }) {
 export function OffsideDetails({ work, onReport }: WorkProps & { readonly onReport: (about: string) => Promise<void> }) {
   const { result, inputs, line, current, margins, opponents, attacker: a, scene } = work;
   if (result === null || inputs === null) {
-    return <Section><p className="note">{scene.busy ? 'Working it out.' : (scene.error ?? work.offside?.reason ?? 'There is no answer yet.')}</p></Section>;
+    if (scene.error !== null && !scene.busy) return <Section><Alert tone="bad" title="The answer could not be worked out"><p>{scene.error}</p><Button onClick={scene.reload}>Try again</Button></Alert></Section>;
+    return <Section><p className="note">{scene.busy ? 'Working it out.' : (work.offside?.reason ?? 'There is no answer yet.')}</p></Section>;
   }
   const opponent = current !== null && !margins.has(current) ? (opponents.get(current) ?? null) : null;
   const passer = work.selection?.members.find((m) => m.role === 'passer');
@@ -223,7 +228,18 @@ export function OffsideDetails({ work, onReport }: WorkProps & { readonly onRepo
             <header><i className="ball" /><h2>Ball</h2><IconButton icon="target" label="Zoom to it on the footage" onClick={() => zoomTo(work, BALL_KEY)} /></header>
             <Facts rows={[['From the goal line', `${ball.goal_distance_m.toFixed(2)} m`], ['Height', `${ball.height_m.toFixed(2)} m`]]} />
           </section>
-        ) : a !== null ? <Result work={work} a={a} /> : <Section><p className="note">{line === null ? 'There is no line to measure to: no opponent and no ball were found.' : 'There is nobody to measure.'}</p></Section>}
+        ) : a !== null ? <><Result work={work} a={a} /><Doubts work={work} of={a.doubts ?? []} /></> : (
+          <Section>
+            <Alert title="Not enough for an answer">
+              <p>{line === null ? 'There is no line to measure to: no opponent and no ball were found.' : 'There is nobody to measure: nobody in the attacking team is in view, but for whoever passes.'}</p>
+              <div className="actions">
+                {ball === null ? <Button onClick={() => work.setTool({ id: 'ball' })}>Place the ball</Button> : null}
+                <Button onClick={() => work.goTo(stepIndex('players'))}>Add people</Button>
+                {line === null ? null : <Button onClick={() => work.goTo(stepIndex('teams'))}>Go to Teams</Button>}
+              </div>
+            </Alert>
+          </Section>
+        )}
       {opponent === null && a !== null && aBody.length > 1 ? (
         <Section title="Every body part">
           <ul className="amounts">

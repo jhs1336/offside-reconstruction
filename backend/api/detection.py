@@ -15,6 +15,10 @@ detections: detect again.
 ``PUT .../detection/detections/{detection_id}/role`` sets a person's role
 by hand (player, goalkeeper, referee or other person); ``DELETE`` on the
 same path goes back to the automatic role (``detection_corrections``).
+
+``POST .../detection/by-hand`` is the way on when the detector cannot run
+here or fails: it saves that nobody was looked for, so that everyone and the
+ball can be placed by hand (``selection``). It never replaces what was found.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 
+from backend.vision.detection import DetectorInfo, FrameDetections, ImageInfo
 from backend.vision.detection.overlay import png
 
 from .automatic_calibration import read_frame
@@ -37,6 +42,9 @@ from . import verdict
 from .workspace import follow_people, new_keys
 
 router = APIRouter(tags=["detection"])
+
+#: The detector's name in a record nothing was looked for in.
+BY_HAND = "by hand"
 
 
 def _store(request: Request) -> IncidentStore:
@@ -111,6 +119,31 @@ def detect_incident(incident_id: str, request: Request) -> DetectionRecord:
         record = record.model_copy(update={"created_at": previous.created_at})
     debug = png(read_frame(frame_path), result)
     return store.save_detections(record, debug)
+
+
+@router.post("/api/incidents/{incident_id}/detection/by-hand")
+def place_by_hand(incident_id: str, request: Request) -> DetectionRecord:
+    """Go on without the detector: nobody is found, and everyone is added by
+    hand. What was found in this frame before stays."""
+    store = _store(request)
+    try:
+        incident = store.get(incident_id)
+        frame_path = store.frame_path(incident_id)
+    except IncidentNotFoundError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
+    previous = _previous(store, incident_id, incident)
+    if previous is not None:
+        return previous
+    frame, now = incident.frame_image, now_utc()
+    result = FrameDetections(
+        created_at=now, image=ImageInfo(width=frame.width, height=frame.height, pixel_sha256=frame.pixel_sha256),
+        detector=DetectorInfo(name=BY_HAND, package="none", package_version=None, device="none", models=[],
+                              keep_threshold=1.0, classes=[]), detections=[], elapsed_s=0.0)
+    record = DetectionRecord(
+        incident_id=incident_id, created_at=now, frame=DetectionFrame(
+            pts=incident.timing.pts, time_exact=incident.timing.time_exact, frame_index=incident.timing.frame_index,
+            pixel_sha256=frame.pixel_sha256), result=result)
+    return store.save_detections(record, png(read_frame(frame_path), result))
 
 
 def _calibration_of_frame(store: IncidentStore, incident: IncidentRecord) -> CalibrationRecord | None:

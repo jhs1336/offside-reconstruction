@@ -22,12 +22,14 @@ function parts(work: Work): readonly { readonly name: string; readonly text: str
     ? line('Moment', `A touch ${plural(Math.abs(work.suggestedMoment.offset), 'frame')} ${work.suggestedMoment.offset < 0 ? 'earlier' : 'later'}`, true)
     : line('Moment', incident?.selection_method === 'automatic_candidate_confirmed' ? 'A pass that was found' : is('moment', 'done') && stage('moment')?.reason === null ? 'Yours, checked' : 'Chosen by you');
   const lines = calibration?.validation?.lines?.length ?? calibration?.automatic?.markings.length ?? 0;
+  const against = work.result?.doubts?.find((d) => d.code.startsWith('pitch_'));
   const pitch = line(
     'Pitch',
-    is('pitch', 'improvable') ? 'Can be better'
+    against !== undefined ? (against.withholds === 'none' ? 'Uncertain' : 'Cannot be relied on')
+      : is('pitch', 'improvable') ? 'Can be better'
       : calibration?.method === 'manual_correspondences' ? 'Lines drawn by hand'
         : `${plural(lines, 'line')} found${calibration?.automatic?.hypothesis === 'track' ? ', and the frames around' : ''}`,
-    is('pitch', 'improvable'),
+    is('pitch', 'improvable') || against !== undefined,
   );
   const seconds = follow.seconds === null ? '' : ` for ${Math.round(follow.seconds)} s`;
   const camera = line('Camera', is('camera', 'done') ? `Followed${seconds}` : is('camera', 'failed') ? 'Could not be followed' : is('camera', 'outdated') ? 'Followed on an older pitch' : 'Not followed', !is('camera', 'done'));
@@ -39,9 +41,9 @@ function parts(work: Work): readonly { readonly name: string; readonly text: str
     : line('Ball', `${b.origin === 'detection' ? 'In this frame' : b.origin === 'track' ? 'From the frames around' : 'Placed by you'}${how === 'trajectory' ? ', height from its path' : how === 'contact' ? ', height from who touches it' : ''}`, !is('ball', 'done'));
   const settled = people.filter((p) => p.team_from === 'tracks' && !p.team_uncertain && p.team_source === 'automatic').length;
   const close = people.filter((p) => p.team_uncertain && p.team_source === 'automatic').length;
-  const teams = line('Teams', `Kits${settled ? `, ${settled} from the frames around` : ''}${close ? `, ${plural(close, 'close call')}` : ''}`, close > 0);
+  const teams = line('Teams', people.length > 0 && found.length === 0 ? 'Set by you' : `Kits${settled ? `, ${settled} from the frames around` : ''}${close ? `, ${plural(close, 'close call')}` : ''}`, close > 0);
   const feet = found.filter((p) => p.method === 'feet' || p.method === 'temporal' || p.method === 'clicked').length;
-  const stand = line('Where they stand', is('feet', 'done') ? `Feet of ${feet} of ${found.length}` : 'Not from their feet', !is('feet', 'done'));
+  const stand = line('Where they stand', found.length === 0 ? 'Where you placed them' : is('feet', 'done') ? `Feet of ${feet} of ${found.length}` : 'Not from their feet', found.length > 0 && !is('feet', 'done'));
   const record = work.bodyRecord;
   const made = scene3d?.bodies ?? null;
   const bodies = made === null || record === null

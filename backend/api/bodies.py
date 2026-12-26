@@ -106,6 +106,9 @@ FITTING_CODE = ("backend/vision/reconstruction", "backend/vision/calibration/cam
 
 log = logging.getLogger(__name__)
 
+NOBODY_FOUND = ("Bodies are made from the outlines of the people the app found, and it found nobody here. Whoever was "
+                "added by hand is measured where they stand.")
+
 Weight = Annotated[float, Query(ge=0, le=100)]
 
 #: Told how far the bodies are: the part in hand (``appearance.Progress``),
@@ -291,6 +294,8 @@ def reconstruct_bodies(
     selection = selection_api._status(ctx).selection
     scene = {p.key: p for p in selection.people if p.origin == "detection"}
     wanted = set(scene)
+    if not wanted:
+        raise HTTPException(status.HTTP_409_CONFLICT, NOBODY_FOUND)
     if people == "roles":
         wanted &= {m.key for m in selection.members if m.role is not None}
         if not wanted:

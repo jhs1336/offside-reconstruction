@@ -32,6 +32,7 @@ own routes (``calibration``, ``detection``, ``camera_tracking``, ``bodies``,
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from functools import partial
@@ -53,7 +54,7 @@ from . import scene as scene_api
 from . import selection as selection_api
 from .ball_tracking import start_ball_track
 from .ball_tracking_models import BallTrackRequest
-from .bodies import frame_camera, reconstruct_bodies
+from .bodies import NOBODY_FOUND, frame_camera, reconstruct_bodies
 from .calibration import check_marks, save_calibration
 from .calibration_models import (
     CalibrationLineInput,
@@ -110,6 +111,7 @@ from .video_registry import VideoNotFoundError, VideoRegistry
 from .videos import video_summary
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+log = logging.getLogger(__name__)
 
 #: Uploaded videos go here, in the first allowed media folder.
 UPLOADS = "uploads"
@@ -559,11 +561,16 @@ def start_reconstruction(project_id: str, request: Request,
                          options: ReconstructionOptions = ReconstructionOptions()) -> Job:
     """Rebuild the people in 3D on the pitch. What the bodies rest on (teams,
     where everyone stands, heads, hands and feet) is made first where it is
-    missing or out of date. Needs the calibration and the detection. Refused
-    while tracking runs, as that tells who is in the air."""
+    missing or out of date; one of those that cannot be made does not keep the
+    bodies from being made, only from being as good, which ``pipeline`` says.
+    Needs the calibration and the detection. Refused while tracking runs, as
+    that tells who is in the air."""
     project, incident = _with_moment(request, project_id)
     store = _incidents(request)
-    frame_camera(selection_api._ready(store, incident.id).calibration)
+    ctx = selection_api._ready(store, incident.id)
+    frame_camera(ctx.calibration)
+    if not ctx.people:
+        raise _conflict(NOBODY_FOUND)
     if is_followed(request.app, incident.id):
         raise _conflict("The camera, the players or the ball are still being followed, which tells who is in the air. "
                         "Wait until that has ended, or cancel it.")
@@ -573,7 +580,7 @@ def start_reconstruction(project_id: str, request: Request,
         made = pipeline_api.build(store, request.app.state.video_store, incident.id)
         due = {s.id for s in made.stages if s.state in ("missing", "outdated")}
         bodies = _rebuilding(request, control, incident.id, options)
-        return [(label, partial(making, stage, partial(work, incident.id, request)))
+        return [(label, partial(making, stage, partial(_if_it_can, work, incident.id, request)))
                 for stage, label, work in BEFORE_BODIES if stage in due] + [
             (BODIES_LABEL, partial(making, "bodies", bodies))]
 
@@ -586,6 +593,16 @@ BEFORE_BODIES: tuple[tuple[pipeline_api.StageId, str, Callable[[str, Request], o
     ("landmarks", "Finding heads, hands and feet", estimate_landmarks),
 )
 BODIES_LABEL = "Rebuilding everyone in 3D"
+
+
+def _if_it_can(work: Callable[[str, Request], object], incident_id: str, request: Request) -> None:
+    """Make something the bodies are better with, but can be made without."""
+    try:
+        work(incident_id, request)
+    except JobCancelled:
+        raise
+    except Exception as exc:  # whatever is wrong with it, the bodies do not need it
+        log.warning("The bodies of %s are made without a part of what helps them: %s", incident_id, getattr(exc, "detail", exc))
 
 
 def _rebuilding(request: Request, control: JobControl, incident_id: str, options: ReconstructionOptions
