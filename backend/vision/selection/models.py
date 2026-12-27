@@ -9,7 +9,9 @@ The offside workflow needs, at the moment the ball is played:
 - the **attacking players** who may be in an offside position;
 - the **potentially relevant defenders**: the opponents who may be the
   second-last one (goalkeepers included);
-- the **ball** position.
+- the **ball** position;
+- whom the pass was **for**, when the play around the frame was followed: the
+  attacker the question is about, most of the time.
 
 Coordinates are those of the calibration and ``ground_positions``: image
 points in source pixels from the top-left corner; pitch ``(x, z)`` metres,
@@ -100,8 +102,11 @@ class ScenePerson(_Model):
 class SceneBall(_Model):
     #: ``detection``: the highest-scoring ball detection; ``track``: the ball
     #: track's point at the incident frame, when the detector found no ball;
-    #: ``clicked``: put by the user.
-    origin: Literal["detection", "track", "clicked"]
+    #: ``scan``: where the search of the video saw it when it suggested this
+    #: frame, when neither of them has it; ``clicked``: put by the user.
+    origin: Literal["detection", "track", "scan", "clicked"]
+    #: Barely seen in this frame, so the user should look (``scan`` only).
+    faint: bool = False
     detection_id: str | None = None
     score: float | None = None
     #: The ball's centre in the image.
@@ -148,6 +153,41 @@ class SelectionMember(_Model):
     #: Distance from the attacked goal line along the pitch (m), when the
     #: direction is known: the smaller, the nearer the goal.
     depth_m: float | None = None
+
+
+class ReceiverChance(_Model):
+    """How likely the pass was for one team-mate of the passer."""
+
+    key: str
+    probability: float
+    #: Between the way the ball was played and the way to them (degrees), and
+    #: how near it and they would come, both going on as they did (rough m).
+    angle_deg: float
+    miss_m: float
+    reason: str
+
+
+class ReceiverSuggestion(_Model):
+    """Whom the pass was for (``passes.receiver``). Nobody knows what a player
+    meant, so it stays a suggestion however sure it is: it changes nothing in
+    the calculation, only which attacker is looked at first."""
+
+    #: The one in effect: the user's, else the system's (``None``: it cannot say).
+    key: str | None
+    source: Source = "automatic"
+    automatic_key: str | None = None
+    #: The system's chance for its own, and whether that is enough to say so.
+    probability: float | None = None
+    sure: bool = False
+    #: The likeliest first, and the chance that it was for nobody in view.
+    chances: list[ReceiverChance] = []
+    nobody: float | None = None
+    #: Who had the ball next: a team-mate (``received``), an ``opponent``, the
+    #: passer again (``kept``: perhaps no pass at all), or not seen.
+    outcome: Literal["received", "opponent", "kept", "unseen"] = "unseen"
+    reached: str | None = None
+    #: How long the ball was watched after the contact (s).
+    watched_s: float | None = None
 
 
 class SelectionSettings(_Model):
@@ -206,6 +246,8 @@ class OffsideSelection(_Model):
     attack: AttackChoice
     #: One per person, in ``people`` order.
     members: list[SelectionMember]
+    #: ``None``: the passer, or the play around the frame, is not known.
+    receiver: ReceiverSuggestion | None = None
     line: SuggestionLine | None = None
     #: How many opponents the user says are out of the frame, nearer the
     #: attacked goal line than everyone in view (``None``: not said).

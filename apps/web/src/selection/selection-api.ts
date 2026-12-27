@@ -50,8 +50,10 @@ export interface ScenePerson {
 }
 
 export interface SceneBall {
-  /** `track`: the ball track's point, when the detector found no ball in the frame. */
-  readonly origin: 'detection' | 'track' | 'clicked';
+  /** `track`: the ball track's point, when the detector found no ball in the frame; `scan`: where the search that suggested the frame saw it, when neither has it. */
+  readonly origin: 'detection' | 'track' | 'scan' | 'clicked';
+  /** Barely seen in this frame. */
+  readonly faint?: boolean;
   readonly detection_id: string | null;
   readonly score: number | null;
   /** The ball's centre in the image. */
@@ -89,6 +91,24 @@ export interface SelectionMember {
   readonly reason: string | null;
   /** Distance from the attacked goal line (m); smaller is nearer the goal. */
   readonly depth_m: number | null;
+}
+
+/** Whom the pass was for: a suggestion, which changes nothing in the calculation. */
+export interface ReceiverSuggestion {
+  /** The one in effect: the user's, else the system's (null: it cannot say). */
+  readonly key: string | null;
+  readonly source: Source;
+  readonly automatic_key: string | null;
+  readonly probability: number | null;
+  /** Likely enough to be looked at first. */
+  readonly sure: boolean;
+  /** Likeliest first. */
+  readonly chances: readonly { readonly key: string; readonly probability: number; readonly angle_deg: number; readonly miss_m: number; readonly reason: string }[];
+  readonly nobody: number | null;
+  /** Who had the ball next; `kept`: the passer again. */
+  readonly outcome: 'received' | 'opponent' | 'kept' | 'unseen';
+  readonly reached: string | null;
+  readonly watched_s: number | null;
 }
 
 export interface SuggestionLine {
@@ -157,6 +177,8 @@ export interface OffsideSelection {
   readonly automatic_ball: SceneBall | null;
   readonly attack: AttackChoice;
   readonly members: readonly SelectionMember[];
+  /** Null or missing: who passes, or the play around the frame, is not known. */
+  readonly receiver?: ReceiverSuggestion | null;
   readonly line: SuggestionLine | null;
   /** Opponents out of the frame, as the user said; null or missing: not said. */
   readonly opponents_out_of_view?: number | null;
@@ -236,6 +258,11 @@ export function setOffsideRole(incidentId: string, key: string, role: OffsideRol
 
 export function resetOffsideRole(incidentId: string, key: string): Promise<SelectionStatus> {
   return requestJson<SelectionStatus>(`${member(incidentId, key)}/role`, remove);
+}
+
+/** Whom the pass was for (null: back to the suggestion). */
+export function setReceiver(incidentId: string, key: string | null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/receiver`, key === null ? remove : send('PUT', { key }));
 }
 
 /** Where a person stands, clicked in the image. */

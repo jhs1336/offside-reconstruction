@@ -36,6 +36,7 @@ from .incident_store import (
     SCENE_NAME,
     SELECTION_NAME,
     TEAMS_NAME,
+    TRACK_POSES_NAME,
     TRACK_POSITIONS_NAME,
     TRACK_TEAMS_NAME,
     IncidentNotFoundError,
@@ -49,11 +50,12 @@ from .stage_cache import StageCache, digest, file_version, source_version
 #: Every file a scene and an analysis are read from. The incident's own record
 #: is one: its note is not used, but its moment and its video's name are.
 READ = (RECORD_NAME, CALIBRATION_NAME, DETECTIONS_NAME, TEAMS_NAME, GROUND_POSITIONS_NAME, POSE_LANDMARKS_NAME,
-        SELECTION_NAME, CAMERA_TRACK_NAME, PLAYER_TRACKS_NAME, TRACK_TEAMS_NAME, TRACK_POSITIONS_NAME, BALL_TRACK_NAME,
+        SELECTION_NAME, CAMERA_TRACK_NAME, PLAYER_TRACKS_NAME, TRACK_TEAMS_NAME, TRACK_POSITIONS_NAME, TRACK_POSES_NAME, BALL_TRACK_NAME,
         SCENE_NAME, *(name.format(approach=a) for a in ("hybrid", "appearance", "geometric")
                       for name in (BODIES_NAME, BODIES_MESH_NAME)))
 CODE = ("backend/api", *(f"backend/vision/{part}" for part in (
     "world", "offside", "selection", "teams", "pose", "ground_positions", "reconstruction", "detection",
+    "passes",
     "calibration/camera_model", "calibration/camera_tracking", "calibration/hybrid_calibration")))
 
 log = logging.getLogger(__name__)

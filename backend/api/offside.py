@@ -24,6 +24,9 @@ corrected through the selection's routes. The calculation itself is
 corrected here; each route returns the new ``SelectionStatus``, as those do:
 
 - ``PUT``/``DELETE .../offside/second-last`` (``{"key": "det_003"}``);
+- ``PUT``/``DELETE .../offside/opponents/{key}``: whether an opponent counts
+  for the line (``{"counts": false}``: off the pitch with the referee's leave;
+  ``true``: they left it without, though they stand outside it);
 - ``PUT``/``DELETE .../offside/bodies``: the reconstruction everyone is
   measured on (``{"bodies": "geometric"}``, or ``"none"``);
 - ``PUT``/``DELETE .../offside/parts/{key}``: the body part a person is
@@ -69,6 +72,7 @@ from .offside_models import (
     AppliedCorrection,
     BodiesChange,
     BoundaryChange,
+    CountsChange,
     OffsideChoices,
     OffsideEstimate,
     OffsideStatus,
@@ -79,6 +83,7 @@ from .offside_models import (
 from .scene_models import SceneApproach
 from .selection_models import (
     BoundaryCorrection,
+    CountedCorrection,
     PartCorrection,
     SecondLastCorrection,
     SelectionRecord,
@@ -142,6 +147,7 @@ def _in_effect(ctx: selection_api.Context, direction: AttackDirection | None) ->
         warnings.append("The boundary you placed was for an earlier calibration of this frame and is not used: place "
                         "it again.")
     return OffsideChoices(second_last=second.key if second is not None else None, bodies=r.bodies,
+                          counted={c.key: c.counts for c in r.counted},
                           parts=[PartChoice(key=p.key, part=p.part, image=p.image) for p in parts],
                           boundary_x_m=boundary.x_m if boundary is not None else None), warnings
 
@@ -152,7 +158,7 @@ def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api
     meshes = loaded[0].vertices if loaded is not None else None
     moment = ContactMoment(frame_index=incident.timing.frame_index, time_s=incident.timing.time_s)
     corrections = OffsideCorrections(
-        second_last=choices.second_last, parts={p.key: MeasuredPart(p.part, p.image) for p in choices.parts},
+        second_last=choices.second_last, counted=choices.counted, parts={p.key: MeasuredPart(p.part, p.image) for p in choices.parts},
         boundary_x_m=choices.boundary_x_m, camera=ctx.projector.camera)
     inputs = offside_inputs(selection, scene, moment, meshes, corrections)
     errors = _errors(incident, ctx)
@@ -192,6 +198,8 @@ def _applied(ctx: selection_api.Context, selection: OffsideSelection, choices: O
             add("placement", f"{p.key} stands where you clicked.", p.key)
     if choices.second_last is not None:
         add("second_last", f"{choices.second_last} is the second-last opponent.", choices.second_last)
+    for key, counts in choices.counted.items():
+        add("counted", f"{key} {'counts' if counts else 'does not count'} for the line.", key)
     if choices.bodies is not None and requested == "auto":
         add("bodies", "People are measured where they stand, without bodies." if choices.bodies == "none"
             else f"People are measured on the {choices.bodies} bodies.")
@@ -300,6 +308,8 @@ def set_second_last(incident_id: str, change: SecondLastChange, request: Request
     if why_opponent(person, selection, frame) is None:
         raise _conflict(f"{change.key} is not an opponent of the attacking team: set their team, or make them a "
                         "defender, first.")
+    if not {c.key: c.counts for c in ctx.record.counted}.get(change.key, True):
+        raise _conflict(f"You said that {change.key} does not count for the line.")
     return selection_api._save(store, ctx, second_last=SecondLastCorrection(key=change.key, box=box,
                                                                             direction=frame.direction))
 
@@ -308,6 +318,27 @@ def set_second_last(incident_id: str, change: SecondLastChange, request: Request
 def reset_second_last(incident_id: str, request: Request) -> SelectionStatus:
     store = request.app.state.incident_store
     return selection_api._save(store, selection_api._ready(store, incident_id), second_last=None)
+
+
+@router.put("/api/incidents/{incident_id}/offside/opponents/{key}")
+def set_counts(incident_id: str, key: str, change: CountsChange, request: Request) -> SelectionStatus:
+    store, ctx, selection, frame = _open(request, incident_id)
+    person, box = _scene_person(ctx, selection, key)
+    if why_opponent(person, selection, frame) is None:
+        raise _conflict(f"{key} is not an opponent of the attacking team: set their team first.")
+    # Someone who does not count cannot be the one the user named.
+    second = ctx.record.second_last
+    return selection_api._save(
+        store, ctx, second_last=None if second is not None and second.key == key and not change.counts else second,
+        counted=[*(c for c in ctx.record.counted if c.key != key),
+                 CountedCorrection(key=key, box=box, counts=change.counts)])
+
+
+@router.delete("/api/incidents/{incident_id}/offside/opponents/{key}")
+def reset_counts(incident_id: str, key: str, request: Request) -> SelectionStatus:
+    store = request.app.state.incident_store
+    ctx = selection_api._ready(store, incident_id)
+    return selection_api._save(store, ctx, counted=[c for c in ctx.record.counted if c.key != key])
 
 
 @router.put("/api/incidents/{incident_id}/offside/bodies")

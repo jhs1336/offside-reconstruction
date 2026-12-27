@@ -177,10 +177,12 @@ export function useWork(id: string, routeStep: StepId | null) {
   const [hover, setHover] = useState<string | null>(null);
   const [lit, setLit] = useState<string | null>(null);
   const [lastAttacker, setLastAttacker] = useState<string | null>(null);
-  /** The attacker the offside picture is about: the one picked, else the one chosen in the selection, else the most forward. */
-  const attacker = (chosen !== null ? margins.get(chosen) : undefined) ?? (lastAttacker !== null ? margins.get(lastAttacker) : undefined) ?? result?.attackers.find((a) => a.selected) ?? result?.attackers[0] ?? null;
+  /** Whom the pass was for, by the user or likely enough to be looked at first. */
+  const receiver = selection?.receiver != null && (selection.receiver.source === 'corrected' || selection.receiver.sure) ? selection.receiver.key : null;
+  /** The attacker the offside picture is about: the one picked, else whom the pass was for, else the one chosen in the selection, else the most forward. */
+  const attacker = (chosen !== null ? margins.get(chosen) : undefined) ?? (lastAttacker !== null ? margins.get(lastAttacker) : undefined) ?? (receiver !== null ? margins.get(receiver) : undefined) ?? result?.attackers.find((a) => a.selected) ?? result?.attackers[0] ?? null;
   const exists = chosen !== null && (chosen === BALL_KEY ? selection?.ball != null : byKey.has(chosen));
-  const first = step.id === 'offside' ? null : (selection?.members.find((m) => m.role === 'attacker')?.key ?? selection?.people[0]?.key ?? null);
+  const first = step.id === 'offside' ? null : (receiver ?? selection?.members.find((m) => m.role === 'attacker')?.key ?? selection?.people[0]?.key ?? null);
   const current = exists ? chosen : (attacker?.key ?? first);
   const pick = useCallback((key: string) => setChosen(key), []);
   if (attacker !== null && chosen === attacker.key && lastAttacker !== chosen) setLastAttacker(chosen);

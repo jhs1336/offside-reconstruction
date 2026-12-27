@@ -213,8 +213,9 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .touches button[aria-pressed='true'] { background: rgb(255 255 255 / 12%); }
 .touches img { width: 84px; border-radius: 4px; aspect-ratio: 16 / 9; object-fit: cover; }
 .touches span { color: var(--dim); font-size: 12px; line-height: 1.4; }
-.touches b { display: block; color: var(--text); font-size: 13px; font-weight: 550; }
+.touches b { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; font-weight: 550; }
 .touches small { display: block; font-size: 12px; }
+.touches .swatch { width: 10px; height: 10px; }
 
 .facts div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .facts dt { color: var(--dim); }

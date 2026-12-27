@@ -190,6 +190,8 @@ class OffsideInputs(_Model):
     opponents: list[OpponentPosition] = []
     #: People in the defending team left out for standing off the pitch.
     off_pitch: list[str] = []
+    #: Opponents the user said do not count.
+    not_counted: list[str] = []
     hidden: HiddenOpponents | None = None
     second_last: SecondLastOpponent | None = None
     #: ``None``: no ball in the scene (or no attack to measure along).
@@ -278,7 +280,7 @@ Classification = Literal["offside_position", "onside_position", "indeterminate"]
 
 #: ``doubts`` says what each is.
 DoubtCode = Literal["pitch_unchecked", "pitch_poor", "pitch_failed", "pitch_low", "no_ball_height", "attack_guessed",
-                    "attack_contested", "attack_passer", "attack_contradicted", "team", "unseen", "no_ball",
+                    "attack_contested", "attack_passer", "attack_contradicted", "team", "unseen", "no_ball", "faint_ball",
                     "no_second_last", "own_half"]
 
 

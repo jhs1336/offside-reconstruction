@@ -1,6 +1,6 @@
 /** Going through a video to the frame where the ball is played: playing, stepping, and the passes found in it. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { recommendedFrame, touchWindow, type TouchRecord } from '../../passes/pass-scan-api';
+import { recommendedFrame, touchWindow, type PassRecord, type TouchRecord } from '../../passes/pass-scan-api';
 import { usePassScans } from '../../passes/use-pass-scans';
 import type { VideoSummary } from '../../video/api';
 import { playbackMaxWidth } from '../../video/frame-buffer';
@@ -98,10 +98,14 @@ export function useMoment({ video, timeline, start, active, ballAt }: {
   // The suggestion counts only for the frames round it; anywhere else the frame is the user's own choice.
   const window = chosen === null ? null : touchWindow(chosen.touch);
   const suggested = window !== null && frame >= window.first && frame <= window.last ? chosen : null;
+  const passes = scans.status?.passes ?? null;
+  /** The pass that starts with each touch. */
+  const passOf = useMemo(() => new Map<string, PassRecord>((passes ?? []).map((p) => [p.touch_id, p])), [passes]);
   const likely = useMemo(() => new Map((chosen?.touch.refinement?.frames ?? []).map((f) => [f.frame_index, f.probability])), [chosen]);
   const ball = useCallback(
-    (f: number): P2 | null => chosen?.touch.refinement?.frames.find((r) => r.frame_index === f)?.ball ?? ballAt?.(f) ?? null,
-    [chosen, ballAt],
+    (f: number): P2 | null => chosen?.touch.refinement?.frames.find((r) => r.frame_index === f)?.ball
+      ?? (chosen === null ? undefined : passOf.get(chosen.touch.id)?.ball.find((b) => b.frame_index === f)?.point) ?? ballAt?.(f) ?? null,
+    [chosen, passOf, ballAt],
   );
 
   // The strip turns over by whole pages, so that stepping does not move it under the pointer.
@@ -122,7 +126,7 @@ export function useMoment({ video, timeline, start, active, ballAt }: {
     error,
     time: (f: number) => timeline?.times[f] ?? 0,
     frameSeconds: details?.measured_frame_rate ? 1 / details.measured_frame_rate : 0.04,
-    strip, scans, chosen, suggested, likely, choose, ball,
+    strip, scans, passes, passOf, pass: chosen === null ? null : (passOf.get(chosen.touch.id) ?? null), chosen, suggested, likely, choose, ball,
   };
 }
 export type Moment = ReturnType<typeof useMoment>;

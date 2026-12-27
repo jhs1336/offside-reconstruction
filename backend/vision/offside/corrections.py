@@ -4,6 +4,9 @@ The people, the ball and the attack are corrected in the selection. These
 are the corrections of what is worked out from them:
 
 - the **second-last opponent**: one of the opponents in view, by name;
+- **who counts** as an opponent: someone who left the pitch without the
+  referee's leave does (on the line they crossed), someone off it with that
+  leave does not;
 - the **body part** a person is measured at: the reconstruction's own point
   of that part, or the point marked for it on the frame;
 - the **boundary**: where the line is, whatever sets it.
@@ -52,6 +55,8 @@ class MeasuredPart:
 @dataclass(frozen=True)
 class OffsideCorrections:
     second_last: str | None = None
+    #: Opponents who count for the line, or do not, whatever their place says.
+    counted: Mapping[str, bool] = field(default_factory=dict)
     parts: Mapping[str, MeasuredPart] = field(default_factory=dict)
     #: World ``x`` of the boundary.
     boundary_x_m: float | None = None

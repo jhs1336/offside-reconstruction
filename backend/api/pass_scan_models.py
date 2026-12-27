@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.vision.passes.models import TouchRecord
+from backend.vision.passes.models import PassRecord, TouchRecord
 
 PASS_SCAN_SCHEMA_VERSION = 1
 
@@ -56,7 +56,8 @@ class PassScanProgress(_Model):
     #: Frames of the scan's range done (whole chunks), and in all.
     done_frames: int
     total_frames: int
-    #: What the current chunk is doing: ``ball`` or ``people``, and how far.
+    #: What the current chunk is doing: ``actions`` (the spotter), ``ball``, ``people`` or ``passes``
+    #: (following everyone to whoever has the ball next), and how far.
     stage: str | None = None
     stage_done: int = 0
     stage_total: int = 0
@@ -79,6 +80,9 @@ class PassScanSummary(_Model):
     progress: PassScanProgress
     touches: int
     shown: int
+    #: Likely passes among them (``None``: scanned before they were looked
+    #: for, or without the players).
+    passes: int | None = None
     error: str | None = None
 
 
@@ -87,8 +91,13 @@ class PassScanStatus(_Model):
     record: PassScanRecord
     #: Every touch found so far, in time order.
     touches: list[TouchRecord]
+    #: Every pass found so far, in time order: who played it, whom it was
+    #: likely for, the ball's way there and how sure (``None``: as above).
+    passes: list[PassRecord] | None = None
     #: First frames of new shots found so far.
     cuts: list[int] = []
+    #: Stretches left out as close-ups (first and last frame).
+    close_ups: list[tuple[int, int]] = []
 
 
 class PassScanList(_Model):

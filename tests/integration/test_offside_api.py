@@ -118,6 +118,24 @@ def test_corrections_keep_the_systems_estimate(client: TestClient) -> None:  # n
     client.delete(f"{base}/offside/second-last")
     assert get() == first
 
+    # Whether an opponent counts at all, in both directions.
+    assert client.put(f"{base}/offside/opponents/{line['key']}", json={"counts": False}).status_code == 200
+    status = get()
+    check(status, "counted")
+    assert status["inputs"]["not_counted"] == [line["key"]] and status["choices"]["counted"] == {line["key"]: False}
+    # That leaves one, and there is no ball: nothing to draw a line from.
+    assert status["result"]["line"] is None
+    assert client.put(f"{base}/offside/second-last", json={"key": line["key"]}).status_code == 409
+    assert client.delete(f"{base}/offside/opponents/{line['key']}").status_code == 200 and get() == first
+    outside = first["inputs"]["off_pitch"][0]
+    client.put(f"{base}/offside/opponents/{outside}", json={"counts": True})
+    status = get()
+    counted = next(o for o in status["inputs"]["opponents"] if o["key"] == outside)
+    assert counted["beyond_goal_line"] and counted["goal_distance_m"] == 0 and outside not in status["inputs"]["off_pitch"]
+    client.delete(f"{base}/offside/opponents/{outside}")
+    assert client.put(f"{base}/offside/opponents/{attacker}", json={"counts": False}).status_code == 409
+    assert get() == first
+
     # The boundary, by its place or by a point of the pitch in the frame.
     x = line["world_x_m"] + 0.5
     assert client.put(f"{base}/offside/boundary", json={"x_m": x}).status_code == 200

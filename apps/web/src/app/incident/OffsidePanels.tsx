@@ -15,7 +15,7 @@ import { Basis } from './Basis';
 import { Decide } from './Decide';
 import { Doubts } from './Doubts';
 import { EarlierAnswers, MadeWith, Ran } from './Past';
-import { partWords, shortPart } from './PeoplePanels';
+import { Counts, partWords, shortPart } from './PeoplePanels';
 import { stepIndex } from './steps';
 import type { WorkProps } from './work';
 
@@ -81,6 +81,7 @@ function Result({ work, a }: WorkProps & { readonly a: AttackerMargin }) {
       <strong>{distance(a.margin_m)}<small>{sideOf(a.margin_m)}</small></strong>
       <Scale a={a} />
       <Facts rows={[
+        p && /receiver/i.test(partWords(work, p)) ? ['In this pass', partWords(work, p)] : null,
         a.chance_beyond !== null ? ['Chance of being offside', chanceText(a.chance_beyond)] : null,
         ['Decided by', measuredOn(a)],
       ]} />
@@ -105,6 +106,21 @@ function Opponent({ work, o }: WorkProps & { readonly o: OpponentPosition }) {
         ['Measured at', o.geometry === 'ground' ? 'where they stand' : o.goal_side.part],
         work.line ? ['From the line', signed(o.attack_x_m - work.line.attack_x_m)] : null,
       ]} />
+      {p ? <Counts work={work} p={p} /> : null}
+    </section>
+  );
+}
+/** A defending player who does not count for the line, and why. */
+function LeftOut({ work, p }: WorkProps & { readonly p: ScenePerson }) {
+  return (
+    <section className="section result">
+      <header>
+        <Badge text={badgeOf(p)} paint={work.paint(p)} />
+        <h2>{work.nameOf(p.key)}</h2>
+        <IconButton icon="target" label="Zoom to them on the footage" onClick={() => zoomTo(work, p.key)} />
+      </header>
+      <p>Not counted</p>
+      <Counts work={work} p={p} />
     </section>
   );
 }
@@ -205,6 +221,7 @@ export function OffsideDetails({ work, onReport }: WorkProps & { readonly onRepo
     return <Section><p className="note">{scene.busy ? 'Working it out.' : (work.offside?.reason ?? 'There is no answer yet.')}</p></Section>;
   }
   const opponent = current !== null && !margins.has(current) ? (opponents.get(current) ?? null) : null;
+  const leftOut = current !== null && [...inputs.off_pitch, ...(inputs.not_counted ?? [])].includes(current) ? (work.byKey.get(current) ?? null) : null;
   const passer = work.selection?.members.find((m) => m.role === 'passer');
   const aBody = a?.parts.slice(0, 8) ?? [];
   const values = [0, ...aBody.map((p) => p.margin_m)];
@@ -217,12 +234,14 @@ export function OffsideDetails({ work, onReport }: WorkProps & { readonly onRepo
     line !== null ? `The line is ${line.goal_distance_m.toFixed(2)} m from the goal line, ${line.set_by === 'user' ? 'where you put it' : line.set_by === 'ball' ? 'at the ball' : `at ${work.nameOf(line.key)}${opponents.get(line.key ?? '')?.geometry === 'ground' ? '' : `, ${opponents.get(line.key ?? '')?.goal_side.part ?? ''}`}`}.` : '',
     gap !== null && line?.set_by !== 'ball' ? `The ball was ${distance(gap)} ${gap >= 0 ? 'further from the goal' : 'nearer the goal'}.` : '',
     passer ? `${work.nameOf(passer.key)} is taken as the passer.` : '',
+    (inputs.not_counted ?? []).length > 0 ? `Not counted, as you said: ${(inputs.not_counted ?? []).map(work.nameOf).join(', ')}.` : '',
   ].filter((text) => text !== '').join(' ');
   const sources = (a?.uncertainty.components ?? []).filter((c) => c.sigma_m * RANGE >= 0.005);
   return (
     <>
       {work.people.error ? <Section><Alert tone="bad" title="That did not work"><p>{work.people.error}</p></Alert></Section> : null}
       {opponent !== null ? <Opponent work={work} o={opponent} />
+        : leftOut !== null ? <LeftOut work={work} p={leftOut} />
         : current === BALL_KEY && ball !== null ? (
           <section className="section result">
             <header><i className="ball" /><h2>Ball</h2><IconButton icon="target" label="Zoom to it on the footage" onClick={() => zoomTo(work, BALL_KEY)} /></header>
@@ -240,7 +259,7 @@ export function OffsideDetails({ work, onReport }: WorkProps & { readonly onRepo
             </Alert>
           </Section>
         )}
-      {opponent === null && a !== null && aBody.length > 1 ? (
+      {opponent === null && leftOut === null && a !== null && aBody.length > 1 ? (
         <Section title="Every body part">
           <ul className="amounts">
             {aBody.map((p) => (
@@ -252,7 +271,7 @@ export function OffsideDetails({ work, onReport }: WorkProps & { readonly onRepo
         </Section>
       ) : null}
       <Own work={work} a={a} />
-      {a !== null && opponent === null ? <Decide work={work} a={a} onReport={onReport} /> : null}
+      {a !== null && opponent === null && leftOut === null ? <Decide work={work} a={a} onReport={onReport} /> : null}
       {sources.length && a !== null ? (
         <Fold title="Where the ± comes from">
           <Facts rows={sources.map((c) => [SOURCE_LABEL[c.source], `±${Math.round(c.sigma_m * RANGE * 100)} cm`] as const)} />

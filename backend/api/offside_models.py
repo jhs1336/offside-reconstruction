@@ -14,7 +14,7 @@ from backend.vision.reconstruction.models import Approach
 from .selection_models import Finite, ImagePoint, MeasuredBodies
 
 CorrectionKind = Literal["attack_team", "attack_direction", "opponents_out_of_view", "ball", "role", "placement",
-                         "added_person", "second_last", "bodies", "body_part", "boundary"]
+                         "added_person", "second_last", "counted", "bodies", "body_part", "boundary"]
 
 
 class _Model(BaseModel):
@@ -40,6 +40,8 @@ class OffsideChoices(_Model):
     """The user's corrections of the calculation that are in effect."""
 
     second_last: str | None = None
+    #: Opponents who count for the line, or do not, by the user.
+    counted: dict[str, bool] = {}
     bodies: MeasuredBodies | None = None
     parts: list[PartChoice] = []
     boundary_x_m: float | None = None
@@ -75,6 +77,14 @@ class OffsideStatus(_Model):
 class SecondLastChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     key: str
+
+
+class CountsChange(BaseModel):
+    """Whether an opponent counts for the line: someone who left the pitch
+    without the referee's leave does, someone off it with that leave does not."""
+
+    model_config = ConfigDict(extra="forbid")
+    counts: bool
 
 
 class BodiesChange(BaseModel):

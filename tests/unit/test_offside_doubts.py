@@ -151,3 +151,20 @@ def test_a_line_put_there_by_the_user_is_not_doubted_for_what_it_replaces() -> N
     r = with_doubts(inputs, offside_result(inputs, selection, scene, None, ErrorInputs(), mine), selection, scene, None,
                     ErrorInputs(), mine)
     assert r.doubts == [] and said(r) == {"beyond": "offside", "behind": "onside"}
+
+
+def test_a_barely_seen_ball_withholds_every_verdict_only_when_the_line_is_at_it() -> None:
+    def with_faint(at, source="automatic"):
+        selection, scene = build(PEOPLE, ball=at, reading=GROUND)
+        ball = selection.ball.model_copy(update={"origin": "scan", "faint": True, "source": source})
+        selection = selection.model_copy(update={"ball": ball})
+        inputs = offside_inputs(selection, scene, MOMENT)
+        return with_doubts(inputs, offside_result(inputs, selection, scene, None, ErrorInputs()), selection, scene)
+
+    away = with_faint((70.0, 0.11, 30.0))
+    assert [(d.code, d.withholds) for d in away.doubts] == [("faint_ball", "none")] and said(away) == said(answer())
+    at_line = with_faint((95.0, 0.11, 60.0))
+    assert at_line.line.set_by == "ball" and "faint_ball" in codes(at_line, "beyond")
+    assert said(at_line)["beyond"] == "indeterminate"
+    # Once the user has said it is right, it is as good as any.
+    assert not with_faint((95.0, 0.11, 60.0), "corrected").doubts

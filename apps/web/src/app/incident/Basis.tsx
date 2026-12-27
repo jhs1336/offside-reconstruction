@@ -38,7 +38,7 @@ function parts(work: Work): readonly { readonly name: string; readonly text: str
   const b = selection?.ball ?? null;
   const how = b?.reconstruction?.method;
   const ball = b === null ? line('Ball', 'Not found', true)
-    : line('Ball', `${b.origin === 'detection' ? 'In this frame' : b.origin === 'track' ? 'From the frames around' : 'Placed by you'}${how === 'trajectory' ? ', height from its path' : how === 'contact' ? ', height from who touches it' : ''}`, !is('ball', 'done'));
+    : line('Ball', `${b.origin === 'detection' ? 'In this frame' : b.origin === 'track' ? 'From the frames around' : b.origin === 'scan' ? (b.faint && b.source === 'automatic' ? 'Barely visible, from the search' : 'From the search') : 'Placed by you'}${how === 'trajectory' ? ', height from its path' : how === 'contact' ? ', height from who touches it' : ''}`, !is('ball', 'done'));
   const settled = people.filter((p) => p.team_from === 'tracks' && !p.team_uncertain && p.team_source === 'automatic').length;
   const close = people.filter((p) => p.team_uncertain && p.team_source === 'automatic').length;
   const teams = line('Teams', people.length > 0 && found.length === 0 ? 'Set by you' : `Kits${settled ? `, ${settled} from the frames around` : ''}${close ? `, ${plural(close, 'close call')}` : ''}`, close > 0);

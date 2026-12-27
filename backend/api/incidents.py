@@ -97,15 +97,16 @@ def _candidate(request: Request, body: CreateIncidentRequest, position: int) -> 
     if touch is None:
         raise HTTPException(_UNPROCESSABLE, "That suggested touch is not in the video's scans.")
     refined = touch.refinement
-    chosen = (next((f.probability for f in refined.frames if f.frame_index == position), None)
-              if refined is not None else None)
+    frame = next((f for f in refined.frames if f.frame_index == position), None) if refined is not None else None
+    seen = frame is not None and frame.ball is not None and frame.ball_source in ("detected", "weak")
     return CandidateRecord(scan_id=body.candidate.scan_id, touch_id=touch.id,
                            suggested_frame_index=touch.frame_index, suggested_pts=touch.pts,
                            confidence=touch.confidence, kind=touch.kind, part=touch.part,
                            offset_frames=position - touch.frame_index,
                            stage1_frame_index=touch.stage1_frame_index,
                            candidate_frames=list(refined.candidates) if refined is not None else [],
-                           chosen_probability=chosen)
+                           chosen_probability=frame.probability if frame is not None else None,
+                           ball=frame.ball if seen else None, ball_source=frame.ball_source if seen else None)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

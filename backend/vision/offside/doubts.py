@@ -39,6 +39,8 @@ Each doubt ``withholds``
 ``unseen``             beyond     Most of the pitch behind the line is out of
                                   the frame: an opponent there would move it
 ``no_ball``            beyond     The ball could be nearer the goal
+``faint_ball``         all or     The ball was barely seen: nothing while the
+                       none       line is not at it, every verdict when it is
 ``no_second_last``     beyond     So could the second-last opponent
 ``own_half``           beyond     The halfway line is too close to tell
 =====================  =========  ==============================================
@@ -106,7 +108,7 @@ def _of_the_attack(selection: OffsideSelection) -> list[Doubt]:
     return out
 
 
-def _of_the_line(inputs: OffsideInputs, result: OffsideResult) -> list[Doubt]:
+def _of_the_line(inputs: OffsideInputs, result: OffsideResult, selection: OffsideSelection) -> list[Doubt]:
     """What could move the line, unless the user put it there."""
     line, ball, second, hidden = result.line, inputs.ball, inputs.second_last, inputs.hidden
     if line is not None and line.set_by == "user":
@@ -118,6 +120,11 @@ def _of_the_line(inputs: OffsideInputs, result: OffsideResult) -> list[Doubt]:
     elif ball.state is None:
         out.append(Doubt(code="no_ball_height", key="ball", withholds="all" if line is not None and line.set_by == "ball" else "beyond", text=(
             "No camera could be worked out from the pitch, so a ball in the air cannot be told from one on the ground.")))
+    if ball is not None and selection.ball is not None and selection.ball.faint and selection.ball.source == "automatic":
+        at_ball = line is not None and line.set_by == "ball"
+        out.append(Doubt(code="faint_ball", key="ball", withholds="all" if at_ball else "none", text=(
+            "The ball is barely visible in this frame, so it may be marked in the wrong place"
+            + (", and the line is drawn at it." if at_ball else "."))))
     if second is None or second.key is None:
         out.append(Doubt(code="no_second_last", withholds="beyond", text=(
             "The second-last opponent is not in view. If they were nearer the goal than the ball, so is the line.")))
@@ -164,7 +171,7 @@ def _of_the_teams(inputs: OffsideInputs, result: OffsideResult, selection: Offsi
         return out
     for person in selection.people:
         team = _other_team(person, selection)
-        if team is None:
+        if team is None or person.key in corrections.counted:
             continue
         people = [p.model_copy(update={"team": team}) if p.key == person.key else p for p in selection.people]
         other = selection.model_copy(update={"people": people})
@@ -186,7 +193,7 @@ def with_doubts(inputs: OffsideInputs, result: OffsideResult, selection: Offside
                 corrections: OffsideCorrections = OffsideCorrections()) -> OffsideResult:
     """The result (``margins.offside_result``, of the same arguments) with
     what is not settled, and without the verdicts that depend on it."""
-    general = [*_of_the_pitch(errors), *_of_the_attack(selection), *_of_the_line(inputs, result)]
+    general = [*_of_the_pitch(errors), *_of_the_attack(selection), *_of_the_line(inputs, result, selection)]
     teams = _of_the_teams(inputs, result, selection, scene, meshes, errors, corrections)
     attackers = []
     for a in result.attackers:

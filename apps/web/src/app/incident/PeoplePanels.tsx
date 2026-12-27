@@ -2,10 +2,11 @@
 import type { PersonRole } from '../../detection/detection-api';
 import { BALL_KEY } from '../../selection/selection';
 import {
-  removePerson, resetAttackDirection, resetAttackTeam, resetBall, resetBallHeight, resetOffsideRole, resetOpponentsOutOfView, resetPlacement,
+  removePerson, setReceiver, resetAttackDirection, resetAttackTeam, resetBall, resetBallHeight, resetOffsideRole, resetOpponentsOutOfView, resetPlacement,
   setAttackDirection, setAttackTeam, setBall, setOffsideRole, setOpponentsOutOfView,
   type OffsideRole, type ScenePerson,
 } from '../../selection/selection-api';
+import { setCounts } from '../../offside/offside-api';
 import type { TeamId } from '../../teams/teams-api';
 import { plural } from '../format';
 import { byNumber } from '../people';
@@ -119,12 +120,18 @@ function BallDetails({ work }: WorkProps) {
     <Who work={work} actions={<IconButton icon="move" label="Move the ball" on={tool?.id === 'ball'} onClick={() => setTool(tool?.id === 'ball' ? null : { id: 'ball' })} />}>
       <Facts rows={[
         ['It is', `${ballWords(work).toLowerCase()}${byHand ? '' : sure}`],
-        ['Found', ball.origin === 'detection' ? 'in this frame' : ball.origin === 'track' ? 'from the frames around it' : 'by you'],
+        ['Found', ball.origin === 'detection' ? 'in this frame' : ball.origin === 'track' ? 'from the frames around it' : ball.origin === 'scan' ? 'when the video was searched' : 'by you'],
       ]} />
       <div className="setting">
         <span>Height of its middle</span>
         <NumberField label="Height of the ball’s middle, metres" value={ball.height_m} max={40} disabled={people.busy} onSet={(h) => h !== null && void people.change(() => setBall(id, { height_m: h }))} />
       </div>
+      {ball.faint && ball.source === 'automatic' ? (
+        <>
+          <p className="note"><em>The ball is barely visible in this frame.</em> Check that it is marked in the right place.</p>
+          <div className="actions"><Button disabled={people.busy} onClick={() => void people.change(() => setBall(id, { image: ball.image }))}>It is right</Button></div>
+        </>
+      ) : null}
       {r?.state === 'unknown' ? <p className="note"><em>Nothing measured its height.</em> Set it, or click the grass under it.</p> : null}
       <div className="actions">
         {r !== null ? <Button onClick={() => setTool({ id: 'under' })}>Click under it</Button> : null}
@@ -217,12 +224,72 @@ export function partWords(work: Work, p: ScenePerson): string {
   if (memberOf(work, p.key)?.role === 'passer') return 'Passer';
   if (p.key === second?.key) return 'Second-last opponent';
   if (work.inputs?.opponents[0]?.key === p.key && second?.status !== 'assumed') return 'Last opponent';
+  if (work.inputs?.not_counted?.includes(p.key) || work.inputs?.off_pitch.includes(p.key)) return 'Not counted';
+  const receiver = work.selection?.receiver ?? null;
+  if (receiver?.key === p.key) return receiver.source === 'corrected' || receiver.outcome === 'received' ? 'Receiver' : 'Likely receiver';
   return '';
 }
 /** Under the heading it stands in, "opponent" goes without saying. */
 export const shortPart = (work: Work, p: ScenePerson) => partWords(work, p).replace(' opponent', '');
 export function TeamsList({ work }: WorkProps) {
   return <Sides work={work} note={(p) => (p.team_uncertain && p.team_source === 'automatic' ? <em>Check</em> : shortPart(work, p) || (memberOf(work, p.key)?.role === 'attacker' ? 'Attacker' : ''))} />;
+}
+
+/** Whom the pass was for: what the play after it says, and the user's own word. */
+function PassTo({ work }: WorkProps) {
+  const { selection, people, id, sides, nameOf } = work;
+  const r = selection?.receiver ?? null;
+  const passer = selection?.members.find((m) => m.role === 'passer')?.key ?? null;
+  if (selection === null || passer === null || sides === null) return null;
+  const mates = sides.attacking.filter((p) => p.key !== passer);
+  if (mates.length === 0) return null;
+  const mine = r?.source === 'corrected' ? r.key : null;
+  const chance = (key: string) => r?.chances.find((c) => c.key === key)?.probability ?? null;
+  const found = r?.automatic_key ?? null;
+  const why = r === null ? 'It can be told once the play has been followed.'
+    : r.outcome === 'kept' ? `${nameOf(passer)} had the ball next, so this may not be the moment of the pass.`
+      : r.outcome === 'received' ? `${nameOf(r.reached)} had the ball next.`
+        : found === null ? 'Nobody in view stands out.'
+          : `${r.outcome === 'opponent' ? `${nameOf(r.reached)} got the ball. ` : ''}By the way it was played, ${nameOf(found)} was ${r.sure ? 'most likely meant' : 'perhaps meant'}.`;
+  return (
+    <>
+      <Setting
+        label="Pass meant for"
+        value={mine ?? ''}
+        options={[['', found === null ? 'Not known' : `Found: ${nameOf(found)}, ${Math.round((r?.probability ?? 0) * 100)}%`], ...mates.map((p) => {
+          const c = chance(p.key);
+          return [p.key, c === null ? nameOf(p.key) : `${nameOf(p.key)}, ${Math.round(c * 100)}%`] as const;
+        })]}
+        disabled={people.busy}
+        onChange={(key) => void people.change(() => setReceiver(id, key === '' ? null : key))}
+        onReset={mine !== null ? () => void people.change(() => setReceiver(id, null)) : undefined}
+      />
+      <p className="note">{why} It only decides whose answer is shown first.</p>
+    </>
+  );
+}
+
+/** Whether a defending player counts for the line: Law 11 has cases the frame cannot show. */
+export function Counts({ work, p }: WorkProps & { readonly p: ScenePerson }) {
+  const { inputs, offside, people, id } = work;
+  const outside = inputs?.off_pitch.includes(p.key) ?? false;
+  const excluded = inputs?.not_counted?.includes(p.key) ?? false;
+  if (inputs == null || !(outside || excluded || work.opponents.has(p.key))) return null;
+  const mine = offside?.choices.counted?.[p.key];
+  return (
+    <>
+      <Setting
+        label="Counts for the line"
+        value={outside || excluded ? 'no' : 'yes'}
+        options={[['yes', 'Yes'], ['no', 'No']]}
+        disabled={people.busy}
+        onChange={(v) => void people.change(() => setCounts(id, p.key, v === 'yes'))}
+        onReset={mine !== undefined ? () => void people.change(() => setCounts(id, p.key, null)) : undefined}
+      />
+      {outside ? <p className="note"><em>Left out:</em> they stand outside the pitch. A defender who left it without the referee’s permission still counts, on the line they crossed.</p>
+        : excluded ? <p className="note">Left out by you. Right for someone off the pitch with the referee’s permission, or not in the game.</p> : null}
+    </>
+  );
 }
 
 const PARTS: readonly (readonly [string, string])[] = [['passer', 'Passer'], ['attacker', 'Attacker'], ['defender', 'Defender'], ['none', 'Not involved']];
@@ -266,6 +333,7 @@ export function TeamsDetails({ work }: WorkProps) {
           />
         ) : null}
         {hidden !== null && hidden.source === 'automatic' && hidden.count > 0 ? <p className="note"><em>Check:</em> the goalkeeper is taken to be out of view, nearer the goal.</p> : null}
+        <PassTo work={work} />
         {attack.team === null || attack.direction === null ? <p className="note"><em>Choose both to go on.</em></p> : null}
         {guessed.map((d) => <Alert key={d.code} title="Who attacks?"><Settle work={work} doubt={d} /></Alert>)}
       </Section>
@@ -282,6 +350,7 @@ export function TeamsDetails({ work }: WorkProps) {
             <>
               <Setting label="Team" value={p.team === null ? 'none' : String(p.team)} options={[...teams, ['none', p.class_name === 'goalkeeper' ? 'By where they stand' : 'Neither']]} disabled={people.busy} onChange={(v) => void putInTeam(work, p.key, v === 'none' ? null : (Number(v) as TeamId))} onReset={p.team_source === 'corrected' && p.origin === 'detection' ? () => void people.resetTeam(p.key) : undefined} />
               <Setting label="Part in this" value={member?.role ?? 'none'} options={PARTS} disabled={people.busy} onChange={(v) => void people.change(() => setOffsideRole(id, p.key, v === 'none' ? null : (v as OffsideRole)))} onReset={member?.source === 'corrected' ? () => void people.change(() => resetOffsideRole(id, p.key)) : undefined} />
+              <Counts work={work} p={p} />
             </>
           )}
           {member?.reason && member.source === 'automatic' && partWords(work, p) === '' && member.depth_m !== null ? <Facts rows={[['From the goal line', `${member.depth_m.toFixed(1)} m`]]} /> : null}

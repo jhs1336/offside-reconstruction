@@ -20,13 +20,16 @@ photographer or a steward whom the detector took for a player. Law 11 does
 count a defending player who has left the field without the referee's
 permission, as on the goal line or touchline, so a goalkeeper, and anyone
 the user sets as a defender, counts there too; a position beyond the goal
-line is taken to be on it.
+line is taken to be on it. One who is off it with the referee's permission,
+being treated or sent off, does not count: that cannot be seen in the frame,
+so it is the user's to say of anyone (``OffsideCorrections.counted``), in
+either direction.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
@@ -96,11 +99,12 @@ def outside_by(person: ScenePerson, selection: OffsideSelection, frame: AttackFr
     return max(out)
 
 
-def off_pitch(selection: OffsideSelection, frame: AttackFrame, goal_line_known: bool = True) -> dict[str, float]:
+def off_pitch(selection: OffsideSelection, frame: AttackFrame, goal_line_known: bool = True,
+              counted: Mapping[str, bool] = {}) -> dict[str, float]:
     """The people who would be opponents but stand off the pitch, and by how
-    much (``off_the_pitch``)."""
+    much (``off_the_pitch``); not those of whom the user said whether they count."""
     return {p.key: distance for p in selection.people if why_opponent(p, selection, frame) is not None
-            and (distance := off_the_pitch(p, selection, frame, goal_line_known)) is not None}
+            and p.key not in counted and (distance := off_the_pitch(p, selection, frame, goal_line_known)) is not None}
 
 
 def goal_side_point(body: EligibleBody, person: WorldObject, frame: AttackFrame) -> EligiblePoint:
@@ -160,9 +164,9 @@ def rank_opponents(selection: OffsideSelection, scene: WorldScene, frame: Attack
     """Every opponent in view and on the pitch, nearest the attacked goal
     line first.
     ``meshes``: the stored bodies' vertices by mesh name."""
-    found, outside = [], off_pitch(selection, frame, goal_line_known)
+    found, outside = [], off_pitch(selection, frame, goal_line_known, corrections.counted)
     for person in selection.people:
-        if person.key in outside:
+        if person.key in outside or not corrections.counted.get(person.key, True):
             continue
         reason = why_opponent(person, selection, frame)
         placed = scene.object(person.key)
@@ -217,11 +221,13 @@ def goal_side_in_view(scene: WorldScene, frame: AttackFrame, attack_x: float) ->
 
 
 def hidden_opponents(selection: OffsideSelection, scene: WorldScene, frame: AttackFrame,
-                     opponents: list[OpponentPosition]) -> HiddenOpponents:
+                     opponents: list[OpponentPosition], not_counted: Sequence[str] = ()) -> HiddenOpponents:
     """How many opponents are taken to be out of the frame, nearer the goal
-    line than everyone in view."""
+    line than everyone in view. ``not_counted``: opponents the user left out;
+    a goalkeeper among them is not out of view all the same."""
     visible = goal_in_view(scene, frame)
     keepers = [o.key for o in opponents if o.goalkeeper]
+    keepers += [p.key for p in selection.people if p.key in not_counted and p.class_name == "goalkeeper"]
     if keepers:
         automatic, reason = 0, f"the goalkeeper ({', '.join(keepers)}) is in view"
     elif visible:

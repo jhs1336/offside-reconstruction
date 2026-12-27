@@ -116,6 +116,10 @@ class CandidateRecord(_Model):
     stage1_frame_index: int | None = None
     candidate_frames: list[int] = []
     chosen_probability: float | None = None
+    #: The ball's centre in the frame chosen, and how the scan had it
+    #: (``passes.models.RefinedFrame``; one it did not see is not kept).
+    ball: tuple[float, float] | None = None
+    ball_source: Literal["detected", "weak"] | None = None
 
 
 class CandidateInput(_Model):

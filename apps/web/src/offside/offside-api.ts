@@ -103,6 +103,8 @@ export interface OffsideInputs {
   readonly opponents: readonly OpponentPosition[];
   /** People in the defending team left out for standing off the pitch. */
   readonly off_pitch: readonly string[];
+  /** Opponents the user said do not count. */
+  readonly not_counted?: readonly string[];
   readonly hidden: HiddenOpponents | null;
   readonly second_last: SecondLastOpponent | null;
   readonly ball: OffsideBall | null;
@@ -165,7 +167,7 @@ export interface Doubt {
   readonly code:
     | 'pitch_unchecked' | 'pitch_poor' | 'pitch_failed' | 'pitch_low' | 'no_ball_height'
     | 'attack_guessed' | 'attack_contested' | 'attack_passer' | 'attack_contradicted'
-    | 'team' | 'unseen' | 'no_ball' | 'no_second_last' | 'own_half';
+    | 'team' | 'unseen' | 'no_ball' | 'faint_ball' | 'no_second_last' | 'own_half';
   /** Whom it is about, or `ball`. */
   readonly key: string | null;
   /** Which verdicts are not given while it is open: all of them, an offside position, or none. */
@@ -227,6 +229,8 @@ export type MeasuredBodies = BodyApproach | 'none';
 /** The user's corrections of the calculation itself. */
 export interface OffsideChoices {
   readonly second_last: string | null;
+  /** Opponents who count for the line, or do not, by the user. */
+  readonly counted?: Readonly<Record<string, boolean>>;
   readonly bodies: MeasuredBodies | null;
   readonly parts: readonly { readonly key: string; readonly part: EligiblePart; readonly image: Point2 | null }[];
   readonly boundary_x_m: number | null;
@@ -313,6 +317,11 @@ const remove: RequestInit = { method: 'DELETE' };
 /** Name the second-last opponent (null: back to the calculated one). */
 export function setSecondLast(incidentId: string, key: string | null): Promise<SelectionStatus> {
   return requestJson<SelectionStatus>(correction(incidentId, 'second-last'), key === null ? remove : put({ key }));
+}
+
+/** Whether an opponent counts for the line (null: by where they stand). */
+export function setCounts(incidentId: string, key: string, counts: boolean | null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(correction(incidentId, `opponents/${encodeURIComponent(key)}`), counts === null ? remove : put({ counts }));
 }
 
 /** What everyone is measured on (null: the system's choice). */

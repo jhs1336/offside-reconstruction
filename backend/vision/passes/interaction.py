@@ -73,6 +73,12 @@ class PersonPose:
     track_id: int | None
     box: np.ndarray
     pose: np.ndarray | None
+    #: The detector's role for them and its score, and their clothes'
+    #: colours (``teams.colours``; ``None``: not looked at), for ``linking``.
+    class_name: str = "person"
+    score: float = 1.0
+    look: np.ndarray | None = None
+    swatch: np.ndarray | None = None
 
 
 @dataclass

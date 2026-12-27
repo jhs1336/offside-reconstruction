@@ -49,6 +49,8 @@ Every value is either the system's (`automatic`) or the user's (`corrected`). Be
 
 The API checks the user's choices only for consistency: an attacker in the defending team, or a defender in the attacking team, is warned about, not refused.
 
+**Whom the pass was for** (2026-12-26) is suggested too, from the play after the frame, and can be corrected: [pass-receiver.md](./pass-receiver.md). It is measured, unlike the rules above.
+
 ## Next steps
 
 - Label the selection of real incidents, to measure the suggestion: the passer radius, the margin, and the direction and team rules.

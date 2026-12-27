@@ -19,10 +19,11 @@ JOINTS = {"nose": (0.35, 1.6, 0), "head_top": (0.3, 1.8, 0), "neck": (0.2, 1.5, 
           "left_ankle": (-0.2, 0.1, 0), "left_heel": (-0.25, 0.05, 0), "left_big_toe": (-0.1, 0.02, 0)}
 
 
-def run(people, *, errors=ErrorInputs(), second_last=None, parts=None, boundary=None, camera=CAMERA, **options):
+def run(people, *, errors=ErrorInputs(), second_last=None, parts=None, boundary=None, camera=CAMERA, counted=None,
+        **options):
     options.setdefault("ball", (70.0, 0.11, 30.0))
     selection, scene = build(people, **options)
-    c = OffsideCorrections(second_last=second_last, parts=parts or {}, boundary_x_m=boundary, camera=camera)
+    c = OffsideCorrections(second_last=second_last, counted=counted or {}, parts=parts or {}, boundary_x_m=boundary, camera=camera)
     inputs = offside_inputs(selection, scene, MOMENT, None, c)
     return inputs, offside_result(inputs, selection, scene, None, errors, c)
 
@@ -48,6 +49,31 @@ def test_a_named_opponent_keeps_only_their_own_errors() -> None:
     a = attacker(run(people, second_last="d91")[1])
     alone = attacker(run([KEEPER, person("d91", 91.95, 1), person("a", 93, 0)])[1])
     assert a.uncertainty.sigma_m == pytest.approx(alone.uncertainty.sigma_m, abs=1e-3)
+
+
+def test_an_opponent_off_the_pitch_with_leave_does_not_count() -> None:
+    people = [*DEFENCE, person("a", 85, 0)]
+    inputs, r = run(people, counted={"d92": False})
+    assert [o.key for o in inputs.opponents] == ["keeper", "d80"] and inputs.not_counted == ["d92"]
+    assert inputs.second_last.key == "d80" and r.line.attack_x_m == 80 and attacker(r).margin_m == pytest.approx(5)
+    # The goalkeeper left out is seen: nobody else is taken to be out of view for them.
+    inputs, _ = run(people, counted={"keeper": False})
+    assert inputs.hidden.count == 0 and inputs.second_last.key == "d80"
+    # Only opponents can be left out: an attacker is measured all the same.
+    inputs, r = run(people, counted={"a": False})
+    assert inputs.not_counted == [] and attacker(r).margin_m == pytest.approx(-7)
+
+
+def test_an_opponent_who_left_the_pitch_without_leave_counts_on_the_line() -> None:
+    people = [*DEFENCE, person("gone", 108, 1), person("wide", 95, 1, z=70), person("a", 93, 0)]
+    before, _ = run(people)
+    assert before.off_pitch == ["gone", "wide"] and before.second_last.key == "d92"
+    after, r = run(people, counted={"gone": True})
+    assert after.off_pitch == ["wide"] and after.opponent("gone").attack_x_m == L
+    assert after.second_last.key == "keeper" and attacker(r).classification == "onside_position"
+    # Over the touchline: as far from the goal line as they are.
+    wide, r = run(people, counted={"wide": True})
+    assert wide.second_last.key == "wide" and r.line.attack_x_m == 95
 
 
 def test_a_name_that_is_no_opponent_now_is_not_used_and_said() -> None:

@@ -213,7 +213,7 @@ export function RoleLists({
             aria-pressed={selectedKey === BALL_KEY}
             onClick={() => onSelect(BALL_KEY)}
           >
-            <span>{ball.origin === 'detection' ? `Detected (${ball.detection_id})` : ball.origin === 'track' ? 'From the ball track' : 'Put by you'}</span>
+            <span>{ball.origin === 'detection' ? `Detected (${ball.detection_id})` : ball.origin === 'track' ? 'From the ball track' : ball.origin === 'scan' ? 'From the video search' : 'Put by you'}</span>
             <span className="selection__item-meta">
               {formatPitchPoint(ball.pitch_m)}, {ball.height_m.toFixed(2)} m up
               {ball.reconstruction?.state === 'airborne' ? ' · in the air' : ''}
@@ -389,7 +389,9 @@ export function BallInspector({
             ? `detected, ${ball.detection_id} ${ball.score?.toFixed(2) ?? ''}`
             : ball.origin === 'track'
               ? 'from the ball track (the player detection missed it)'
-              : 'put by you'}
+              : ball.origin === 'scan'
+                ? 'from the video search (the ball track missed it)'
+                : 'put by you'}
         </span>
       </h3>
       {r !== null ? <p className="selection__ball-state" data-state={r.state}>{ballHeightText(r)}</p> : null}

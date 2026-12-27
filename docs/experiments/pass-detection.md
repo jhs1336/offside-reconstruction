@@ -43,6 +43,8 @@ Each mode shows only its own tools. The confirmed frame is annotated and saved t
 3. Clicking a touch (in the list or on the strip under the timeline) goes to its recommended (most likely) contact frame. Under the timeline, the **suggested touch** panel names it, and **Contact frame candidates** shows a bar per frame of its window (how likely each is the contact frame) and lists the two to four most likely with what each shows ("right foot 0.03 body heights from the ball · ball seen · path breaks here"). The contact strip's thumbnails carry the same percentages. Over the frame, within the window: the ball in every frame (filled where detected, dashed where seen faintly, hollow where only its path puts it), the toucher's box, and a line from their nearest foot or head to the ball.
 4. The user steps through the listed frames (**Show**) and those either side, and presses **Use this frame** on the right one, or **Use the frame on screen** for any other frame of the window, then saves. A frame outside the window is not this suggestion's: the panel says so and points to Manual selection. The new incident records that it came from this suggestion: `selection_method: "automatic_candidate_confirmed"`, and `candidate` holds the scan, the touch, the frame suggested, its confidence and `offset_frames` (chosen minus suggested), and from stage 2 stage 1's frame, the frames listed and the probability given to the frame chosen. Confirmed incidents are therefore labels too: the frame model can later be checked on them. The backend fills these from the stored scan, not from the client. The confirmed frame keeps the touch it was confirmed from, so choosing another touch before saving cannot credit the wrong one.
 
+Since 2026-12-26 the touches are also linked into **passes**, each with its passer, its likely receiver and the ball's way: [pass-receiver.md](./pass-receiver.md).
+
 Picking out *the* pass the offside question is about is not attempted. That needs the offside reconstruction at every touch: for example, a forward pass with a team-mate beyond the second-last defender. It is a next step.
 
 ## Two stages: candidates, then the contact frame
@@ -342,6 +344,7 @@ After a spike, T-DEED's `SoccerNetBall_challenge1` is part of the scan, **as evi
   ```
 
 - **Every frame, from two phases.** The model is run on the even frames and on the odd frames, and the two are interleaved, so every frame gets a score and a peak can fall on any frame. As shipped (one phase), its events could only land on every second frame. Within a phase, windows of 100 model frames start every 25, and the last is aligned to the end; a frame's scores are the mean over its windows. On the even frames of `leicester_60s.mkv` this matches the spike to 7×10⁻⁸.
+- **Never less than a window** (since 2026-12-26). The network looks at 100 of its frames, 200 of the video's. A shorter stretch used to be padded with nothing, and every touch in it then scored lower: the same pass of `leicester_60s.mkv` (frame 769) got 0.99 in a scan of 351 frames and 0.35 in one of 176, and the pass before it was lost. A short stretch is now seen with the video's frames either side. That costs up to 15 s, most of it for the check of a frame chosen by hand.
 - **Streaming:** a chunk's frames at 796×448 would be 900 MB, so each phase keeps only its last 100 frames (about 210 MB) and runs a window as soon as one is full.
 - **Cost:** 0.074 s per frame for both phases on the Arc GPU (1670 frames in 123 s), against the scan's 0.34 s.
 
@@ -369,5 +372,5 @@ By eye, Leicester frames 304–328 are one player dribbling with the camera foll
    - measure the spotter: alone, added, and its frame rule against the trajectory's; fit the model with its features.
 3. **Score `test` once.**
 4. **SN-BAS:** request access, add a loader, and use it as a second test set.
-5. **Close-ups:** skip or down-weight shots where the people are huge or the ball's apparent size is implausible, if the fitted model does not already reject them.
+5. ~~**Close-ups:** skip shots where the people are huge.~~ Done 2026-12-26 ([pass-receiver.md](./pass-receiver.md#passes-from-the-scan)).
 6. **Later:** pick out the pass that matters for offside, using the reconstruction at each touch.

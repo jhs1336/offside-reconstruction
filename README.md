@@ -848,15 +848,17 @@ Details and results on the saved incidents: [`docs/experiments/final-scene.md`](
 
 - **the passer:** the player nearest the ball, within 2 m. When an opponent is about as near, it says that both went for it;
 - **the direction and the attacking team:** from the goalkeeper or the half the players are in, and from the passer;
-- **the defenders and attackers that matter:** those around the second-last opponent, each with the reason.
+- **the defenders and attackers that matter:** those around the second-last opponent, each with the reason;
+- **whom the pass was for:** from the ball's flight and everyone's movement after it, once the play was followed. It only decides whose answer is shown first.
 
-These rules are choices and have not been measured. All of them can be corrected, along with where people stand, people who were missed and the ball. Only corrections are stored (`selection.json`): the selection is made again from the latest results each time.
+The receiver is [measured](./docs/experiments/pass-receiver.md); the other rules are choices and are not. All of them can be corrected, along with where people stand, people who were missed and the ball. Only corrections are stored (`selection.json`): the selection is made again from the latest results each time.
 
 | Endpoint | What it does |
 |---|---|
 | `GET` / `DELETE /api/incidents/{id}/selection` | The selection now / drop every correction |
 | `PUT` / `DELETE /api/incidents/{id}/selection/attack/team`, `.../attack/direction` | Who attacks, and which way |
 | `PUT` / `DELETE /api/incidents/{id}/selection/members/{key}/role`, `.../placement` | A person's part (`passer`, `attacker`, `defender` or `null`), and where they stand |
+| `PUT` / `DELETE /api/incidents/{id}/selection/receiver` | Whom the pass was for: `{"key": "det_004"}` |
 | `POST /api/incidents/{id}/selection/people` | Add a person the detector missed (`DELETE .../people/{key}` removes them) |
 
 The rules are in [`docs/experiments/offside-selection.md`](./docs/experiments/offside-selection.md). The ball's routes are under [The ball in 3D](#the-ball-in-3d).
@@ -866,7 +868,7 @@ The rules are in [`docs/experiments/offside-selection.md`](./docs/experiments/of
 [`backend/vision/offside`](./backend/vision/offside) works out the offside boundary and each attacker's margin to it, at the frame the ball is played. It is a calculation of its own, separate from the 3D:
 
 - **The attack**: the selection's attacking team and direction (suggested, or chosen by the user), and one axis that always grows towards the goal attacked.
-- **The second-last opponent**: every opponent, goalkeeper included, is measured at the part of their 3D body nearest that goal line, without the arms below the armpit, and sorted. People standing off the pitch are left out unless the user sets them as defenders. When the goal and its goalkeeper are out of the frame, one opponent is assumed to be behind everyone in view; the user can correct how many.
+- **The second-last opponent**: every opponent, goalkeeper included, is measured at the part of their 3D body nearest that goal line, without the arms below the armpit, and sorted. People standing off the pitch are left out unless the user says that they count, and anyone can be left out. When the goal and its goalkeeper are out of the frame, one opponent is assumed to be behind everyone in view; the user can correct how many.
 - **The ball**: at its reconstructed height, on the same axis, and how far ahead of or behind the second-last opponent it is.
 - **The boundary**: at the ball or the second-last opponent, whichever is nearer the goal line.
 - **The margin**: for each attacker, every eligible body part against the boundary, in centimetres (positive: beyond it). The head, trunk, pelvis, legs and feet count, the arms do not.
@@ -880,6 +882,7 @@ It needs detections, a calibration and teams. Without current 3D bodies people a
 |---|---|
 | `GET /api/incidents/{id}/offside[?approach=auto\|none\|appearance\|geometric\|hybrid]` | The attack, the ranked opponents, the second-last and the ball (`inputs`); the boundary, the margins and their uncertainty (`result`); the user's `corrections` and, with any, the system's own estimate (`automatic`) |
 | `PUT` / `DELETE /api/incidents/{id}/offside/second-last` | Name the second-last opponent: `{"key": "det_003"}` |
+| `PUT` / `DELETE /api/incidents/{id}/offside/opponents/{key}` | Whether an opponent counts for the line: `{"counts": false}` for one off the pitch with the referee's permission, `true` for one who left it without |
 | `PUT` / `DELETE /api/incidents/{id}/offside/bodies` | What everyone is measured on: `{"bodies": "geometric"}`, or `"none"` |
 | `PUT` / `DELETE /api/incidents/{id}/offside/parts/{key}` | The body part a person is measured at: `{"part": "left foot"}`, with `"image": [u, v]` to mark it |
 | `PUT` / `DELETE /api/incidents/{id}/offside/boundary` | The boundary: `{"x_m": 88.2}`, or a pitch point it goes through, `{"image": [u, v]}` |
@@ -941,14 +944,16 @@ The comparison of detectors is in [`docs/experiments/ball-detection.md`](./docs/
 1. **Candidates.** Breaks in the ball's path, the feet and heads near the ball there, and the optional T-DEED ball-action spotter are weighed together into a confidence for each touch.
 2. **The contact frame.** Every frame within four of a candidate is ranked, and the most likely few are listed for you to choose from.
 
-The frame wanted is the middle one of the contact. On the three hand-labelled clips so far (31 contacts, each clip scored by a model fitted on the other two), the first choice is exact for 65% and within one frame for 97%. That is little data, and close-ups can still give false touches. A scan takes about 0.34 s a frame: 30 s of video takes about four minutes, a 45-minute half more than six hours. It can be stopped and resumed.
+The touches are then linked into **passes**: who played the ball, whether a team-mate or an opponent had it next, whom it was likely for, where the ball went, and how sure. Shots that are close-ups are not searched.
+
+The frame wanted is the middle one of the contact. On the three hand-labelled clips so far (31 contacts, each clip scored by a model fitted on the other two), the first choice is exact for 65% and within one frame for 97%. That is little data. After ten frames of the ball's flight the receiver is right for 81% of passes that arrive, on matches held out; the team-mate nearest the passer is for 30%. A scan takes about 0.34 s a frame: 30 s of video takes about four minutes, a 45-minute half more than six hours. It can be stopped and resumed.
 
 In the app this is **Find passes**. The models are fitted on, and scored against, contacts labelled by hand (**Labels** in the [developer tools](#developer-tools)).
 
 | Endpoint | What it does |
 |---|---|
 | `POST /api/videos/{video_id}/pass-scans` | Start: `{"start_pts": ..., "end_pts": ...}`, or neither for the whole video |
-| `GET /api/videos/{video_id}/pass-scans`, `.../pass-scans/{scan_id}` | The video's scans; one scan's touches so far |
+| `GET /api/videos/{video_id}/pass-scans`, `.../pass-scans/{scan_id}` | The video's scans; one scan's touches and passes so far |
 | `POST /api/videos/{video_id}/pass-scans/{scan_id}/stop`, `.../resume` | Stop it, carry on |
 
 ```powershell
@@ -960,7 +965,13 @@ uv run --no-sync python -m backend.vision.evaluation pass-detection --split vali
 uv run --no-sync python -m backend.vision.evaluation pass-detection --split valid --stage ab --spotter --fit-frames
 ```
 
-The method, the labelling rules and the measurements are in [`docs/experiments/pass-detection.md`](./docs/experiments/pass-detection.md).
+The method, the labelling rules and the measurements are in [`docs/experiments/pass-detection.md`](./docs/experiments/pass-detection.md), and those of the passes and their receivers in [`docs/experiments/pass-receiver.md`](./docs/experiments/pass-receiver.md):
+
+```powershell
+# Whom a pass was for, on SoccerNet GSR (--fit: fit it on train again); the scan's own passes
+uv run --no-sync python -m backend.vision.evaluation pass-receiver --split valid
+uv run --no-sync python -m backend.vision.evaluation pass-receiver --pipeline
+```
 
 ## Tests
 

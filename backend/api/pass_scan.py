@@ -1,5 +1,7 @@
 """Pass-scan routes: find every touch of the ball in a whole video, or in a
-stretch of it, before any incident exists (``backend.vision.passes``).
+stretch of it, before any incident exists (``backend.vision.passes``), and
+which of them are passes: who played each, whom it was likely for, and the
+ball's way there.
 
 - ``POST /api/videos/{video_id}/pass-scans`` starts a scan of the stretch
   between ``start_pts`` and ``end_pts`` (both omitted: the whole video) in
@@ -7,7 +9,7 @@ stretch of it, before any incident exists (``backend.vision.passes``).
 - ``GET /api/videos/{video_id}/pass-scans``: the video's scans, newest
   first, with their state and progress;
 - ``GET .../pass-scans/{scan_id}``: one scan with every touch found so far
-  (in time order), however far it has got;
+  (in time order) and the passes among them, however far it has got;
 - ``POST .../pass-scans/{scan_id}/stop`` stops it after the frame being
   processed (the chunks done are kept); ``POST .../resume`` carries on from
   the first chunk not done;
@@ -31,7 +33,7 @@ from dataclasses import asdict, dataclass, field
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from backend.vision.calibration.camera_tracking import ReaderFrames
-from backend.vision.passes.models import ScanChunk
+from backend.vision.passes.models import PassRecord, ScanChunk
 from backend.vision.passes.pipeline import ScanSettings, chunks, scan_chunk
 from backend.vision.passes.refine import default_frame_model
 from backend.vision.passes.scoring import default_model
@@ -269,6 +271,7 @@ def _summary(record: PassScanRecord, job: _JobView | None, scan_chunks: list[Sca
         state = "done" if record.finished_at is not None else ("failed" if job is not None and job.error else "stopped")
         progress = PassScanProgress(done_frames=done, total_frames=total)
     touches = [t for c in scan_chunks for t in c.touches]
+    passes = _passes(scan_chunks)
     first_s = last_s = None
     if entry is not None and entry.reader is not None:
         index = entry.reader.index
@@ -279,7 +282,15 @@ def _summary(record: PassScanRecord, job: _JobView | None, scan_chunks: list[Sca
                            first_time_s=first_s, last_time_s=last_s,
                            whole_video=record.request.start_pts is None and record.request.end_pts is None,
                            progress=progress, touches=len(touches), shown=sum(t.shown for t in touches),
+                           passes=None if passes is None else sum(p.shown for p in passes),
                            error=job.error if job is not None else None)
+
+
+def _passes(scan_chunks: list[ScanChunk]) -> list[PassRecord] | None:
+    """The passes of every chunk in time order; ``None`` while no chunk
+    looked for them."""
+    looked = [c.passes for c in scan_chunks if c.passes is not None]
+    return sorted((p for passes in looked for p in passes), key=lambda p: p.frame_index) if looked else None
 
 
 def _status(request: Request, record: PassScanRecord) -> PassScanStatus:
@@ -296,7 +307,9 @@ def _status(request: Request, record: PassScanRecord) -> PassScanStatus:
         entry = None
     touches = sorted((t for c in scan_chunks for t in c.touches), key=lambda t: t.contact_time)
     cuts = sorted({c for chunk in scan_chunks for c in chunk.cuts})
-    return PassScanStatus(scan=_summary(record, job, scan_chunks, entry), record=record, touches=touches, cuts=cuts)
+    return PassScanStatus(scan=_summary(record, job, scan_chunks, entry), record=record, touches=touches,
+                          passes=_passes(scan_chunks), cuts=cuts,
+                          close_ups=[tuple(s) for c in scan_chunks for s in c.close_ups])
 
 
 @router.post("/{video_id}/pass-scans", status_code=status.HTTP_202_ACCEPTED,

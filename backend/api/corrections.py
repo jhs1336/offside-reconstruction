@@ -119,8 +119,8 @@ def _of_selection(record: SelectionRecord | None) -> list:
     line = record.boundary
     return [record.attack_team, record.attack_direction, record.opponents_out_of_view, record.ball, record.bodies,
             None if line is None else (round(line.x_m, 3), line.direction),
-            _plain([record.second_last] if record.second_last is not None else []),
-            *(_plain(items) for items in (record.roles, record.placements, record.people, record.parts))]
+            *(_plain([one] if one is not None else []) for one in (record.second_last, record.receiver)),
+            *(_plain(items) for items in (record.roles, record.placements, record.people, record.parts, record.counted))]
 
 
 def _same_pitch(a: CalibrationRecord | None, b: CalibrationRecord | None) -> bool:

@@ -1,6 +1,6 @@
 /** What the answer rests on that nobody has settled, each with the shortest way to settle it. */
 import type { Doubt } from '../../offside/offside-api';
-import { setAttackTeam, setOpponentsOutOfView, setPersonTeam } from '../../selection/selection-api';
+import { setAttackTeam, setBall, setOpponentsOutOfView, setPersonTeam } from '../../selection/selection-api';
 import type { TeamId } from '../../teams/teams-api';
 import { Alert, Button } from '../ui/controls';
 import { stepIndex } from './steps';
@@ -19,6 +19,11 @@ export function Settle({ work, doubt }: WorkProps & { readonly doubt: Doubt }) {
   const act = (text: string, does: () => unknown) => <Button key={text} disabled={people.busy} onClick={() => void does()}>{text}</Button>;
   const goTo = (to: 'pitch' | 'players' | 'teams', name: string) => (step.id === to ? null : act(`Go to ${name}`, () => work.goTo(stepIndex(to))));
   const teams = [0, 1] as const;
+  const point = (text: string) => act(text, () => {
+    if (work.shown === '3d') work.setLayout({ show: 'both' });
+    work.setTool({ id: 'ball' });
+  });
+  const ball = work.selection?.ball ?? null;
   const actions = () => {
     switch (code) {
       case 'attack_guessed':
@@ -32,10 +37,9 @@ export function Settle({ work, doubt }: WorkProps & { readonly doubt: Doubt }) {
       case 'unseen':
         return [act('Nobody is there', () => people.change(() => setOpponentsOutOfView(id, 0))), act('One is there', () => people.change(() => setOpponentsOutOfView(id, 1)))];
       case 'no_ball':
-        return act('Place the ball', () => {
-          if (work.shown === '3d') work.setLayout({ show: 'both' });
-          work.setTool({ id: 'ball' });
-        });
+        return point('Place the ball');
+      case 'faint_ball':
+        return [ball !== null ? act('It is right', () => people.change(() => setBall(id, { image: ball.image }))) : null, point('Move the ball')];
       case 'no_second_last':
         return goTo('players', 'Players');
       default:

@@ -68,6 +68,40 @@ export interface TouchRecord {
   readonly spotter_score?: number | null;
 }
 
+type Box = readonly [number, number, number, number];
+/** Someone who plays a pass or may get it. Boxes are in their own frame's pixels. */
+export interface PassPerson {
+  /** When the ball is played (null: not in view then), and where they were last looked at on its way. */
+  readonly box: Box | null;
+  readonly last_box: Box;
+  readonly last_frame_index: number;
+  readonly team: 0 | 1 | null;
+  /** Their team's shirt. */
+  readonly colour: string | null;
+}
+
+/** A pass: a touch whose ball went on to someone else. */
+export interface PassRecord {
+  readonly id: string;
+  /** The touch it starts with. */
+  readonly touch_id: string;
+  readonly frame_index: number;
+  readonly time_s: number | null;
+  /** The last frame of the ball's flight that was watched. */
+  readonly end_frame_index: number;
+  readonly end_time_s: number | null;
+  /** Who had the ball next: a team-mate, one of the others, or nobody seen. */
+  readonly outcome: 'received' | 'opponent' | 'unseen';
+  readonly confidence: number;
+  readonly shown: boolean;
+  readonly passer: PassPerson;
+  /** Who got it, else whom it was most likely for. */
+  readonly receiver: PassPerson | null;
+  readonly receiver_probability: number | null;
+  /** The ball where it was seen on its way: in that frame's pixels, and in those of the frame it was played in. */
+  readonly ball: readonly { readonly frame_index: number; readonly point: readonly [number, number]; readonly at_contact: readonly [number, number] }[];
+}
+
 export type ScanState = 'running' | 'stopping' | 'stopped' | 'done' | 'failed';
 
 export interface PassScanProgress {
@@ -91,6 +125,8 @@ export interface PassScanSummary {
   readonly progress: PassScanProgress;
   readonly touches: number;
   readonly shown: number;
+  /** Likely passes (null: scanned before they were looked for). */
+  readonly passes?: number | null;
   readonly error: string | null;
 }
 
@@ -116,6 +152,8 @@ export interface PassScanStatus {
   readonly scan: PassScanSummary;
   readonly record: PassScanRecord;
   readonly touches: readonly TouchRecord[];
+  /** Null: scanned before they were looked for, or without the players. */
+  readonly passes?: readonly PassRecord[] | null;
   readonly cuts: readonly number[];
 }
 

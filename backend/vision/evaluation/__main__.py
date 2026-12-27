@@ -162,6 +162,12 @@ ball's path, and the players' feet and heads at them) against the
 contacts labelled by hand in the "Contact labels" view, on our ball track
 or the annotated ball (``pass_detection_benchmark``).
 
+    uv run python -m backend.vision.evaluation pass-receiver [--split valid|test] [--fit] [--pipeline] [--report FILE]
+
+``pass-receiver`` scores whom a pass is for (``passes.receiver``) on passes
+read from GSR's annotated tracks and ball, and with ``--pipeline`` the passes
+the video scan makes of our own detections (``receiver_benchmark``).
+
     uv run python -m backend.vision.evaluation teams [--split train|valid|test] [--boxes gt|detections]
         [--clips all|held-out|NAMES] [--variants hue,hue_value,...] [--step N] [--window N]
         [--max-distance D] [--report FILE]
@@ -298,6 +304,11 @@ def main(argv: list[str] | None = None) -> int:
     from .pass_detection_benchmark import add_arguments as _pass_arguments
 
     _pass_arguments(pdt)
+
+    rcv = sub.add_parser("pass-receiver", help="Score whom a pass is for, on SoccerNet GSR.")
+    from .receiver_benchmark import add_arguments as _receiver_arguments
+
+    _receiver_arguments(rcv)
     tst = sub.add_parser("track-start", help="Does starting a low-rated frame's calibration from the camera track help?")
     from .track_start_benchmark import add_arguments as _track_start_arguments
 
@@ -351,6 +362,10 @@ def main(argv: list[str] | None = None) -> int:
         from .pass_detection_benchmark import main as _pass_detection
 
         return _pass_detection(args)
+    if args.command == "pass-receiver":
+        from .receiver_benchmark import run as _receiver
+
+        return _receiver(args)
     if args.command == "reid-train":
         from .reid_train import main as _reid_train
 

@@ -45,6 +45,8 @@ Each opponent's position is that of the eligible point nearest the attacked goal
 
 **Off the pitch.** Someone in the defending team who stands more than 0.5 m outside the lines (beyond their position's own error) is left out and named in a warning. In two of the 17 incidents such a person changed the second-last opponent, and neither was a player: the assistant referee in f633, a seated bystander behind the goal in f1a5. Law 11 does count a defending player who has left the field without the referee's permission, as on the line, so goalkeepers, and anyone the user sets as a defender, count wherever they are; beyond the goal line they are taken to be on it.
 
+**Who counts, by the user** (2026-12-26). The frame cannot show whether someone is off the pitch with the referee's permission. So of any opponent it can be said whether they count (`PUT .../offside/opponents/{key}`): yes for one who left the pitch without permission, no for one being treated or sent off. Giving a defender no part in the selection does not do this: Law 11 counts every opponent, involved or not. A goalkeeper who does not count is still in view, so nobody else is taken to be out of the frame in their place.
+
 **Opponents out of the frame.** In 4 of the 17 incidents no goalkeeper was detected; looking at the frames, the goal was out of the picture in all four. Counting only the people in view would then name the wrong player. So when no opponent in view is a goalkeeper and the middle of the goal is not in the frame, one is assumed to be behind everyone in view, and the last opponent in view becomes the second-last. The result is marked `assumed`, with a warning, and the user can set 0, 1 or 2. When the goal *is* in the frame nobody is assumed.
 
 ## The ball
@@ -222,5 +224,5 @@ The eligible points and the chosen one were drawn over the frame for the first t
 - The sources are taken as independent of each other, and the errors as linear and normal.
 - The corrections were not measured: whether a person places a part or the line better than the calculation, and by how much worse when not, is not known here. The marked part's uncertainty is an assumption.
 - A wrong class or team changes the answer. An official on the pitch detected as a player of the defending team counts as an opponent until their role is corrected.
-- A defender who really has slid off the pitch is left out until the user sets them as a defender.
+- A defender who really has slid off the pitch is left out until the user says that they count.
 - One goalkeeper out of view is the usual case, not a certain one. An outfield defender out of view cannot be seen; less than half the pitch behind the second-last opponent being in the frame gives a warning when nobody is assumed out of view.

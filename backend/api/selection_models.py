@@ -77,6 +77,22 @@ class SecondLastCorrection(_Model):
     direction: AttackDirection
 
 
+class CountedCorrection(_Model):
+    """Whether an opponent counts for the line (Law 11: one who left the pitch
+    without the referee's permission does, one off it with that does not)."""
+
+    key: str
+    box: BoundingBox | None = None
+    counts: bool
+
+
+class ReceiverCorrection(_Model):
+    """Whom the pass was for."""
+
+    key: str
+    box: BoundingBox | None = None
+
+
 class PartCorrection(_Model):
     """The body part a person is measured at."""
 
@@ -116,8 +132,10 @@ class SelectionRecord(_Model):
     placements: list[PlacementCorrection] = []
     ball: BallCorrection | None = None
     people: list[AddedPerson] = []
+    receiver: ReceiverCorrection | None = None
     #: Corrections of the offside calculation (``api.offside``).
     second_last: SecondLastCorrection | None = None
+    counted: list[CountedCorrection] = []
     bodies: MeasuredBodies | None = None
     parts: list[PartCorrection] = []
     boundary: BoundaryCorrection | None = None
@@ -162,6 +180,10 @@ class SelectionStatus(_Model):
 
 class RoleChange(_Model):
     role: OffsideRole | None
+
+
+class ReceiverChange(_Model):
+    key: str
 
 
 class AttackTeamChange(_Model):

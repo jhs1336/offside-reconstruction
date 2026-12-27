@@ -208,3 +208,115 @@ def test_the_ball_track_stands_in_for_a_ball_the_detector_missed(client: TestCli
     # A height set by the user keeps the track's ball.
     raised = client.put(f"{base}/selection/ball", json={"height_m": 1.5}).json()["selection"]["ball"]
     assert raised["origin"] == "track" and raised["source"] == "corrected" and raised["height_m"] == 1.5
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_the_scans_ball_is_the_last_to_be_asked(client: TestClient) -> None:  # noqa: F811
+    from backend.api.ball_tracking_models import BallTrackRecord, BallTrackRequest
+    from backend.api.incident_models import CandidateRecord
+    from backend.api.incident_store import now_utc
+    from backend.api.main import app
+    from backend.vision.ball.models import BallDetection, BallDetectorInfo, BallFrameDetections, BallTrack, BallTrackPoint
+
+    base, body = _ready(client)
+    store = app.state.incident_store
+    incident_id = base.split("/")[3]
+    frame_index = store.get_calibration(incident_id).frame.frame_index
+    record = store.get(incident_id)
+
+    def ball(source: str, score: float | None = None, point: str | None = None):
+        candidate = CandidateRecord(scan_id="scan_x", touch_id="t1", suggested_frame_index=frame_index, confidence=0.9,
+                                    kind="pass", ball=(236.0, 139.0), ball_source=source)
+        path = store._folder(incident_id) / "incident.json"
+        path.write_text(record.model_copy(update={"candidate": candidate}).model_dump_json(), encoding="utf-8")
+        if score is not None:
+            seen = BallDetection(x=237, y=139, width=6, height=6, confidence=score, frame_index=frame_index)
+            points = [BallTrackPoint(frame_index=frame_index, x=200, y=120, source=point, uncertainty_px=150,
+                                     reliability=0.5)] if point else []
+            track = BallTrack(created_at=now_utc(), detector=BallDetectorInfo(name="x", keep_threshold=0.05), tracker={},
+                              first_frame_index=frame_index, last_frame_index=frame_index, fps=25.0, points=points,
+                              segments=[], frames=[BallFrameDetections(frame_index=frame_index, image_size=(320, 180),
+                                                                       detections=[seen])])
+            store.save_ball_track(BallTrackRecord(incident_id=incident_id, created_at=now_utc(), video_id="vid_x",
+                                                  request=BallTrackRequest(video_id="vid_x"),
+                                                  incident_frame_index=frame_index, result=track))
+        return client.get(f"{base}/selection").json()["selection"]["ball"]
+
+    assert ball("weak") is None  # nothing to check it against yet
+    clear = ball("detected")
+    assert clear["origin"] == "scan" and clear["image"] == [236.0, 139.0] and not clear["faint"]
+    assert ball("weak", 0.1) is None  # too faint to go by
+    barely = ball("weak", 0.28, "predicted")
+    assert barely["origin"] == "scan" and barely["faint"] and barely["size_px"] == 6.0
+    assert ball("weak", 0.28, "flow")["origin"] == "track"
+    # The user says it is right.
+    ball("weak", 0.28, "predicted")
+    kept = client.put(f"{base}/selection/ball", json={"image": [236.0, 139.0]}).json()["selection"]["ball"]
+    assert kept["origin"] == "scan" and kept["source"] == "corrected"
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_whom_the_pass_was_for(client: TestClient) -> None:  # noqa: F811
+    """The ball rolls from one blue player to another in the frames after the
+    incident's; everyone stands still."""
+    from backend.api.ball_tracking_models import BallTrackRecord, BallTrackRequest
+    from backend.api.incident_store import now_utc
+    from backend.api.main import app
+    from backend.api.player_tracking_models import PlayerTrackRecord, PlayerTrackRequest
+    from backend.vision.ball.models import BallDetection, BallDetectorInfo, BallFrameDetections, BallTrack, BallTrackPoint
+    from backend.vision.tracking.models import PlayerTracking, TrackerInfo, TrackObservation
+
+    base, body = _ready(client)
+    people = _people(body)
+    blue = people["det_004"]["team"]
+    mates = sorted((k for k, p in people.items() if p["team"] == blue), key=lambda k: people[k]["box"]["x_min"])
+    passer, meant = mates[0], mates[-1]
+    client.put(f"{base}/selection/members/{passer}/role", json={"role": "passer"})
+    assert client.get(f"{base}/selection").json()["selection"]["receiver"] is None  # nothing was followed yet
+
+    store, now = app.state.incident_store, now_utc()
+    incident_id = base.split("/")[3]
+    found = store.get_detections(incident_id).result
+    detections = found.detections
+    first = store.get_calibration(incident_id).frame.frame_index
+    frames = range(first, first + 21)
+    at = {f: {"frame_index": f, "pts": f, "time_s": f / 25} for f in frames}
+    feet = lambda k: ((people[k]["box"]["x_min"] + people[k]["box"]["x_max"]) / 2, people[k]["box"]["y_max"])  # noqa: E731
+    (x0, y0), (x1, y1) = feet(passer), feet(meant)
+
+    def ball(f: int) -> BallDetection:
+        share = (f - first) / 20
+        return BallDetection(x=x0 + share * (x1 - x0), y=y0 + share * (y1 - y0), width=5, height=5, confidence=0.9, **at[f])
+
+    store.save_player_tracks(PlayerTrackRecord(
+        incident_id=incident_id, created_at=now, video_id="vid_x", request=PlayerTrackRequest(video_id="vid_x"),
+        incident_frame_index=first, result=PlayerTracking(
+            created_at=now, tracker=TrackerInfo(name="botsort", settings={}), detector=found.detector,
+            width=320, height=240, frames=[], tracks=[], elapsed_s=0,
+            observations=[TrackObservation(track_id=i, detection=d, **at[f]) for f in frames for i, d in enumerate(detections)])))
+    store.save_ball_track(BallTrackRecord(
+        incident_id=incident_id, created_at=now, video_id="vid_x", request=BallTrackRequest(video_id="vid_x"),
+        incident_frame_index=first, result=BallTrack(
+            created_at=now, detector=BallDetectorInfo(name="x", keep_threshold=0.1), tracker={}, fps=25.0, segments=[],
+            first_frame_index=first, last_frame_index=frames[-1],
+            points=[BallTrackPoint(x=ball(f).x, y=ball(f).y, source="detected", uncertainty_px=1, reliability=1,
+                                   detection=ball(f), **at[f]) for f in frames],
+            frames=[BallFrameDetections(image_size=(320, 240), detections=[ball(f)], **at[f]) for f in frames])))
+    r = client.get(f"{base}/selection").json()["selection"]["receiver"]
+    assert (r["key"], r["source"], r["automatic_key"]) == (meant, "automatic", meant), r
+    assert r["chances"][0]["key"] == meant and r["probability"] == r["chances"][0]["probability"] and r["watched_s"] == 0.8
+
+    # The user's own word replaces it, and what the system says is kept beside it.
+    other = next(k for k in mates if k not in (passer, meant))
+    r = client.put(f"{base}/selection/receiver", json={"key": other}).json()["selection"]["receiver"]
+    assert (r["key"], r["source"], r["automatic_key"]) == (other, "corrected", meant)
+    # Kept for the same person when everyone is detected again.
+    client.post(f"{base}/detection")
+    assert client.get(f"{base}/selection").json()["selection"]["receiver"]["key"] == other
+    for wrong, code in ((passer, 409), ("det_000", 409), ("det_099", 404)):
+        assert client.put(f"{base}/selection/receiver", json={"key": wrong}).status_code == code
+    # Someone who plays the ball themselves did not get it.
+    client.put(f"{base}/selection/members/{other}/role", json={"role": "passer"})
+    assert client.get(f"{base}/selection").json()["selection"]["receiver"]["source"] == "automatic"
+    client.put(f"{base}/selection/members/{passer}/role", json={"role": "passer"})
+    assert client.delete(f"{base}/selection/receiver").json()["selection"]["receiver"]["key"] == meant

@@ -29,6 +29,8 @@ Corrections (stored in ``selection.json``; each route returns the new
   and its height above the pitch (``{"image": [u, v], "height_m": 2.1}``)
   or the pitch point under it clicked in the image (``"under_image"``);
   ``DELETE .../selection/ball/height`` goes back to the system's height;
+- ``PUT``/``DELETE .../selection/receiver``: whom the pass was for (``{"key":
+  "det_004"}``), in place of the system's suggestion (``api.receivers``);
 - ``POST .../selection/people`` adds a person the detector missed where
   the user clicked their feet; ``PUT .../people/{key}/team`` and
   ``DELETE .../people/{key}``;
@@ -70,6 +72,8 @@ from backend.vision.ground_positions.models import GroundPosition
 from backend.vision.selection import (
     ELIGIBLE_CLASSES,
     Corrections,
+    OffsideSelection,
+    ReceiverSuggestion,
     SceneBall,
     SceneCamera,
     ScenePerson,
@@ -84,12 +88,14 @@ from .body_windows import CAMERA_AGREEMENT_PX, MATCH_IOU, camera_disagreement, m
 from .calibration_models import CalibrationRecord
 from .camera_tracking_models import CameraTrackRecord
 from .detection_models import DetectionRecord
-from .ground_position_models import FrameGroundRecord, TrackGroundRecord
+from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
 from .ground_positions import projector_of
+from .incident_models import CandidateRecord
 from .incident_store import (
     BALL_TRACK_NAME,
     CAMERA_TRACK_NAME,
     PLAYER_TRACKS_NAME,
+    TRACK_POSES_NAME,
     TRACK_POSITIONS_NAME,
     TRACK_TEAMS_NAME,
     IncidentNotFoundError,
@@ -107,6 +113,8 @@ from .selection_models import (
     PersonTeamChange,
     PlacementChange,
     PlacementCorrection,
+    ReceiverChange,
+    ReceiverCorrection,
     RoleChange,
     RoleCorrection,
     SelectionInputs,
@@ -114,6 +122,7 @@ from .selection_models import (
     SelectionStatus,
 )
 from .player_tracking_models import PlayerTrackRecord
+from .receivers import predict, suggestion
 from .team_models import FrameTeamRecord, TrackTeamRecord
 
 router = APIRouter(tags=["selection"])
@@ -128,6 +137,11 @@ MANUAL_PREFIX = "man_"
 #: The ball track's point at the incident frame within this (px) of the
 #: selection's ball (or three of its sigmas) is the same ball.
 BALL_MATCH_PX = 20.0
+#: A ball the scan saw only faintly is taken when the detector scores it at
+#: least this in the incident frame too. On 15 annotated clips the ten like
+#: that were all within 30 px of the ball, against 76% of all 25 faint ones
+#: (docs/experiments/pass-receiver.md).
+FAINT_BALL_SCORE = 0.2
 
 
 def _store(request: Request) -> IncidentStore:
@@ -204,6 +218,8 @@ class Context:
     lost: int
     people: list[Detection]
     balls: list[Detection]
+    #: The suggestion the frame was chosen from, if it was.
+    candidate: CandidateRecord | None = None
     #: The tracks around the incident, when they are of this shot (``None``:
     #: none, or not usable: ``track_note`` says why).
     camera_track: CameraTrackRecord | None = None
@@ -214,6 +230,10 @@ class Context:
     #: It needs no camera, so not that the tracks are of this shot's pitch.
     settled_teams: dict[str, TrackTeam] = field(default_factory=dict)
     track_teams: TrackTeamRecord | None = None
+    #: The player tracks, whatever pitch their camera is of, and their
+    #: keypoints: whom the pass was for is read in the image.
+    tracks: PlayerTrackRecord | None = None
+    track_poses: TrackPoseRecord | None = None
     track_note: str | None = None
     #: What ``track_note`` is about (``pipeline`` says what to do about it):
     #: the calibration has no full camera; the track does not reach the
@@ -235,7 +255,7 @@ class Context:
 def _context(store: IncidentStore, incident_id: str) -> Context | str:
     """Everything the selection is made from, or why it cannot be made."""
     try:
-        store.get(incident_id)
+        incident = store.get(incident_id)
     except IncidentNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown incident id.") from None
     detections = _get(store.get_detections, incident_id)
@@ -262,13 +282,23 @@ def _context(store: IncidentStore, incident_id: str) -> Context | str:
         second = found[0] if found else None
     elif second is not None and second.key not in added:
         second = None
-    record = record.model_copy(update={"roles": roles, "placements": placements, "parts": parts, "second_last": second})
+    counted, lost_counted = _carry([c for c in record.counted if c.box is not None], people)
+    counted += [c for c in record.counted if c.box is None and c.key in added]
+    receiver, lost_receiver = record.receiver, 0
+    if receiver is not None and receiver.box is not None:
+        found, lost_receiver = _carry([receiver], people)
+        receiver = found[0] if found else None
+    elif receiver is not None and receiver.key not in added:
+        receiver = None
+    record = record.model_copy(update={"roles": roles, "placements": placements, "parts": parts, "second_last": second,
+                                       "counted": counted, "receiver": receiver})
     teams = _get(store.get_frame_teams, incident_id)
     ground = _get(store.get_ground_positions, incident_id)
     ctx = Context(incident_id=incident_id, detections=detections, calibration=calibration,
                   projector=projector_of(calibration), teams=teams if _teams_current(teams, detections) else None,
                   ground=ground if _ground_usable(ground, detections, calibration) else None, record=record,
-                  stored=stored is not None, lost=lost_roles + lost_placements + lost_parts + lost_second, people=people, balls=balls)
+                  stored=stored is not None, lost=lost_roles + lost_placements + lost_parts + lost_second + lost_counted
+                  + lost_receiver, people=people, balls=balls, candidate=incident.candidate)
     _add_tracks(store, ctx)
     return ctx
 
@@ -303,6 +333,8 @@ def _add_tracks(store: IncidentStore, ctx: Context) -> None:
     tracks = _track_record(store, ctx.incident_id, PLAYER_TRACKS_NAME, store.get_player_tracks)
     if tracks is not None and tracks.incident_frame_index == frame_index:
         _settle_teams(store, ctx, tracks)
+        ctx.tracks = tracks
+        ctx.track_poses = _track_record(store, ctx.incident_id, TRACK_POSES_NAME, store.get_track_poses)
     camera = _track_record(store, ctx.incident_id, CAMERA_TRACK_NAME, store.get_camera_track)
     if camera is None or camera.track.status != "ok" or camera.track.position_m is None:
         return
@@ -515,18 +547,53 @@ def _ball(ctx: Context, image, size_px: float | None = None, height_m: float | N
 def _automatic_ball(ctx: Context) -> SceneBall | None:
     """The detector's ball in the incident frame; when it found none, the
     ball track's point there (its detector looks at three frames and sees
-    small, moving balls the person detector misses)."""
+    small, moving balls the person detector misses); when that has none either,
+    where the scan that suggested the frame saw it."""
     if not ctx.balls:
         bt = ctx.ball_track
         point = bt.result.at(bt.incident_frame_index) if bt is not None else None
         if point is None or point.source == "predicted":
-            return None
+            return _scan_ball(ctx)
         size = point.detection.size if point.detection is not None else point.size
         return _ball(ctx, (point.x, point.y), size, origin="track", score=point.reliability)
     d = ctx.balls[0]
     centre = ((d.box.x_min + d.box.x_max) / 2, (d.box.y_min + d.box.y_max) / 2)
     size = ((d.box.x_max - d.box.x_min) + (d.box.y_max - d.box.y_min)) / 2
     return _ball(ctx, centre, size, origin="detection", detection_id=d.id, score=d.confidence)
+
+
+def _scan_ball(ctx: Context) -> SceneBall | None:
+    c, bt = ctx.candidate, ctx.ball_track
+    if c is None or c.ball is None:
+        return None
+    if c.ball_source == "detected":
+        return _ball(ctx, c.ball, origin="scan")
+    frame = next((f for f in bt.result.frames if f.frame_index == bt.incident_frame_index), None) if bt is not None else None
+    here = min(frame.detections if frame is not None else (), default=None,
+               key=lambda d: math.hypot(d.x - c.ball[0], d.y - c.ball[1]))
+    if here is None or math.hypot(here.x - c.ball[0], here.y - c.ball[1]) > here.size or here.confidence < FAINT_BALL_SCORE:
+        return None
+    return _ball(ctx, c.ball, here.size, origin="scan", score=here.confidence, faint=True)
+
+
+def _can_receive(selection: OffsideSelection, key: str) -> bool:
+    """Whether the pass can have been for them: a team-mate of the passer."""
+    person = next((p for p in selection.people if p.key == key), None)
+    return (person is not None and key not in selection.keys("passer") and selection.attack.team is not None
+            and person.team == selection.attack.team)
+
+
+def _receiver(ctx: Context, selection: OffsideSelection) -> ReceiverSuggestion | None:
+    """Whom the pass was for: the user's choice while it still fits the
+    attack, beside what the play around the frame says."""
+    chosen = ctx.record.receiver.key if ctx.record.receiver is not None else None
+    if chosen is not None and not _can_receive(selection, chosen):
+        chosen = None
+    passer, found = next(iter(selection.keys("passer")), None), None
+    if passer is not None and ctx.tracks is not None and ctx.ball_track is not None:
+        found = predict(selection, passer, ctx.tracks, _tracks_at(ctx.tracks, ctx.people), ctx.ball_track, ctx.track_poses)
+    fps = ctx.ball_track.result.fps if ctx.ball_track is not None else 25.0
+    return suggestion(selection, found, 1 / fps, chosen)
 
 
 def _status(ctx: Context) -> SelectionStatus:
@@ -545,7 +612,7 @@ def _status(ctx: Context) -> SelectionStatus:
         c = ctx.record.ball
         same = automatic is not None and tuple(c.image) == tuple(automatic.image)
         ball = _ball(ctx, c.image, automatic.size_px if same else None, c.height_m, c.under_image,
-                     origin=automatic.origin if same else "clicked",
+                     origin=automatic.origin if same else "clicked", faint=same and automatic.faint,
                      detection_id=automatic.detection_id if same else None,
                      score=automatic.score if same else None, source="corrected")
         if ball is None:
@@ -557,6 +624,7 @@ def _status(ctx: Context) -> SelectionStatus:
                         automatic_ball=automatic if ctx.record.ball is not None else None,
                         camera=_camera(ctx.calibration), kits=ctx.teams.result.teams if ctx.teams else (),
                         corrections=corrections, warnings=warnings, pitch=ctx.calibration.pitch)
+    selection = selection.model_copy(update={"receiver": _receiver(ctx, selection)})
     inputs = SelectionInputs(
         detections_created_at=ctx.detections.created_at, detections_corrected_at=ctx.detections.corrected_at,
         teams_created_at=ctx.teams.created_at if ctx.teams else None,
@@ -764,6 +832,25 @@ def reset_ball_height(incident_id: str, request: Request) -> SelectionStatus:
     return _save(store, ctx, ball=c.model_copy(update={"height_m": None, "under_image": None}))
 
 
+@router.put("/api/incidents/{incident_id}/selection/receiver")
+def set_receiver(incident_id: str, change: ReceiverChange, request: Request) -> SelectionStatus:
+    store = _store(request)
+    ctx = _ready(store, incident_id)
+    person = _person(ctx, change.key)
+    if not _can_receive(_status(ctx).selection, change.key):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{change.key} is not a team-mate of the passer: set their team, "
+                                                      "or who attacks, first.")
+    return _save(store, ctx, receiver=ReceiverCorrection(
+        key=change.key, box=person.box if isinstance(person, Detection) else None))
+
+
+@router.delete("/api/incidents/{incident_id}/selection/receiver")
+def reset_receiver(incident_id: str, request: Request) -> SelectionStatus:
+    """Back to the system's suggestion."""
+    store = _store(request)
+    return _save(store, _ready(store, incident_id), receiver=None)
+
+
 @router.post("/api/incidents/{incident_id}/selection/people")
 def add_person(incident_id: str, person: PersonInput, request: Request) -> SelectionStatus:
     """A person the detector missed, standing where the user clicked."""
@@ -794,8 +881,10 @@ def remove_person(incident_id: str, key: str, request: Request) -> SelectionStat
     ctx = _ready(store, incident_id)
     if not any(p.key == key for p in ctx.record.people):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No person {key} added by hand.")
-    second = ctx.record.second_last
+    second, receiver = ctx.record.second_last, ctx.record.receiver
     return _save(store, ctx, people=[p for p in ctx.record.people if p.key != key],
                  roles=[c for c in ctx.record.roles if c.key != key],
                  parts=[c for c in ctx.record.parts if c.key != key],
+                 counted=[c for c in ctx.record.counted if c.key != key],
+                 receiver=None if receiver is not None and receiver.key == key else receiver,
                  second_last=None if second is not None and second.key == key else second)

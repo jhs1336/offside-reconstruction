@@ -133,6 +133,8 @@ def test_scan_finds_the_kick_and_makes_an_incident(client: TestClient) -> None:
     assert incident["candidate"]["candidate_frames"] == refined["candidates"]
     by_frame = {f["frame_index"]: f["probability"] for f in refined["frames"]}
     assert incident["candidate"]["chosen_probability"] == by_frame.get(chosen)
+    where = {f["frame_index"]: f["ball"] for f in refined["frames"]}
+    assert incident["candidate"]["ball"] == where.get(chosen) and incident["candidate"]["ball_source"] == "detected"
     bad = client.post("/api/incidents", json={"video_id": video_id, "pts": pts[5],
                                               "candidate": {"scan_id": scan_id, "touch_id": "t999"}})
     assert bad.status_code == 422
