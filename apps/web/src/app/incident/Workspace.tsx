@@ -11,6 +11,7 @@ import { go, type StepId } from '../route';
 import { Alert, Button, Check, IconButton, Menu, MenuItem, Select, Tips, Working } from '../ui/controls';
 import { Icon } from '../ui/Icon';
 import { ActivityBar } from './ActivityBar';
+import { Asks } from './Asks';
 import { BodiesDetails, BodiesList } from './BodiesPanels';
 import { footagePicture, saveData, savePicture, saveProject, saveReport } from './export';
 import { Flight, FlyButton } from './Flight';
@@ -205,19 +206,20 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
   };
 
   // --- keys -----------------------------------------------------------------
-  const { setView } = work;
+  const { setView, asking, setAsking } = work;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.target as Element).closest?.('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
-      // One thing at a time: the tool in hand first, then back out of what the 3D is closer to.
+      // One thing at a time: the tool in hand first, then what is open over the pictures, then back out of what the 3D is closer to.
       if (e.key === 'Escape' && tool !== null) setTool(null);
+      else if (e.key === 'Escape' && asking && !result) setAsking(false);
       else if (e.key === 'Escape' && shown !== 'footage' && !result) world.current?.back();
       const v = VIEWS[Number(e.key) - 1];
       if (v && shown !== 'footage') setView(v.id);
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, [shown, tool, result, setTool, setView]);
+  }, [shown, tool, asking, result, setTool, setAsking, setView]);
 
   // --- what the project is called ---------------------------------------------
   const [called, setCalled] = useState<string | null>(null);
@@ -346,7 +348,10 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
         <div className="tools">
           <IconButton icon="left" label={display.left ? 'Hide the left bar' : 'Show the left bar'} on={display.left} onClick={() => show({ left: !display.left })} />
           <LayoutSwitch layout={layout} onLayout={setLayout} shown={shown} ready={work.has3d} />
-          <IconButton icon="right" label={display.right ? 'Hide the right bar' : 'Show the right bar'} on={display.right} onClick={() => show({ right: !display.right })} />
+          <div>
+            <Asks work={work} goToFrame={video.status === 'ready' ? m.goTo : undefined} />
+            <IconButton icon="right" label={display.right ? 'Hide the right bar' : 'Show the right bar'} on={display.right} onClick={() => show({ right: !display.right })} />
+          </div>
         </div>
         <div className="pictures">
           <Panes
@@ -384,15 +389,6 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
         {moment && incident !== null ? (
           video.status === 'ready' ? (
             <MomentDetails moment={m} chosenFrame={chosenFrame} note={incident.annotations.note} onNote={saveNote} onUse={() => void takeFrame()} busy={starting}>
-              {work.suggestedMoment !== null ? (
-                <Alert title="Is this the frame?">
-                  <p>{work.plan?.stages[0].reason}</p>
-                  <div className="actions">
-                    <Button onClick={() => m.goTo(work.suggestedMoment!.frame_index)}>Go to it</Button>
-                    <Button kind="quiet" onClick={work.keepMoment}>Mine is right</Button>
-                  </div>
-                </Alert>
-              ) : null}
               {video.verification?.status === 'mismatch' ? <Alert title="The video file has changed"><p>{video.verification.messages.join(' ')} The saved frame is still used.</p></Alert> : null}
             </MomentDetails>
           ) : (

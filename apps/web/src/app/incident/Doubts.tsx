@@ -3,7 +3,6 @@ import type { AttackerMargin, Doubt } from '../../offside/offside-api';
 import { confirmFound, setAttackTeam, setBall, setOpponentsOutOfView, setPersonTeam } from '../../selection/selection-api';
 import type { TeamId } from '../../teams/teams-api';
 import { Alert, Button } from '../ui/controls';
-import type { Check } from './quality';
 import { stepIndex } from './steps';
 import type { Work, WorkProps } from './work';
 
@@ -82,10 +81,11 @@ export function Settle({ work, doubt }: WorkProps & { readonly doubt: Doubt }) {
 }
 
 /** What to say about one attacker's answer: why it has no verdict, else what to look at all the same. */
-function openFor(work: Work, a: AttackerMargin): readonly Doubt[] {
+export function openFor(work: Work, a: AttackerMargin): readonly Doubt[] {
   const of = a.doubts ?? [];
   // Another defender out of view only moves the line nearer the goal: whoever is behind it stays behind it.
-  const stands = (d: Doubt) => d.withholds === 'none' && !(d.code === 'unseen_more' && a.classification === 'onside_position');
+  // A ball that is hard to see, but does not decide it, is only asked about (`Asks`).
+  const stands = (d: Doubt) => d.withholds === 'none' && d.code !== 'faint_ball' && !(d.code === 'unseen_more' && a.classification === 'onside_position');
   return of.length > 0 ? of : (work.result?.doubts ?? []).filter(stands);
 }
 
@@ -102,57 +102,4 @@ export function Doubts({ work, a }: WorkProps & { readonly a: AttackerMargin }) 
       </Alert>
     </section>
   );
-}
-
-/** At most this many are asked at once: the ones that matter most. */
-const ASKED = 3;
-/** Asked by a doubt already, with its own buttons. */
-const ASKS: Readonly<Record<string, Check['what']>> = { pitch_low: 'pitch', unseen_more: 'unseen', faint_ball: 'ball' };
-
-/** What the user can see for themselves, each confirmed with a press or put right. */
-export function Confirmables({ work, checks }: WorkProps & { readonly checks: readonly Check[] }) {
-  const { id, people } = work;
-  const ball = work.selection?.ball ?? null;
-  const hidden = work.inputs?.hidden?.count ?? 0;
-  const confirm = ({ what, key }: Check) => people.change(() => (
-    what === 'ball' ? setBall(id, { image: ball!.image }) : what === 'unseen' ? setOpponentsOutOfView(id, hidden) : confirmFound(id, what, key)));
-  const other = ({ what, key }: Check): readonly [string, () => unknown] | null => {
-    switch (what) {
-      case 'pitch': return ['Go to Pitch', () => work.goTo(stepIndex('pitch'))];
-      case 'everyone': return ['Go to Players', () => work.goTo(stepIndex('players'))];
-      case 'ball': return ['Move the ball', () => moveBall(work)];
-      case 'unseen': return hidden < 2 ? ['Count another defender', () => people.change(() => setOpponentsOutOfView(id, hidden + 1))] : null;
-      case 'person': return [work.step.id === 'teams' ? 'Show them' : 'Go to Teams', () => {
-        work.pick(key!);
-        if (work.step.id !== 'teams') work.goTo(stepIndex('teams'));
-      }];
-    }
-  };
-  const tip = (c: Check) => (c.score != null ? `Raises the score to ${c.score}` : c.narrows ? 'Makes the ± smaller' : 'Settles this question');
-  return (
-    <ul className="doubts">
-      {checks.map((c) => {
-        const instead = other(c);
-        return (
-          <li key={`${c.what} ${c.key ?? ''}`}>
-            <p>{work.say(c.text)}</p>
-            <div className="actions">
-              <Button disabled={people.busy} tip={tip(c)} onClick={() => void confirm(c)}>Confirm</Button>
-              {instead !== null ? <Button kind="quiet" disabled={people.busy} onClick={() => void instead[1]()}>{instead[0]}</Button> : null}
-            </div>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-/** What could change this answer and the user can see. */
-export function Checks({ work, a }: WorkProps & { readonly a: AttackerMargin }) {
-  const { quality } = work;
-  if (quality === null || quality.about !== a.key) return null;
-  const asked = new Set(openFor(work, a).map((d) => ASKS[d.code]));
-  const checks = (quality.checks ?? []).filter((c) => !asked.has(c.what)).slice(0, ASKED);
-  if (checks.length === 0) return null;
-  return <section className="section"><Alert title="Is this right?"><Confirmables work={work} checks={checks} /></Alert></section>;
 }

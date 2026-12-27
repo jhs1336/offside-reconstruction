@@ -2,7 +2,7 @@
 import type { PersonRole } from '../../detection/detection-api';
 import { BALL_KEY } from '../../selection/selection';
 import {
-  confirmFound, removePerson, setReceiver, takeBack, resetAttackDirection, resetAttackTeam, resetBall, resetBallHeight, resetOffsideRole, resetOpponentsOutOfView, resetPlacement,
+  removePerson, setReceiver, resetAttackDirection, resetAttackTeam, resetBall, resetBallHeight, resetOffsideRole, resetOpponentsOutOfView, resetPlacement,
   setAttackDirection, setAttackTeam, setBall, setOffsideRole, setOpponentsOutOfView,
   type OffsideRole, type ScenePerson,
 } from '../../selection/selection-api';
@@ -11,7 +11,7 @@ import type { TeamId } from '../../teams/teams-api';
 import { plural } from '../format';
 import { byNumber } from '../people';
 import { Alert, Button, Facts, IconButton, NameField, NumberField, Section, Setting } from '../ui/controls';
-import { ballConfirmed, Confirmables, moveBall, putInTeam, Settle, unseenConfirmed } from './Doubts';
+import { putInTeam, Settle, unseenConfirmed } from './Doubts';
 import { FromAbove, PeopleRows, Sides, Who } from './parts';
 import { PART_LABEL, stageIn } from './plan';
 import { Running } from './Running';
@@ -127,10 +127,7 @@ function BallDetails({ work }: WorkProps) {
         <NumberField label="Height of the ball’s middle, metres" value={ball.height_m} max={40} disabled={people.busy} onSet={(h) => h !== null && void people.change(() => setBall(id, { height_m: h }))} />
       </div>
       {ball.faint && ball.source === 'automatic' ? (
-        <>
-          <p className="note"><em>The ball is barely visible in this frame.</em> Check that it is marked in the right place.</p>
-          <div className="actions"><Button disabled={people.busy} onClick={() => void people.change(() => setBall(id, { image: ball.image }))}>It is right</Button></div>
-        </>
+        <p className="note"><em>The ball is barely visible in this frame.</em> Check that it is marked in the right place.</p>
       ) : null}
       {r?.state === 'unknown' ? <p className="note"><em>Nothing measured its height.</em> Set it, or click the grass under it.</p> : null}
       <div className="actions">
@@ -139,46 +136,6 @@ function BallDetails({ work }: WorkProps) {
         {ball.source === 'corrected' ? <Button kind="quiet" disabled={people.busy} onClick={() => void people.change(() => resetBall(id))}>{selection?.automatic_ball ? 'Back to where it was found' : 'Take it away'}</Button> : null}
       </div>
     </Who>
-  );
-}
-
-/** Whether everyone and the ball were found, said by the user where they can see it. */
-function Found({ work }: WorkProps) {
-  const { selection, people, id } = work;
-  if (selection === null || selection.people.length === 0) return null;
-  const { ball } = selection;
-  const everyone = people.status?.confirmed?.everyone === 'said';
-  const theBall = ballConfirmed(work);
-  const undo = (does: () => ReturnType<typeof takeBack>) => <Button kind="quiet" disabled={people.busy} onClick={() => void people.change(does)}>Undo confirmation</Button>;
-  return (
-    <Section title="Is everyone found?">
-      <ul className="doubts">
-        <li>
-          <p>{everyone ? 'Confirmed by you: every player you can see has a label.' : 'Every player you can see has a label with their number, or GK. Add anyone who has none.'}</p>
-          <div className="actions">
-            {everyone ? undo(() => takeBack(id, 'everyone')) : (
-              <>
-                <Button disabled={people.busy} onClick={() => void people.change(() => confirmFound(id, 'everyone'))}>Confirm everyone</Button>
-                <Button kind="quiet" onClick={() => work.setTool({ id: 'add' })}>Add someone</Button>
-              </>
-            )}
-          </div>
-        </li>
-        {ball !== null && (ball.source === 'automatic' || theBall) ? (
-          <li>
-            <p>{theBall ? 'Confirmed by you: the ball is where it was found.' : 'The ball’s ring is on the ball.'}</p>
-            <div className="actions">
-              {theBall ? undo(() => resetBall(id)) : (
-                <>
-                  <Button disabled={people.busy} onClick={() => void people.change(() => setBall(id, { image: ball.image }))}>Confirm ball</Button>
-                  <Button kind="quiet" onClick={() => moveBall(work)}>Move the ball</Button>
-                </>
-              )}
-            </div>
-          </li>
-        ) : null}
-      </ul>
-    </Section>
   );
 }
 
@@ -191,7 +148,6 @@ export function PlayersDetails({ work }: WorkProps) {
   return (
     <>
       <Errors work={work} />
-      <Found work={work} />
       {work.noFeet ? (
         <Section>
           <Alert title="Their feet could not be found">
@@ -278,25 +234,11 @@ const closeCall = (p: ScenePerson) => p.team_uncertain && p.team_source === 'aut
 const decides = (work: Work, key: string) =>
   [...(work.quality?.checks ?? []), ...(work.quality?.raises ?? [])].some((c) => c.what === 'person' && c.key === key) || (work.result?.attackers ?? []).some((a) => (a.doubts ?? []).some((d) => d.code === 'team' && d.key === key));
 
-/** Whether someone is who the app takes them for, asked only where it matters. */
+/** Whether someone is who the app takes them for. Where it matters, `Asks` asks it. */
 function Sure({ work, p }: WorkProps & { readonly p: ScenePerson }) {
-  const { people, id } = work;
-  if (p.confirmed === 'said') {
-    return (
-      <>
-        <p className="note">Confirmed by you.</p>
-        <div className="actions"><Button kind="quiet" disabled={people.busy} onClick={() => void people.change(() => takeBack(id, 'person', p.key))}>Undo confirmation</Button></div>
-      </>
-    );
-  }
-  const matters = p.team_source === 'automatic' && decides(work, p.key);
+  const matters = p.team_source === 'automatic' && p.confirmed !== 'said' && decides(work, p.key);
   if (!closeCall(p) && !matters) return null;
-  return (
-    <>
-      <p className="note"><em>Check:</em> {closeCall(p) ? 'their kit is nearly as close to the other team’s.' : 'it is not certain that this is a player in this team.'}{matters ? ' The offside line depends on it.' : ''}</p>
-      {matters ? <div className="actions"><Button disabled={people.busy} onClick={() => void people.change(() => confirmFound(id, 'person', p.key))}>{p.team === null ? 'Confirm neither team' : `Confirm ${work.teamName(p.team)}`}</Button></div> : null}
-    </>
-  );
+  return <p className="note"><em>Check:</em> {closeCall(p) ? 'their kit is nearly as close to the other team’s.' : 'it is not certain that this is a player in this team.'}{matters ? ' The offside line depends on it.' : ''}</p>;
 }
 
 export function TeamsList({ work }: WorkProps) {
@@ -368,11 +310,8 @@ export function TeamsDetails({ work }: WorkProps) {
   const member = p === null ? null : memberOf(work, p.key);
   const hidden = inputs?.hidden ?? null;
   const teams = [['0', work.teamName(0)], ['1', work.teamName(1)]] as const;
-  /** Who attacks is a guess, or a close call: pressing the right team settles it. */
-  const guessed = attack.team_source === 'automatic' ? (work.result?.doubts ?? []).filter((d) => d.code.startsWith('attack_')) : [];
-  /** Who is asked about in the Offside step can be confirmed here too, whoever is picked. */
-  const asked = [...(work.quality?.raises ?? []), ...(work.quality?.checks ?? [])]
-    .filter((c, i, all) => c.what === 'person' && c.key !== p?.key && all.findIndex((x) => x.what === c.what && x.key === c.key) === i).slice(0, 3);
+  /** What the goalkeeper says against it. A mere guess is asked about over the pictures (`Asks`). */
+  const contradicted = attack.team_source === 'automatic' ? (work.result?.doubts ?? []).filter((d) => d.code === 'attack_contradicted') : [];
   return (
     <>
       <Errors work={work} />
@@ -411,9 +350,8 @@ export function TeamsDetails({ work }: WorkProps) {
         ) : unseenConfirmed(work) ? <p className="note">Confirmed by you.</p> : null}
         <PassTo work={work} />
         {attack.team === null || attack.direction === null ? <p className="note"><em>Choose both to go on.</em></p> : null}
-        {guessed.map((d) => <Alert key={d.code} title="Who attacks?"><Settle work={work} doubt={d} /></Alert>)}
+        {contradicted.map((d) => <Alert key={d.code} title="Who attacks?"><Settle work={work} doubt={d} /></Alert>)}
       </Section>
-      {asked.length > 0 ? <Section title="Is this right?"><Confirmables work={work} checks={asked} /></Section> : null}
       {p !== null && work.current !== BALL_KEY ? (
         <Who work={work}>
           <Sure work={work} p={p} />

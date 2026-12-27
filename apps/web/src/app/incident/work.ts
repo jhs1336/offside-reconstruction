@@ -190,12 +190,19 @@ export function useWork(id: string, routeStep: StepId | null) {
   if (attacker !== null && chosen === attacker.key && lastAttacker !== chosen) setLastAttacker(chosen);
 
   const [tool, setTool] = useState<Tool | null>(null);
+  /** What there is to confirm is open. With a tool in the hand it makes way, and comes back after it. */
+  const [asking, setAskingOnly] = useState(false);
+  const setAsking = useCallback((on: boolean) => {
+    if (on) setTool(null);
+    setAskingOnly(on);
+  }, []);
   /** The Pitch step's footage without what is drawn on it, to see the paint underneath. */
   const [linesHidden, setLinesHidden] = useState(false);
   const [onStep, setOnStep] = useState(step.id);
   if (onStep !== step.id) {
     setOnStep(step.id);
     setTool(null);
+    setAskingOnly(false);
     setHover(null);
     setLit(null);
     setLinesHidden(false);
@@ -368,6 +375,8 @@ export function useWork(id: string, routeStep: StepId | null) {
     teamName: (team: TeamId | null) => (team === null ? 'Nobody' : teams.nameOf(team)),
     current, person: current === null ? null : (byKey.get(current) ?? null), attacker, others, pick, hover, setHover, lit, setLit,
     tool, setTool,
+    asking: asking && tool === null,
+    setAsking,
     linesHidden,
     hideLines: (hide: boolean) => {
       // What is picked stays in sight: to hide everything, nothing is.

@@ -342,7 +342,28 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 /* The pictures */
 .main { display: grid; grid-template-rows: 42px minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .main--plain { grid-template-rows: minmax(0, 1fr) auto; }
-.tools { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; }
+.tools { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; padding: 0 8px; }
+.tools > .icon { justify-self: start; }
+.tools > div:last-child { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+/* What there is to confirm, dropping over the pictures */
+.asks { position: relative; }
+.asks__button { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 7px 0 11px; border: 0; border-radius: var(--radius); background: none; color: var(--dim); font-weight: 550; white-space: nowrap; transition: background 0.12s; }
+.asks__button:hover, .asks__button[aria-expanded='true'] { background: var(--raised); color: var(--text); }
+.asks__button[data-left] { background: rgb(255 207 112 / 14%); color: var(--warn); }
+.asks__button[data-left]:is(:hover, [aria-expanded='true']) { background: rgb(255 207 112 / 24%); }
+.asks__button b { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: #241a00; font-size: 11.5px; font-weight: 700; line-height: 18px; text-align: center; }
+.asks__button .svg { width: 14px; height: 14px; }
+.asks__button .svg:last-child { transition: transform 0.15s; }
+.asks__button[aria-expanded='true'] .svg:last-child { transform: rotate(180deg); }
+.asks__panel { position: absolute; z-index: 40; top: calc(100% + 6px); right: 0; overflow: auto; width: 300px; max-width: calc(100vw - 48px); max-height: min(60vh, 460px); padding: 12px 14px; border-radius: 9px; background: #26282c; box-shadow: 0 0 0 1px rgb(255 255 255 / 11%), 0 14px 34px rgb(0 0 0 / 50%); scrollbar-color: #45494f transparent; scrollbar-width: thin; text-wrap: pretty; }
+.asks__panel .button:not(.button--quiet) { background: var(--on); }
+.asks__panel .button:not(.button--quiet):hover:enabled { background: #4f545b; }
+.asks__panel > * + * { margin-top: 10px; }
+.asks__said li { display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--dim); }
+.doubts + .asks__said { padding-top: 8px; border-top: 1px solid var(--rule); }
+.asks__said .svg { color: var(--good); }
+.asks__said span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.asks__said .button { height: 24px; margin-right: -8px; padding: 0 8px; font-size: 12px; }
 .pictures { position: relative; min-height: 0; background: var(--bg); }
 .empty { display: grid; place-content: center; height: 100%; }
 .empty > * { width: min(440px, 80vw); }
@@ -565,6 +586,10 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
   .app, .app[data-left], .app[data-right], .app[data-left][data-right] { grid-template-columns: minmax(0, 1fr); }
   .side { grid-column: 1; }
   .side--right { grid-row: 4; }
+  /* What there is to confirm goes under the pictures' own buttons where they do not fit side by side. */
+  .main:not(.main--plain) { grid-template-rows: auto 60vh auto; }
+  .tools { display: flex; flex-wrap: wrap; justify-content: space-between; padding-block: 5px; }
+  .tools > div:last-child { margin-left: auto; }
   .process button { gap: 0; padding: 0 4px; font-size: 0; }
   .process [data-state] [aria-current] { gap: 6px; font-size: 13px; }
   .frames ol { grid-auto-columns: 74px; overflow-x: auto; }

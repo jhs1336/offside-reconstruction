@@ -1,10 +1,9 @@
 /** Everything the answer was made from, and whatever it had to do without. */
 import type { ReactNode } from 'react';
 import { bodyPeople } from '../../bodies/bodies-api';
-import { resetBall, resetOpponentsOutOfView, takeBack } from '../../selection/selection-api';
 import { plural } from '../format';
 import { Button, Facts, Fold } from '../ui/controls';
-import { ballConfirmed, Confirmables, unseenConfirmed } from './Doubts';
+import { asksOf } from './Asks';
 import { stageIn, type StageId } from './plan';
 import { weakest, type Quality, type QualityStage } from './quality';
 import { warningsIn } from './warnings';
@@ -82,19 +81,9 @@ export function Basis({ work }: WorkProps) {
   return <Rests work={work} />;
 }
 function Rests({ work }: WorkProps) {
-  const { quality, people } = work;
-  const { id } = work;
-  /** What was confirmed, and how to take it back. */
-  const said: readonly (readonly [string, () => ReturnType<typeof takeBack>])[] = [
-    ...(people.status?.confirmed?.pitch === 'said' ? [['The pitch', () => takeBack(id, 'pitch')] as const] : []),
-    ...(people.status?.confirmed?.everyone === 'said' ? [['Everyone has a label', () => takeBack(id, 'everyone')] as const] : []),
-    ...(ballConfirmed(work) ? [['The ball', () => resetBall(id)] as const] : []),
-    ...(unseenConfirmed(work) ? [['Defenders out of the picture', () => resetOpponentsOutOfView(id)] as const] : []),
-    ...(work.selection?.people ?? []).filter((p) => p.confirmed === 'said').map((p) => [`${work.nameOf(p.key)}${p.team === null ? '' : `, ${work.teamName(p.team)}`}`, () => takeBack(id, 'person', p.key)] as const),
-  ];
+  const { quality } = work;
   // Two at most, and only what is a good part of it.
   const lowered = (quality?.losses ?? []).filter((x) => x.share >= 0.15).slice(0, 2);
-  const raises = (quality?.raises ?? []).slice(0, 3);
   const all = parts(work);
   const short = all.filter((p) => p.short).length;
   const warnings = warningsIn(work.plan);
@@ -106,14 +95,11 @@ function Rests({ work }: WorkProps) {
       <Fold title="Reconstruction quality" aside={aside}>
         <Facts rows={all.map((p) => [p.name, value(p)] as const)} />
         {lowered.length > 0 ? <p className="note"><em>What lowers it most:</em> {lowered.map((x) => `${work.say(x.text)}.`).join(' ')}</p> : null}
-        {raises.length > 0 ? (
+        {asksOf(work).open.length > 0 ? (
           <>
-            <p className="note"><em>Confirm what you can see is right to raise it:</em></p>
-            <Confirmables work={work} checks={raises} />
+            <p className="note"><em>Confirm what you can see is right to raise it.</em></p>
+            <div className="actions"><Button onClick={() => work.setAsking(true)}>Show what to confirm</Button></div>
           </>
-        ) : null}
-        {said.length > 0 ? (
-          <Facts rows={said.map(([name, undo]) => [`Confirmed: ${name}`, <Button key={name} kind="quiet" disabled={people.busy} onClick={() => void people.change(undo)}>Undo</Button>] as const)} />
         ) : null}
         {work.improvement !== null ? (
           <>

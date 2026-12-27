@@ -263,6 +263,17 @@ function open(hash: string) {
   return render(<App />);
 }
 const right = () => screen.getByRole('complementary', { name: 'Details' });
+/** What there is to confirm, dropped open over the pictures. */
+const asks = () => within(screen.getByRole('group', { name: 'To confirm' }));
+const openAsks = async (left: number) => {
+  fireEvent.click(await screen.findByRole('button', { name: `Confirm: ${left} to look at` }));
+  return asks();
+};
+const asked = (text: string | RegExp) => within(asks().getByText(text).closest('li')!);
+const press = async (find: () => HTMLElement) => {
+  await waitFor(() => expect(find()).toBeEnabled());
+  fireEvent.click(find());
+};
 
 describe('when something does not work', () => {
   const jobThat = (error: string): [number, unknown] => [202, { ...JOB, state: 'failed', error }];
@@ -333,37 +344,34 @@ describe('when something does not work', () => {
     expect(calls.some((c) => c.startsWith('GET ~/quality?about=det_001'))).toBe(true);
   });
   const judged = (...checks: object[]) => ({ incident_id: ID, about: 'det_001', verdict: 'enough', score: 60, level: 'fair', reasons: [], losses: [], stages: [], checks });
-  it('what the app doubts and the user can see is confirmed beside the answer', async () => {
+  it('what the app doubts and the user can see is confirmed over the pictures, not in the side bar', async () => {
     quality = judged(
       { what: 'person', key: 'det_002', text: 'det_002 is a player in Team B.', narrows: false }, { what: 'unseen', key: null, text: 'Only the goalkeeper is out of the picture, nearer the goal.', narrows: false },
       { what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false }, { what: 'everyone', key: null, text: 'Every defending player in the picture is marked.', narrows: false },
     );
     open(`#/incident/${ID}/offside`);
-    const item = async (text: string) => within((await within(right()).findByText(text)).closest('li')!);
     // Three at most, by name.
-    const person = await item('Player 3 is a player in Red.');
-    expect(within(right()).queryByText(/Every defending player/)).not.toBeInTheDocument();
-    fireEvent.click(person.getByRole('button', { name: 'Confirm' }));
+    await openAsks(3);
+    expect(asks().queryByText(/Every defending player/)).not.toBeInTheDocument();
+    expect(right()).not.toHaveTextContent('Player 3 is a player in Red.');
+    await press(() => asked('Player 3 is a player in Red.').getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(confirmed).toEqual(['person det_002']));
-    // It can be taken back where it says what the answer rests on.
-    expect(await within(right()).findByText('Confirmed: Player 3, Red')).toBeInTheDocument();
-    fireEvent.click(within(right()).getByRole('button', { name: 'Undo' }));
+    // It can be taken back in the same place.
+    await asks().findByText('Player 3, Red');
+    await press(() => asked('Player 3, Red').getByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(calls.some((c) => c.startsWith('DELETE ~/selection/confirmed/person'))).toBe(true));
-    const unseen = await item('Only the goalkeeper is out of the picture, nearer the goal.');
-    await waitFor(() => expect(unseen.getByRole('button', { name: 'Confirm' })).toBeEnabled());
-    fireEvent.click(unseen.getByRole('button', { name: 'Confirm' }));
+    await press(() => asked('Only the goalkeeper is out of the picture, nearer the goal.').getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(calls).toContain('PUT ~/selection/opponents-out-of-view'));
-    const pitch = await item('The drawn lines sit on the painted ones.');
-    await waitFor(() => expect(pitch.getByRole('button', { name: 'Go to Pitch' })).toBeEnabled());
-    fireEvent.click(pitch.getByRole('button', { name: 'Go to Pitch' }));
+    await press(() => asked('The drawn lines sit on the painted ones.').getByRole('button', { name: 'Go to Pitch' }));
     await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/pitch`));
+    expect(screen.queryByRole('group', { name: 'To confirm' })).not.toBeInTheDocument();
   });
   it('nothing is asked twice, nor about anyone else’s answer', async () => {
     quality = judged({ what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false });
     have.offside = offsideStatus({ result: { ...RESULT, attackers: [attackerMargin('det_001', 0.9, { classification: 'offside_position' })], doubts: [about('pitch_low', 'The pitch is uncertain.', { withholds: 'none' })] as never } });
     const { unmount } = open(`#/incident/${ID}/offside`);
     await waitFor(() => expect(right()).toHaveTextContent('Reconstruction quality60 of 100'));
-    expect(right()).not.toHaveTextContent('Is this right?');
+    expect(screen.queryByRole('button', { name: /^Confirm: / })).not.toBeInTheDocument();
     fireEvent.click(within(right()).getByRole('button', { name: 'Confirm pitch' }));
     await waitFor(() => expect(confirmed).toEqual(['pitch']));
     unmount();
@@ -371,7 +379,7 @@ describe('when something does not work', () => {
     quality = { ...judged({ what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false }), about: 'det_000' };
     open(`#/incident/${ID}/offside`);
     await waitFor(() => expect(right()).toHaveTextContent('Reconstruction quality60 of 100'));
-    expect(right()).not.toHaveTextContent('Is this right?');
+    expect(screen.queryByRole('button', { name: /^Confirm: / })).not.toBeInTheDocument();
   });
   it('a pitch in doubt is confirmed in its step, and only there', async () => {
     doubtful.pitch = true;
@@ -395,58 +403,95 @@ describe('when something does not work', () => {
     fireEvent.click(within(right()).getByRole('button', { name: 'Confirm pitch' }));
     await waitFor(() => expect(confirmed).toEqual(['pitch']));
   });
-  it('that everyone is found, and the ball, is confirmed in Players', async () => {
+  it('that everyone is found, and the ball, is confirmed over the pictures in Players', async () => {
     open(`#/incident/${ID}/players`);
-    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Confirm everyone' })).toBeEnabled());
-    fireEvent.click(within(right()).getByRole('button', { name: 'Confirm everyone' }));
+    await openAsks(2);
+    expect(within(right()).queryByRole('button', { name: /confirm/i })).not.toBeInTheDocument();
+    await press(() => asked(/^Every player you can see has a label/).getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(confirmed).toEqual(['everyone']));
-    expect(await within(right()).findByText(/^Confirmed by you: every player you can see has a label/)).toBeInTheDocument();
-    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Undo confirmation' })).toBeEnabled());
-    fireEvent.click(within(right()).getByRole('button', { name: 'Undo confirmation' }));
-    expect(await within(right()).findByRole('button', { name: 'Confirm everyone' })).toBeInTheDocument();
-    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Confirm ball' })).toBeEnabled());
-    fireEvent.click(within(right()).getByRole('button', { name: 'Confirm ball' }));
+    await asks().findByText('Everyone has a label');
+    await press(() => asked('Everyone has a label').getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(confirmed).toEqual([]));
+    await asks().findByText(/^Every player you can see has a label/);
+    await press(() => asked('The ball’s ring is on the ball.').getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(calls).toContain('PUT ~/selection/ball'));
   });
-  it('who is on which team, and who is out of the picture, is confirmed in Teams', async () => {
+  it('what there is to confirm makes way for a tool, comes back after it, and closes with Esc', async () => {
+    open(`#/incident/${ID}/players`);
+    await openAsks(2);
+    await press(() => asked(/^Every player you can see has a label/).getByRole('button', { name: 'Add someone' }));
+    expect(right()).toHaveAttribute('data-tool', 'add');
+    expect(screen.queryByRole('group', { name: 'To confirm' })).not.toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(right()).not.toHaveAttribute('data-tool');
+    expect(screen.getByRole('group', { name: 'To confirm' })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: 'To confirm' })).not.toBeInTheDocument();
+  });
+  it('who is on which team is confirmed over the pictures in Teams, who is out of the picture under its setting', async () => {
     quality = { ...judged(), raises: [{ what: 'person', key: 'det_002', text: 'det_002 is a player in Team B.', narrows: false, score: 64 }] };
     open(`#/incident/${ID}/teams`);
-    const item = within((await within(right()).findByText('Player 3 is a player in Red.')).closest('li')!);
-    fireEvent.click(item.getByRole('button', { name: 'Show them' }));
-    // Picked, it is asked where everything else about them is.
-    fireEvent.click(await within(right()).findByRole('button', { name: 'Confirm Red' }));
+    await openAsks(1);
+    await press(() => asked('Player 3 is a player in Red.').getByRole('button', { name: 'Show them' }));
+    expect(await within(right()).findByText(/The offside line depends on it\./)).toBeInTheDocument();
+    await press(() => asked('Player 3 is a player in Red.').getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(confirmed).toEqual(['person det_002']));
-    await waitFor(() => expect(within(right()).getByRole('button', { name: /^Confirm (none|only the goalkeeper)$/ })).toBeEnabled());
-    fireEvent.click(within(right()).getByRole('button', { name: /^Confirm (none|only the goalkeeper)$/ }));
+    expect(await screen.findByRole('button', { name: 'Confirmed' })).toBeInTheDocument();
+    await press(() => within(right()).getByRole('button', { name: /^Confirm (none|only the goalkeeper)$/ }));
     await waitFor(() => expect(calls).toContain('PUT ~/selection/opponents-out-of-view'));
   });
-  it('what lowers the score can be confirmed right there, also when nothing is asked beside the answer', async () => {
+  it('who attacks is settled over the pictures in Teams while it is a guess', async () => {
+    have.offside = offsideStatus({ result: { ...RESULT, doubts: [about('attack_contested', 'det_000 and det_002 are about as near the ball.', { key: 'det_000' })] as never } });
+    open(`#/incident/${ID}/teams`);
+    await openAsks(1);
+    expect(right()).not.toHaveTextContent('about as near the ball');
+    await press(() => asked('Player 1 and Player 3 are about as near the ball.').getByRole('button', { name: 'Red attacks' }));
+    await waitFor(() => expect(calls).toContain('PUT ~/selection/attack/team'));
+  });
+  it('whether the chosen frame is right is asked over the pictures too', async () => {
+    have = { ...have, video: true, suggested: { frame_index: 310, offset: -2, scan_id: 'scan_1', touch_id: 't1', confidence: 0.9 }, stages: { moment: { state: 'improvable', reason: 'The ball is touched 2 frames earlier.' } } };
+    open(`#/incident/${ID}/moment`);
+    await openAsks(1);
+    expect(right()).not.toHaveTextContent('Is this the frame?');
+    await press(() => asked('The ball is touched 2 frames earlier.').getByRole('button', { name: 'Mine is right' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'To confirm' })).not.toBeInTheDocument());
+    await waitFor(() => expect(workspace).toMatchObject({ moment_kept: true }));
+  });
+  it('what lowers the score leads to what can be confirmed', async () => {
     quality = {
       ...judged(), losses: [{ stage: 'pitch', share: 0.6, code: 'pitch', text: 'The pitch lines are not certain', key: null }],
       raises: [{ what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false, score: 64 }],
     };
     open(`#/incident/${ID}/offside`);
-    const item = within((await within(right()).findByText('The drawn lines sit on the painted ones.')).closest('li')!);
-    expect(right()).not.toHaveTextContent('Is this right?');
-    expect(item.getByRole('button', { name: 'Go to Pitch' })).toBeInTheDocument();
-    fireEvent.click(item.getByRole('button', { name: 'Confirm' }));
+    fireEvent.click(await within(right()).findByRole('button', { name: 'Show what to confirm' }));
+    expect(asked('The drawn lines sit on the painted ones.').getByRole('button', { name: 'Go to Pitch' })).toBeInTheDocument();
+    await press(() => asked('The drawn lines sit on the painted ones.').getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(confirmed).toEqual(['pitch']));
-    expect(await within(right()).findByText('Confirmed: The pitch')).toBeInTheDocument();
+    expect(await asks().findByText('The pitch')).toBeInTheDocument();
   });
-  it('a close call between the teams is confirmed only where the line depends on it', async () => {
+  it('a close call between the teams is asked about only where the line depends on it', async () => {
     doubtful.team = true;
     const { unmount } = open(`#/incident/${ID}/teams`);
     const pick = async () => fireEvent.click(await within(screen.getByRole('complementary', { name: 'Teams' })).findByRole('button', { name: /Player 3/ }));
     await pick();
     expect(right()).toHaveTextContent('their kit is nearly as close to the other team’s.');
-    expect(within(right()).queryByRole('button', { name: 'Confirm Red' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Confirm: / })).not.toBeInTheDocument();
     unmount();
     quality = judged({ what: 'person', key: 'det_002', text: 'det_002 is a player in Team B.', narrows: false });
     open(`#/incident/${ID}/teams`);
     await pick();
-    fireEvent.click(await within(right()).findByRole('button', { name: 'Confirm Red' }));
-    expect(await within(right()).findByText('Confirmed by you.')).toBeInTheDocument();
+    await openAsks(1);
+    await press(() => asked('Player 3 is a player in Red.').getByRole('button', { name: 'Confirm' }));
+    expect(await asks().findByText('Player 3, Red')).toBeInTheDocument();
     expect(right()).not.toHaveTextContent('nearly as close');
+  });
+  it('a ball that is hard to see but does not decide the line is asked about over the pictures', async () => {
+    have.offside = offsideStatus({ result: { ...RESULT, attackers: [attackerMargin('det_001', 0.9, { classification: 'offside_position' })], doubts: [about('faint_ball', 'The ball is barely visible in this frame.', { withholds: 'none' })] as never } });
+    open(`#/incident/${ID}/offside`);
+    await openAsks(1);
+    expect(right()).not.toHaveTextContent('Worth a look');
+    await press(() => asked(/barely visible/).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(calls).toContain('PUT ~/selection/ball'));
   });
   it('a missing ball can be placed right beside the answer that lacks it', async () => {
     have.offside = doubted(about('no_ball', 'The ball was not found.', { key: 'ball', withholds: 'beyond' }));
