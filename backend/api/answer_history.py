@@ -365,8 +365,7 @@ def get_history(incident_id: str, request: Request) -> list[PastAnswer]:
 
     get_offside(incident_id, request)
     state = request.app.state
-    return state.answer_history.list(incident_id, answers.inputs_version(state.incident_store, incident_id, "auto",
-                                                                         "image"),
+    return state.answer_history.list(incident_id, answers.current_version(request.app, incident_id),
                                      taken(state.incident_store, incident_id))
 
 

@@ -28,7 +28,9 @@ import type { FlightKind } from './flight-path';
 import { useFlight } from './use-flight';
 import { useFollow } from './use-follow';
 import { bodySeconds, useIncident } from './use-incident';
+import { getQuality } from './quality';
 import { usePitch } from './use-pitch';
+import { useRead } from './use-read';
 import { useReferees } from './use-referees';
 import { useWorkspace } from './use-workspace';
 import { VIEWS, type View } from './views';
@@ -314,6 +316,14 @@ export function useWork(id: string, routeStep: StepId | null) {
     pitch: calibration && stageIn(plan, 'pitch')?.state === 'improvable' ? (stageIn(plan, 'pitch')?.reason ?? undefined) : undefined,
   };
 
+  // --- how good the reconstruction is ---------------------------------------------
+  const offside = scene?.offside ?? null;
+  const about = attacker?.key ?? null;
+  const settledAnswer = offside !== null && !data.scene.busy && !data.people.busy && data.bodies.stale === null;
+  /** Judged again with every answer; what could be confirmed is for whoever is looked at. */
+  const judging = useMemo(() => ({ offside, about, plan }), [offside, about, plan]);
+  const { value: quality } = useRead(judging, settledAnswer && plan !== null && (step.id === 'teams' || step.id === 'offside') ? (signal) => getQuality(id, about, signal) : null);
+
   const skipBodies = (skip: boolean) => {
     keepProgress((k) => ({ ...k, confirmed: skip ? 5 : k.confirmed, skippedBodies: skip, flights: skip && k.confirmed < 5 ? ['offside'] : k.flights }));
     if (skip) goTo(5);
@@ -330,7 +340,11 @@ export function useWork(id: string, routeStep: StepId | null) {
     /** The backend's sentences, with everyone's and both teams' names in place of its own. */
     say: (text: string) =>
       sentence(text.replace(/\b(det|man)_\d+\b/g, (key) => nameOf(key)).replace(/\bTeam ([AB])\b/g, (_, t: string) => teams.nameOf(t === 'A' ? 0 : 1)).replace(/\(system: /g, '(found: ')),
-    keepMoment: () => keepProgress((k) => ({ ...k, momentKept: true })),
+    /** The ± then no longer allows for the other frame: worked out again once the backend knows. */
+    keepMoment: () => {
+      keepProgress((k) => ({ ...k, momentKept: true }));
+      void saved.flush().then(data.scene.reload);
+    },
     /** Make whatever is missing or out of date, in order, then the bodies if that changed what they rest on. */
     improve: () => {
       if (improvement?.id === 'pitch') goTo(stepIndex('pitch'));
@@ -342,6 +356,7 @@ export function useWork(id: string, routeStep: StepId | null) {
     step, at, open, loaded, progress, staleFrom,
     stateOf: (i: number) => stateOf(i, open, staleFrom),
     goTo, goOn,
+    quality,
     pitch, map, seen, side, dimensions, width, height,
     noBodies,
     /** Measure everyone where they stand. Bodies that are out of date are left out of it until they are made again. */
@@ -371,7 +386,7 @@ export function useWork(id: string, routeStep: StepId | null) {
       setView(view.id === 'camera' ? 'behind' : view.id);
       flights.fly();
     },
-    scene3d: scene, meshes, offside: scene?.offside ?? null, inputs, result, line, line3d, silhouettes, plane, mapPeople,
+    scene3d: scene, meshes, offside, inputs, result, line, line3d, silhouettes, plane, mapPeople,
     /** Rebuild the bodies, as soon as nothing they rest on is still being made. */
     rebuild: (approach: BodyApproach, who: BodyPeople = 'all') => setQueued({ approach, who, frames: bodyFrames, ifNeeded: false }),
     queued: queued !== null,

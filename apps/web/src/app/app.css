@@ -220,6 +220,11 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .facts div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .facts dt { color: var(--dim); }
 .facts dd { text-align: right; overflow-wrap: anywhere; }
+.score { display: inline-block; min-width: 22px; margin-left: 9px; color: var(--good); font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.score[data-level='fair'] { color: var(--text); }
+.score[data-level='poor'] { color: var(--warn); }
+.score[data-level='insufficient'] { color: var(--bad); }
+.score[data-aside] { color: var(--dim); font-weight: 450; }
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) 160px; align-items: center; gap: 8px; min-height: 28px; margin-bottom: 6px; color: var(--dim); }
 .setting > .number { justify-self: end; }
 .setting--line { margin-top: 14px; }
@@ -244,6 +249,7 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .alert p + p { margin-top: 6px; }
 .doubts > li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .doubts .actions:empty { display: none; }
+.actions + .setting { margin-top: 12px; }
 .alert p { overflow-wrap: anywhere; }
 .alert + .note, .alert + .alert, .note + .alert { margin-top: 10px; }
 .working { display: grid; gap: 7px; padding: 4px 0; }

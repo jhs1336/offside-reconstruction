@@ -20,10 +20,14 @@ Each doubt ``withholds``
 ``pitch_unchecked``    all        Only as many marks as fix the pitch: a wrong
                                   one would not show, and is not in the ±
 ``pitch_poor``         all        The marks contradict each other
+``pitch_thin``         all        An automatic pitch made from fewer than three
+                                  markings. Measured: 161 of 162 such were wrong,
+                                  most by hundreds of pixels
 ``pitch_failed``       all        The camera's own errors have no finite effect
 ``pitch_low``          none       A low-rated automatic pitch. Measured: its
                                   errors are within the ± as often as those of
-                                  any other (97% of 37 frames)
+                                  any other (97% of 37 frames). Not said once the
+                                  user has confirmed the pitch
 ``no_ball_height``     all or     Without a camera a ball in the air is put
                        beyond     where it is not
 ``attack_guessed``     all        Nobody is at the ball, so who attacks comes
@@ -38,20 +42,28 @@ Each doubt ``withholds``
                                   and in the other one this verdict changes
 ``unseen``             beyond     Most of the pitch behind the line is out of
                                   the frame: an opponent there would move it
+``unseen_more``        none       The same with the goalkeeper already taken to be
+                                  there: someone else could be too. The verdict
+                                  stands, and the user is asked to check
 ``no_ball``            beyond     The ball could be nearer the goal
 ``faint_ball``         all or     The ball was barely seen: nothing while the
                        none       line is not at it, every verdict when it is
 ``no_second_last``     beyond     So could the second-last opponent
 ``own_half``           beyond     The halfway line is too close to tell
+``too_coarse``         all        Either side is possible, and the ± is a metre or
+                                  more: not a close call, but a measurement that
+                                  cannot tell. It says what to better first
 =====================  =========  ==============================================
 
-The measurements are in docs/experiments/offside-analysis.md. ``team`` is not a
+The measurements are in docs/experiments/offside-analysis.md and
+docs/experiments/quality.md. ``team`` is not a
 rule of thumb: the calculation is made again with that person in the other team,
 and only the attackers whose verdict changes are left without one.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import numpy as np
@@ -63,8 +75,20 @@ from .attack import attack_warnings, resolve_attack
 from .corrections import OffsideCorrections
 from .inputs import MIN_IN_VIEW, offside_inputs
 from .margins import offside_result
-from .models import AttackerMargin, Doubt, OffsideInputs, OffsideResult
+from .models import AttackerMargin, Doubt, ErrorSource, OffsideInputs, OffsideResult
 from .uncertainty import UNKNOWN_PLACE_M, ErrorInputs
+
+#: A range (m, either way) from which an answer that could be on either side
+#: is no close call but too coarse to be one. On the saved incidents every
+#: answer with bodies, two feet seen and a ball on the ground was within 0.65;
+#: each one over a metre had something missing or gone wrong.
+COARSE_RANGE_M = 1.0
+
+#: With the goalkeeper taken to be out of view, the frame showing less than
+#: this share of the pitch behind the second-last opponent asks for a check.
+#: Measured: another defender was there in 34 to 44% of such frames, and in 15%
+#: of those that show a quarter to a half (docs/experiments/quality.md).
+CHECK_IN_VIEW = 0.25
 
 _PITCH = {
     "unchecked": Doubt(code="pitch_unchecked", withholds="all", text=(
@@ -72,6 +96,8 @@ _PITCH = {
         "checks them all.")),
     "poor": Doubt(code="pitch_poor", withholds="all", text=(
         "The lines and corners placed on the pitch do not agree with each other, so one of them is wrong.")),
+    "thin": Doubt(code="pitch_thin", withholds="all", text=(
+        "Too few pitch lines are visible in this frame to place the pitch. Add a line or a corner you can see.")),
     "low": Doubt(code="pitch_low", withholds="none", text=(
         "The pitch is uncertain in this frame. The ± allows for that, but check that the drawn lines sit on the painted "
         "ones.")),
@@ -98,7 +124,7 @@ def _of_the_attack(selection: OffsideSelection) -> list[Doubt]:
         elif passer is None:
             out.append(Doubt(code="attack_guessed", withholds="all", text=(
                 "Nobody was found playing the ball, so which team attacks is a guess.")))
-        elif person is not None and person.team_uncertain and person.team_source == "automatic":
+        elif person is not None and person.team_uncertain and person.team_source == "automatic" and person.confirmed != "said":
             out.append(Doubt(code="attack_passer", key=passer, withholds="all", text=(
                 f"{passer} plays the ball, but their team is a close call, and it decides which team attacks.")))
     if "automatic" in (attack.team_source, attack.direction_source) and attack_warnings(selection, resolved[1]):
@@ -133,7 +159,44 @@ def _of_the_line(inputs: OffsideInputs, result: OffsideResult, selection: Offsid
         out.append(Doubt(code="unseen", key=second.key, withholds="beyond", text=(
             f"Most of the pitch between {second.key} and the goal is out of the frame. An opponent there would move the "
             "line.")))
+    elif second.status == "assumed" and inputs.goal_side_in_view is not None and inputs.goal_side_in_view < CHECK_IN_VIEW:
+        out.append(Doubt(code="unseen_more", key=second.key, withholds="none", text=(
+            f"Less than a quarter of the pitch between {second.key} and the goal is in the picture. Only the goalkeeper "
+            "is taken to be out of view there. If another defender is too, the line is nearer the goal. Check the "
+            "video just before and after this frame.")))
     return out
+
+
+def _why_coarse(a: AttackerMargin, inputs: OffsideInputs, source: ErrorSource) -> tuple[str | None, str]:
+    """Whom the largest error is about, and what it is."""
+    second = inputs.opponent(inputs.second_last.key) if inputs.second_last is not None and inputs.second_last.key else None
+    if source == "ball_localization":
+        return "ball", "it is unclear where the ball was"
+    if source == "player_localization":
+        worst = second.key if second is not None and second.sigma_position_m > a.sigma_position_m else a.key
+        return worst, f"it is unclear where {worst} stands"
+    if source == "pose_estimation":
+        bare = [p.key for p in (a, second) if p is not None and p.geometry == "ground"]
+        if bare:
+            return bare[0], f"{' and '.join(bare)} {'are' if len(bare) > 1 else 'is'} measured without a 3D body"
+        return a.key, "the body part that counts is hard to see"
+    if source == "contact_time":
+        return None, "everyone moves fast, and the exact moment is not known"
+    return None, "the pitch is uncertain here"
+
+
+def _too_coarse(a: AttackerMargin, inputs: OffsideInputs) -> list[Doubt]:
+    """A range so wide that being within it says nothing."""
+    wide = a.uncertainty.range_m
+    if a.classification != "indeterminate" or wide < COARSE_RANGE_M or abs(a.margin_m) > wide:
+        return []
+    # As the app gives the ±: never rounded down.
+    by = f"{math.ceil(100 * wide - 1e-6)} cm" if wide < 3 else f"{math.ceil(10 * wide - 1e-6) / 10:.1f} m"
+    source = a.uncertainty.components[0].source
+    key, why = _why_coarse(a, inputs, source)
+    return [Doubt(code="too_coarse", key=key, withholds="all", source=source, text=(
+        f"The distance could be off by {by} either way, mostly because {why}. That is "
+        "too much to tell which side of the line they are on."))]
 
 
 def _of_themselves(a: AttackerMargin, result: OffsideResult) -> list[Doubt]:
@@ -153,6 +216,8 @@ def _other_team(person: ScenePerson, selection: OffsideSelection) -> int | None:
     member = selection.member(person.key)
     if person.class_name not in ELIGIBLE_CLASSES or (member is not None and (
             member.role == "passer" or member.source == "corrected")):
+        return None
+    if person.confirmed == "said":
         return None
     if person.team is not None:
         return 1 - person.team if person.team_uncertain and person.team_source == "automatic" else None
@@ -200,6 +265,8 @@ def with_doubts(inputs: OffsideInputs, result: OffsideResult, selection: Offside
         behind = a.classification == "onside_position"
         doubts = [d for d in (*general, *_of_themselves(a, result), *teams.get(a.key, []))
                   if d.withholds == "all" or (d.withholds == "beyond" and not behind)]
+        # A pitch that failed is why it is coarse.
+        doubts += [] if any(d.code == "pitch_failed" for d in doubts) else _too_coarse(a, inputs)
         if doubts:
             a = a.model_copy(update={"doubts": doubts, "classification": "indeterminate", "chance_beyond": None,
                                      "explanation": a.explanation if a.classification == "indeterminate" else doubts[0].text})

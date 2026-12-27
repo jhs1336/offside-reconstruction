@@ -38,14 +38,15 @@ Corrections (stored in ``selection.json``; each route returns the new
 
 The corrections of the offside calculation itself (the second-last
 opponent, the bodies and body parts measured, the boundary) are stored with
-these; their routes are in ``api.offside``.
+these; their routes are in ``api.offside``. So is what the user confirmed to be
+right as it is (``api.confirmations``).
 
 A person's team is corrected through the teams routes
 (``PUT .../teams/members/{detection_id}``), which the selection follows.
 
-A team that is a close call in the incident frame is the one the person's
-track has around it (``backend.vision.teams.along``), when the people have
-been tracked.
+When the people have been tracked, a team that is a close call in the incident
+frame, or that a sure track contradicts, is the one the person's track has
+around it (``backend.vision.teams.along``).
 
 With the tracks around the incident (all of the same shot as the
 calibration: their camera within ``CAMERA_AGREEMENT_PX`` of it at the
@@ -71,6 +72,7 @@ from backend.vision.ground_positions import GroundProjector
 from backend.vision.ground_positions.models import GroundPosition
 from backend.vision.selection import (
     ELIGIBLE_CLASSES,
+    ConfirmedHow,
     Corrections,
     OffsideSelection,
     ReceiverSuggestion,
@@ -79,7 +81,7 @@ from backend.vision.selection import (
     ScenePerson,
     compose,
 )
-from backend.vision.teams import TeamClassification, TrackTeam, settle_close_calls
+from backend.vision.teams import TeamClassification, TrackTeam, settle_teams
 from backend.vision.world.ball import BallInputs, contact_from, observations_from_track, reconstruct_ball
 from backend.vision.world.models import BALL_RADIUS_M, BallReconstruction
 
@@ -108,6 +110,7 @@ from .selection_models import (
     AttackTeamChange,
     BallChange,
     BallCorrection,
+    Confirmation,
     HiddenOpponentsChange,
     PersonInput,
     PersonTeamChange,
@@ -226,7 +229,7 @@ class Context:
     player_tracks: PlayerTrackRecord | None = None
     track_positions: TrackGroundRecord | None = None
     ball_track: BallTrackRecord | None = None
-    #: What the tracks say of the frame's close calls between the teams.
+    #: The people whose team the tracks settle, or put right.
     #: It needs no camera, so not that the tracks are of this shot's pitch.
     settled_teams: dict[str, TrackTeam] = field(default_factory=dict)
     track_teams: TrackTeamRecord | None = None
@@ -291,7 +294,8 @@ def _context(store: IncidentStore, incident_id: str) -> Context | str:
     elif receiver is not None and receiver.key not in added:
         receiver = None
     record = record.model_copy(update={"roles": roles, "placements": placements, "parts": parts, "second_last": second,
-                                       "counted": counted, "receiver": receiver})
+                                       "counted": counted, "receiver": receiver,
+                                       "confirmed": _still_confirmed(record.confirmed, people, added, detections, calibration)})
     teams = _get(store.get_frame_teams, incident_id)
     ground = _get(store.get_ground_positions, incident_id)
     ctx = Context(incident_id=incident_id, detections=detections, calibration=calibration,
@@ -304,6 +308,23 @@ def _context(store: IncidentStore, incident_id: str) -> Context | str:
 
 
 _TRACK_RECORDS: dict[tuple, object] = {}
+
+
+def _still_confirmed(confirmed: list[Confirmation], people: list[Detection], added: set[str], detections: DetectionRecord,
+                     calibration: CalibrationRecord) -> list[Confirmation]:
+    """Those about what there is now: this pitch, these detections, someone
+    who is still there. Of a person, their team is compared where it is known."""
+    now = {"pitch": calibration.updated_at, "everyone": detections.created_at}
+    persons, _ = _carry([c for c in confirmed if c.what == "person" and c.box is not None], people)
+    return [*(c for c in confirmed if c.what != "person" and c.of == now[c.what]), *persons,
+            *(c for c in confirmed if c.what == "person" and c.box is None and c.key in added)]
+
+
+def pitch_confirmed(record: SelectionRecord | None, calibration: CalibrationRecord | None) -> ConfirmedHow | None:
+    """How the user confirmed the pitch there is now, if they did."""
+    if record is None or calibration is None:
+        return None
+    return next((c.how for c in record.confirmed if c.what == "pitch" and c.of == calibration.updated_at), None)
 
 
 def _track_record(store: IncidentStore, incident_id: str, name: str, read):
@@ -374,15 +395,15 @@ def _add_tracks(store: IncidentStore, ctx: Context) -> None:
 
 
 def _settle_teams(store: IncidentStore, ctx: Context, tracks: PlayerTrackRecord) -> None:
-    """The frame's close calls between the teams, as the tracks see them."""
-    if ctx.teams is None or not any(m.uncertain and m.source == "automatic" for m in ctx.teams.result.members):
+    """The frame's teams, as the tracks see them."""
+    if ctx.teams is None:
         return
     record = _track_record(store, ctx.incident_id, TRACK_TEAMS_NAME, store.get_track_teams)
     if record is None or record.tracks_created_at != tracks.created_at:
         return
     result: TeamClassification = record.result
     track_of = {key: track for track, key in _tracks_at(tracks, ctx.people).items()}
-    ctx.settled_teams = settle_close_calls(ctx.teams.result, result, track_of, tracks.incident_frame_index)
+    ctx.settled_teams = settle_teams(ctx.teams.result, result, track_of, tracks.incident_frame_index)
     if ctx.settled_teams:
         ctx.track_teams = record
 
@@ -433,6 +454,7 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
     tracked = _tracked_ground(ctx)
     members = {m.key: m for m in ctx.teams.result.members} if ctx.teams is not None else {}
     placed = {c.key: c for c in ctx.record.placements}
+    confirmed = {c.key: c for c in ctx.record.confirmed if c.what == "person"}
     out: list[ScenePerson] = []
     for d in ctx.people:
         g = positions.get(d.id)
@@ -464,11 +486,13 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
         settled = ctx.settled_teams.get(d.id)
         if settled is not None:
             team = automatic_team = settled.team
+        said = confirmed.get(d.id)
         out.append(ScenePerson(
             key=d.id, origin="detection", class_name=d.class_name, score=d.confidence, box=d.box,
             team=team, team_source=m.source if m else "automatic", automatic_team=automatic_team,
-            team_uncertain=bool(m and m.uncertain) and not (settled is not None and settled.sure),
+            team_uncertain=not settled.sure if settled is not None else bool(m and m.uncertain),
             team_from="tracks" if settled is not None else "frame",
+            confirmed=said.how if said is not None and said.team == team and d.class_name in ELIGIBLE_CLASSES else None,
             image=tuple(image), pitch_m=pitch, method=method, placement_source=source,
             automatic_pitch_m=auto_pitch, uncertainty_m=sigma, covariance_m2=covariance, feet=feet, airborne=airborne,
             airborne_height_m=lifted))
@@ -636,7 +660,8 @@ def _status(ctx: Context) -> SelectionStatus:
         camera_track_created_at=ctx.camera_track.created_at if ctx.camera_track else None,
         track_teams_created_at=ctx.track_teams.created_at if ctx.track_teams else None)
     return SelectionStatus(state="ready", inputs=inputs, corrected_at=ctx.record.updated_at if ctx.stored else None,
-                           lost=ctx.lost, selection=selection)
+                           lost=ctx.lost, selection=selection,
+                           confirmed={c.what: c.how for c in ctx.record.confirmed if c.what != "person"})
 
 
 def _save(store: IncidentStore, ctx: Context, **update) -> SelectionStatus:
@@ -663,6 +688,11 @@ def _person(ctx: Context, key: str) -> Detection | AddedPerson:
     return found
 
 
+def unavailable(store: IncidentStore, incident_id: str, why: str) -> SelectionStatus:
+    pitch = pitch_confirmed(_get(store.get_selection, incident_id), _get(store.get_calibration, incident_id))
+    return SelectionStatus(state="unavailable", reason=why, confirmed={"pitch": pitch} if pitch is not None else {})
+
+
 # --- routes ------------------------------------------------------------------
 
 
@@ -670,7 +700,7 @@ def _person(ctx: Context, key: str) -> Detection | AddedPerson:
 def get_selection(incident_id: str, request: Request) -> SelectionStatus:
     ctx = _context(_store(request), incident_id)
     if isinstance(ctx, str):
-        return SelectionStatus(state="unavailable", reason=ctx)
+        return unavailable(_store(request), incident_id, ctx)
     return _status(ctx)
 
 

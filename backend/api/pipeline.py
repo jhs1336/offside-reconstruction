@@ -176,7 +176,7 @@ def _moment(videos: VideoStore, incident: IncidentRecord) -> tuple[PipelineStage
     return PipelineStage(id="moment", state="missing"), None
 
 
-def _pitch(calibration: CalibrationRecord | None, problem: str | None) -> PipelineStage:
+def _pitch(calibration: CalibrationRecord | None, problem: str | None, confirmed: bool = False) -> PipelineStage:
     if calibration is None:
         return PipelineStage(id="pitch", state="missing")
     out = PipelineStage(id="pitch", state="done", made_at=calibration.updated_at)
@@ -191,7 +191,7 @@ def _pitch(calibration: CalibrationRecord | None, problem: str | None) -> Pipeli
         return out.model_copy(update={"reason": "No camera could be worked out from it, so there are no heights and "
                                                 "no bodies."})
     if (calibration.method == "automatic" and automatic is not None and automatic.confidence == "low"
-            and automatic.hypothesis != "track" and TRACK_TRIED_NOTE not in automatic.warnings):
+            and not confirmed and automatic.hypothesis != "track" and TRACK_TRIED_NOTE not in automatic.warnings):
         return out.model_copy(update={"state": "improvable", "reason":
                                       "This frame alone left some doubt, and the frames around it have not been used."})
     return out
@@ -321,7 +321,8 @@ def build(store: IncidentStore, videos: VideoStore, incident_id: str,
     detections = _get(store.get_detections, incident_id)
 
     moment, suggested = _moment(videos, incident)
-    pitch = _pitch(calibration, ready.track_problem if ready is not None else None)
+    pitch = _pitch(calibration, ready.track_problem if ready is not None else None,
+                   selection_api.pitch_confirmed(_get(store.get_selection, incident_id), calibration) == "said")
     people = PipelineStage(id="people", state="missing" if detections is None else "done",
                            made_at=detections.created_at if detections is not None else None)
 

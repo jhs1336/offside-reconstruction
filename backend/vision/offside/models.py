@@ -279,9 +279,9 @@ Classification = Literal["offside_position", "onside_position", "indeterminate"]
 
 
 #: ``doubts`` says what each is.
-DoubtCode = Literal["pitch_unchecked", "pitch_poor", "pitch_failed", "pitch_low", "no_ball_height", "attack_guessed",
-                    "attack_contested", "attack_passer", "attack_contradicted", "team", "unseen", "no_ball", "faint_ball",
-                    "no_second_last", "own_half"]
+DoubtCode = Literal["pitch_unchecked", "pitch_poor", "pitch_thin", "pitch_failed", "pitch_low", "no_ball_height",
+                    "attack_guessed", "attack_contested", "attack_passer", "attack_contradicted", "team", "unseen",
+                    "unseen_more", "no_ball", "faint_ball", "no_second_last", "own_half", "too_coarse"]
 
 
 class Doubt(_Model):
@@ -292,6 +292,8 @@ class Doubt(_Model):
     key: str | None = None
     #: Which verdicts it keeps from being given.
     withholds: Literal["all", "beyond", "none"]
+    #: ``too_coarse``: the error that makes it so, most of all.
+    source: ErrorSource | None = None
     #: What is not settled and why it matters, for the user, naming people by their keys.
     text: str
 

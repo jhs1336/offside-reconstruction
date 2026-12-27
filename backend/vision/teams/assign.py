@@ -23,15 +23,19 @@ puts the tracks in teams:
 
 - the two kits are fitted once on every described observation, so the
   team numbers hold through the tracked window;
-- each observation is given a team from its kit distances, averaged along
-  its track over ``half_s`` either side. Averaging over the whole track
-  would be best if tracks never switched people, but the tracker's main
-  error is a switch between two overlapping players of different teams,
-  and one team for the whole track then carries one player's team to the
-  other (docs/experiments/team-classification.md);
+- the observations whose colours are surest then teach what the two teams
+  look like in this clip (``appearance``), with the embeddings the tracker
+  made (``look``); without them, the colours are used alone;
+- each observation is given the odds of its team from its whole track, in
+  which a switch to another person is possible but seldom (``steady``). One
+  team for the whole track would be best if tracks never switched people,
+  but the tracker's main error is a switch between two overlapping players
+  of different teams (docs/experiments/team-classification.md);
 - each track's team is the team of most of its frames, and its
   ``segments`` show any change of team along it;
-- a track set by hand has that team in every frame.
+- a track set by hand has that team in every frame. It teaches the others
+  nothing: tried on annotated matches, one correction more often made
+  others worse than better.
 """
 
 from __future__ import annotations
@@ -48,17 +52,16 @@ from ..detection.classes import DetectionClass
 from ..detection.masks import decode as decode_mask
 from ..detection.models import BoundingBox, Detection
 from ..detection.roles import covered_share
-from .classify import DEFAULT_TEAMS, FREE, NO_TEAM, TeamSettings, fit_teams
+from .appearance import DEFAULT_APPEARANCE, AppearanceSettings, appearance_lean, own_examples
+from .classify import DEFAULT_TEAMS, FREE, NO_TEAM, TeamFit, TeamSettings, fit_teams
 from .colours import DEFAULT_COLOURS, ColourSettings, describe, grass_colour, hex_colour
-from .models import TEAM_LABELS, TeamClassification, TeamKit, TeamMember, TeamMethod, TeamSegment
+from .models import TEAM_LABELS, FrameOdds, TeamClassification, TeamKit, TeamMember, TeamMethod, TeamSegment
+from .steady import DEFAULT_STEADY, SURE_ODDS, SteadySettings, chance_right, steady
 
 #: Roles clustered into teams. ``person`` is a detector without roles.
 TEAM_ROLES: tuple[str, ...] = ("player", "person")
 #: Roles that never get a team automatically.
 OFFICIAL_ROLES: tuple[str, ...] = ("referee", "other_person")
-#: Tracks: seconds of a track either side of an observation whose kit
-#: distances are averaged (chosen on GSR ``valid``).
-SMOOTH_HALF_S = 1.0
 
 
 @dataclass(frozen=True)
@@ -249,17 +252,50 @@ def classify_frame(image_rgb: np.ndarray, detections: Sequence[Detection],
 # --- tracks ------------------------------------------------------------------
 
 
+def colour_lean(fit: TeamFit) -> np.ndarray:
+    """How much nearer each person's colours are to team 0's kit (1: on it,
+    -1: on team 1's; 0: as near to both, or no colours or kits)."""
+    if fit.centres is None:
+        return np.zeros(len(fit.teams))
+    d = np.nan_to_num(fit.distances)
+    return (d[:, 1] - d[:, 0]) / np.maximum(d.sum(1), 1e-9)
+
+
+def observation_odds(lean: np.ndarray, clear: np.ndarray, track: np.ndarray, covered: np.ndarray, time_s: np.ndarray,
+                     embeddings: np.ndarray | None = None, known: np.ndarray | None = None,
+                     appearance: AppearanceSettings = DEFAULT_APPEARANCE,
+                     along: SteadySettings = DEFAULT_STEADY) -> np.ndarray:
+    """Log-odds of team 0 for every observation of every track. ``lean``:
+    ``colour_lean``; ``clear``: a confident player, who may teach;
+    ``embeddings``: how each looks, where ``known``."""
+    if embeddings is not None and known is not None and known.any():
+        examples = own_examples(lean, clear & (covered <= appearance.max_covered), appearance)
+        lean = lean + appearance.weight * appearance_lean(embeddings, known, examples, track, appearance)
+    out = np.zeros(len(lean))
+    for t in np.unique(track):
+        rows = np.flatnonzero(track == t)
+        rows = rows[np.argsort(time_s[rows], kind="stable")]
+        out[rows] = steady(lean[rows], covered[rows], time_s[rows], along)
+    return out
+
+
 @dataclass
 class TrackColours:
     """Collects every tracked person's clothing colours while tracking
-    (``observe`` is called with each frame's image and people), then makes
-    one candidate per track. ``every``: describe every Nth frame only."""
+    (``observe`` is called with each frame's image and people) and how they
+    look (``look``, with the tracker's embeddings, where it made them), then
+    puts the tracks in teams. ``every``: describe every Nth frame only."""
 
     colour_settings: ColourSettings = DEFAULT_COLOURS
     people: PeopleSettings = DEFAULT_PEOPLE
     every: int = 1
     _seen: dict[tuple[int, str], tuple[np.ndarray, np.ndarray, float]] = field(default_factory=dict)
+    _looks: dict[tuple[int, str], np.ndarray] = field(default_factory=dict)
     _frames: int = 0
+
+    def look(self, frame_index: int, people: Sequence[Detection], embeddings: np.ndarray) -> None:
+        for d, e in zip(people, embeddings):
+            self._looks[(frame_index, d.id)] = np.asarray(e, np.float32)
 
     def observe(self, frame_index: int, image_rgb: np.ndarray, people: Sequence[Detection]) -> None:
         self._frames += 1
@@ -275,8 +311,7 @@ class TrackColours:
 
     def classify_tracks(self, tracking, corrections: Mapping[str, int | None] | None = None,
                         previous: Mapping[str, int | None] | None = None, fps: float = 25.0,
-                        team_settings: TeamSettings = DEFAULT_TEAMS,
-                        half_s: float = SMOOTH_HALF_S) -> TeamClassification:
+                        team_settings: TeamSettings = DEFAULT_TEAMS) -> TeamClassification:
         """The tracks of ``tracking`` (``tracking.PlayerTracking``) in two
         teams; see the module doc. ``corrections`` and ``previous`` are keyed
         by track ID as text."""
@@ -284,7 +319,7 @@ class TrackColours:
         corrections = dict(corrections or {})
         previous = dict(previous or {})
         roles = {t.track_id: t.class_name for t in tracking.tracks}
-        rows = [(o.track_id, o.frame_index, o.detection.confidence, seen)
+        rows = [(o.track_id, o.frame_index, o.detection.confidence, seen, self._looks.get((o.frame_index, o.detection.id)))
                 for o in tracking.observations
                 if (seen := self._seen.get((o.frame_index, o.detection.id))) is not None]
         n = len(rows)
@@ -293,21 +328,24 @@ class TrackColours:
         # No rows (nobody tracked, or nobody's clothing readable) leave no width to work out.
         x = np.array([r[3][0] for r in rows], np.float64).reshape(n, -1 if n else 1)
         player = np.array([roles[t] in TEAM_ROLES for t in track], bool)
-        usable = (player & (np.array([r[2] for r in rows]) >= self.people.fit_confidence)
-                  & (np.array([r[3][2] for r in rows]) <= self.people.fit_max_covered))
+        covered = np.array([r[3][2] for r in rows], np.float64)
+        confident = player & (np.array([r[2] for r in rows]) >= self.people.fit_confidence)
+        usable = confident & (covered <= self.people.fit_max_covered)
         fixed = np.full(n, FREE, np.int64)
         prev = np.full(n, -1, np.int64)
         for i, t in enumerate(track):
             key = str(int(t))
             if key in corrections:
-                fixed[i] = NO_TEAM if corrections[key] is None or not player[i] else int(corrections[key])
+                fixed[i] = NO_TEAM if corrections[key] is None else FREE
             if previous.get(key) is not None:
                 prev[i] = int(previous[key])
         fit = fit_teams(x, np.ones(n, bool), usable, player, fixed, prev, settings=team_settings)
-        lean = (np.zeros(n) if fit.centres is None
-                else np.nan_to_num(fit.distances[:, 1] - fit.distances[:, 0]))  # > 0: nearer team 0
+        lean = np.zeros(n) if fit.centres is None else np.nan_to_num(fit.distances[:, 1] - fit.distances[:, 0])
         spread = np.zeros(n) if fit.centres is None else np.nan_to_num(fit.distances.sum(1))
-        half = half_s * fps
+        known = np.array([r[4] is not None for r in rows], bool)
+        size = next((len(r[4]) for r in rows if r[4] is not None), 1)
+        looks = np.array([r[4] if r[4] is not None else np.zeros(size) for r in rows], np.float32).reshape(n, size)
+        odds = observation_odds(colour_lean(fit), confident & (fixed != NO_TEAM), track, covered, frame / fps, looks, known)
 
         members = []
         switching = 0
@@ -318,7 +356,7 @@ class TrackColours:
             reason = None
             automatic = None
             segments = None
-            margin = None
+            margin = chance = along = None
             if t.class_name == "goalkeeper":
                 reason = "goalkeeper"
             elif t.class_name not in TEAM_ROLES:
@@ -328,16 +366,17 @@ class TrackColours:
             elif fit.centres is None:
                 reason = "too_few"
             else:
-                smooth = np.array([lean[idx[np.abs(frame[idx] - frame[i]) <= half]].mean() for i in idx])
-                teams = np.where(smooth > 0, 0, 1)
+                teams = np.where(odds[idx] > 0, 0, 1)
                 segments = _runs(frame[idx], teams)
                 automatic = int(np.bincount(teams, minlength=2).argmax())
+                along = [FrameOdds(frame=int(f), odds=round(float(v), 1)) for f, v in zip(frame[idx], odds[idx])]
+                chance = round(chance_right(float(np.median(np.abs(odds[idx][teams == automatic])))), 3)
                 margin = float(abs(lean[idx].sum()) / max(spread[idx].sum(), 1e-9))
                 switching += len(segments) > 1
             corrected = key in corrections
             team = corrections[key] if corrected else automatic
             uncertain = (not corrected and automatic is not None
-                         and (fit.one_kit or len(segments or []) > 1 or margin < team_settings.uncertain_margin))
+                         and (fit.one_kit or len(segments or []) > 1 or chance < chance_right(SURE_ODDS)))
             swatches = [rows[i][3][1] for i in idx]
             members.append(TeamMember(
                 key=key, class_name=t.class_name, team=team, source="corrected" if corrected else "automatic",
@@ -345,7 +384,8 @@ class TrackColours:
                 margin=None if margin is None else round(min(max(margin, 0.0), 1.0), 4),
                 uncertain=bool(uncertain), fitted=bool(fit.fitted[idx].any()) if len(idx) else False,
                 colour=hex_colour(np.median(swatches, axis=0)) if swatches else None,
-                observations=int(len(idx)), confidence=round(float(t.mean_confidence), 4), segments=segments))
+                observations=int(len(idx)), confidence=round(float(t.mean_confidence), 4), segments=segments,
+                chance=chance, along=along))
 
         kits = []
         if fit.centres is not None:
@@ -361,8 +401,9 @@ class TrackColours:
                             f"{'them' if switching > 1 else 'it'}.")
         return TeamClassification(
             created_at=datetime.now(timezone.utc),
-            method=TeamMethod(features="clothing colour histograms (shirt and shorts, grass removed), "
-                                       f"averaged along each track over {half_s:g} s either side",
+            method=TeamMethod(features="clothing colour histograms (shirt and shorts, grass removed)"
+                                       + (", and appearance embeddings taught by the surest of them" if known.any() else ""),
+                              clustering="k-means, two clusters, then each track as a chain that seldom changes person",
                               colour_settings=_plain(asdict(self.colour_settings)),
                               team_settings=_plain(asdict(team_settings))),
             teams=kits, members=members,
@@ -390,8 +431,9 @@ def with_corrections(result: TeamClassification, corrections: Mapping[str, int |
         corrected = m.key in corrections
         team = corrections[m.key] if corrected else m.automatic_team
         uncertain = m.uncertain if m.source == "automatic" else bool(
-            m.automatic_team is not None and (result.one_kit or len(m.segments or []) > 1
-                                              or (m.margin or 0.0) < DEFAULT_TEAMS.uncertain_margin))
+            m.automatic_team is not None and (result.one_kit or len(m.segments or []) > 1 or (
+                (m.margin or 0.0) < DEFAULT_TEAMS.uncertain_margin if m.chance is None
+                else m.chance < chance_right(SURE_ODDS))))
         members.append(m.model_copy(update={"team": team, "source": "corrected" if corrected else "automatic",
                                             "uncertain": False if corrected else uncertain}))
     teams = [k.model_copy(update={"members": sum(1 for m in members if m.team == k.team)}) for k in result.teams]

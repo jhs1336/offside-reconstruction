@@ -8,19 +8,24 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 
-from backend.api.team_corrections import carry_frame, carry_tracks, match_tracks
+from backend.api.team_corrections import carry_frame, carry_tracks, match_tracks, rekey_tracks
 from backend.vision.detection import BoundingBox, Detection, DetectorInfo, ModelInfo
 from backend.vision.detection.masks import encode as encode_mask
 from backend.vision.teams import (
+    SURE_ODDS,
     ColourSettings,
     TrackColours,
+    appearance_lean,
     classify_frame,
     corrections_of,
     describe,
     fit_teams,
     grass_colour,
     kmeans,
+    observation_odds,
+    own_examples,
     refit,
+    steady,
     with_corrections,
 )
 from backend.vision.teams.classify import FREE
@@ -258,11 +263,11 @@ def test_tracks_are_put_in_teams_from_every_described_frame() -> None:
     image = paint(people)
     detections = [d for d, _ in people]
     colours = TrackColours(every=2)
-    for f in range(4):
+    for f in range(8):
         colours.observe(f, image, detections)
-    tracking = tracking_of([detections] * 4, [list(range(1, 9))] * 4)
+    tracking = tracking_of([detections] * 8, [list(range(1, 9))] * 8)
     result = colours.classify_tracks(tracking)
-    assert [m.observations for m in result.members] == [2] * 8  # every other frame described
+    assert [m.observations for m in result.members] == [4] * 8  # every other frame described
     teams = teams_by_key(result)
     assert len({teams[str(t)] for t in range(1, 5)}) == 1 and teams["1"] != teams["5"]
     assert all(len(m.segments) == 1 and not m.uncertain for m in result.members)
@@ -290,6 +295,59 @@ def test_a_track_that_switches_to_a_player_of_the_other_team_changes_team_part_w
     assert fixed.member("1").team == blue and fixed.member("1").source == "corrected"
     assert not fixed.member("1").uncertain and fixed.member("1").segments == swapped.segments
     assert with_corrections(fixed, {}).member("1").team == swapped.team
+
+
+def test_a_hidden_moment_does_not_change_a_tracks_team_but_a_swap_does() -> None:
+    lean = np.full(60, 0.6)
+    lean[28:32] = -0.4  # a few frames of someone else's shirt in the box
+    covered = np.zeros(60)
+    covered[26:34] = 0.7
+    time_s = np.arange(60) * 0.08
+    assert (steady(lean, covered, time_s) > SURE_ODDS).all()
+    lean[30:] = -0.6
+    odds = steady(lean, covered, time_s)
+    assert (odds[:26] > SURE_ODDS).all() and (odds[34:] < -SURE_ODDS).all()
+    assert abs(odds[29]) < abs(odds[0])  # where it changes is less sure
+    # One observation is no proof, and more frames a second are not more evidence.
+    assert abs(steady(lean[:1], covered[:1], time_s[:1])[0]) < SURE_ODDS
+    twice = steady(np.repeat(lean, 2), np.repeat(covered, 2), np.arange(120) * 0.04)
+    assert abs(twice[10] - odds[5]) < 1.5
+
+
+def test_the_clip_teaches_what_the_teams_look_like_and_nobody_teaches_about_themselves() -> None:
+    rng = np.random.default_rng(0)
+    tracks = np.repeat(np.arange(12), 40)
+    truth = tracks % 2
+    looks = rng.normal(0, 0.3, (480, 8)).astype(np.float32)
+    looks[:, 0] += np.where(truth == 0, 1, -1)
+    lean = np.where(truth == 0, 0.7, -0.7)
+    lean[tracks == 4] = -0.35  # washed out by the sun: its colours say the other team, a little
+    known = np.ones(480, bool)
+    says = appearance_lean(looks, known, own_examples(lean, known), tracks)
+    assert (says[tracks == 4] > 0).mean() > 0.95 and (np.sign(says) == np.where(truth == 0, 1, -1)).mean() > 0.95
+    odds = observation_odds(lean, known, tracks, np.zeros(480), np.tile(np.arange(40) * 0.08, 12), looks, known)
+    assert (odds[tracks == 4] > 0).all()
+    assert (observation_odds(lean, known, tracks, np.zeros(480), np.tile(np.arange(40) * 0.08, 12))[tracks == 4] < 0).all()
+    # Too few sure examples of a team: nothing is said.
+    assert not appearance_lean(looks[:60], known[:60], own_examples(lean[:60], known[:60]), tracks[:60]).any()
+
+
+def test_looks_reach_the_tracks_and_edits_keep_each_frames_odds() -> None:
+    people = [d for d, _ in match()]
+    colours = TrackColours()
+    for f in range(12):
+        colours.observe(f, paint(match()), people)
+        colours.look(f, people, np.eye(8, dtype=np.float32))
+    old = tracking_of([people] * 12, [list(range(1, 9))] * 12)
+    before = colours.classify_tracks(old)
+    assert "appearance" in before.method.features
+    first = before.member("1")
+    assert [a.frame for a in first.along] == list(range(12)) and 0.7 < first.chance <= 1
+    # Tracks 1 and 5 change people from frame 6 on, by hand.
+    new = tracking_of([people] * 12, [list(range(1, 9))] * 6 + [[5, 2, 3, 4, 1, 6, 7, 8]] * 6)
+    after = rekey_tracks(before, old, new).member("1")
+    sides = [a.odds > 0 for a in after.along]
+    assert sides[:6] == [sides[0]] * 6 and sides[6:] == [not sides[0]] * 6 and after.uncertain
 
 
 def test_nobody_tracked_gives_no_teams_and_a_warning() -> None:

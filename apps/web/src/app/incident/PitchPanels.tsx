@@ -1,3 +1,4 @@
+import { confirmFound, takeBack } from '../../selection/selection-api';
 import { FOOTBALL_STANDARDS, LENGTH_RANGE, WIDTH_RANGE, type FootballStandard } from '../../calibration/field-settings-api';
 import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Segments, Select, Setting, Working } from '../ui/controls';
 import { plural } from '../format';
@@ -115,6 +116,11 @@ export function PitchDetails({ work }: WorkProps) {
   const saved = stageIn(work.plan, 'pitch');
   const around = pitch.lookingAround ? <Running label="Following the camera" run={follow.running?.run ?? JUST_STARTED} usual={USUAL.camera} onStop={() => work.stop('camera')} /> : null;
   const camera = fit?.camera?.pose ? fit.camera : null;
+  const { people } = work;
+  const confirmed = !pitch.unsaved && people.status?.confirmed?.pitch === 'said';
+  const confirm = async () => {
+    if (!pitch.unsaved || (await pitch.save())) await people.change(() => confirmFound(work.id, 'pitch'));
+  };
   const behind = camera?.pose && fit ? (work.side > 0 ? camera.pose.position_m[2] - fit.dimensions.width : -camera.pose.position_m[2]) : null;
   return (
     <>
@@ -139,13 +145,27 @@ export function PitchDetails({ work }: WorkProps) {
               {pitch.mode === 'automatic' ? <Button onClick={() => pitch.setMode('manual')}>Place them by hand</Button> : null}
             </div>
           </Alert>
+        ) : fit && confirmed ? (
+          <Alert tone="ok" title="Confirmed by you">
+            <p>The blue lines sit on the painted ones.</p>
+            <div className="actions"><Button kind="quiet" disabled={people.busy} onClick={() => void people.change(() => takeBack(work.id, 'pitch'))}>Undo confirmation</Button></div>
+          </Alert>
         ) : fit ? (
-          <Alert tone={fit.verdict.tone} title={fit.verdict.title}><p>{fit.verdict.text}</p></Alert>
+          <Alert tone={fit.verdict.tone} title={fit.verdict.title}>
+            <p>{fit.verdict.text}</p>
+            {fit.confirmable && !pitch.pending ? (
+              <>
+                <p>If every blue line sits on a painted one, confirm it.</p>
+                <div className="actions"><Button disabled={(pitch.unsaved && !pitch.canSave) || people.busy} onClick={() => void confirm()}>Confirm pitch</Button></div>
+              </>
+            ) : null}
+          </Alert>
         ) : <p className="note">{pitch.pending && pitch.mode === 'automatic' ? 'Looking for the painted lines.' : (pitch.byHandOnly ?? 'Pick a corner or a line on the map, then place it on the footage.')}</p>}
+        {people.error !== null ? <Alert tone="bad" title="That did not work"><p>{people.error}</p></Alert> : null}
         {/* That nothing checks the marks is what the verdict above says. */}
         {forUser('pitch', (fit?.warnings ?? []).filter((w) => !/fit any homography exactly/.test(w))).map((w) => <p key={w} className="note">{w}</p>)}
         {fit !== null && !pitch.pending && camera === null ? <p className="note"><em>No camera could be worked out from this:</em> there will be no bodies, and no heights. A corner of the goal, top or bottom, usually settles it.</p> : null}
-        {!pitch.unsaved && !pitch.pending && work.looks.pitch && saved?.reason ? (
+        {!pitch.unsaved && !pitch.pending && !confirmed && work.looks.pitch && saved?.reason ? (
           <Alert title="This can be better">
             <p>{saved.reason}</p>
             <Button onClick={pitch.fitAgain}>Fit it again</Button>

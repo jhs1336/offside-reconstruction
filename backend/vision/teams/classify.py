@@ -58,6 +58,16 @@ class TeamSettings:
 
 DEFAULT_TEAMS = TeamSettings()
 
+#: Share of teams that were right in one frame, by their margin (GSR ``valid``
+#: with the app's detections, without masks).
+_CHANCE = ((0.0, 0.55), (0.075, 0.66), (0.15, 0.775), (0.25, 0.83), (0.4, 0.97), (0.6, 0.997))
+
+
+def chance_by_margin(margin: float) -> float:
+    """How likely one frame's team with this margin is right (measured)."""
+    x, y = zip(*_CHANCE)
+    return float(np.interp(margin, x, y))
+
 
 @dataclass(frozen=True)
 class TeamFit:

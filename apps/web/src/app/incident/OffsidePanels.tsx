@@ -13,7 +13,7 @@ import { Alert, Button, Facts, Fold, IconButton, NumberField, Section, Setting }
 import { Badge, FromAbove, Sides, zoomTo } from './parts';
 import { Basis } from './Basis';
 import { Decide } from './Decide';
-import { Doubts } from './Doubts';
+import { Checks, Doubts } from './Doubts';
 import { EarlierAnswers, MadeWith, Ran } from './Past';
 import { Counts, partWords, shortPart } from './PeoplePanels';
 import { stepIndex } from './steps';
@@ -247,7 +247,7 @@ export function OffsideDetails({ work, onReport }: WorkProps & { readonly onRepo
             <header><i className="ball" /><h2>Ball</h2><IconButton icon="target" label="Zoom to it on the footage" onClick={() => zoomTo(work, BALL_KEY)} /></header>
             <Facts rows={[['From the goal line', `${ball.goal_distance_m.toFixed(2)} m`], ['Height', `${ball.height_m.toFixed(2)} m`]]} />
           </section>
-        ) : a !== null ? <><Result work={work} a={a} /><Doubts work={work} of={a.doubts ?? []} /></> : (
+        ) : a !== null ? <><Result work={work} a={a} /><Doubts work={work} a={a} /><Checks work={work} a={a} /></> : (
           <Section>
             <Alert title="Not enough for an answer">
               <p>{line === null ? 'There is no line to measure to: no opponent and no ball were found.' : 'There is nobody to measure: nobody in the attacking team is in view, but for whoever passes.'}</p>

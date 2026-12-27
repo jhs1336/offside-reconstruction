@@ -71,12 +71,12 @@ Each source of error is a set of one-sigma shifts of the people and the ball alo
 
 | Source | One sigma | From |
 |---|---|---|
-| Pitch calibration | the camera's covariance, moved through the ground under both people, times 1.3 | measured (below) |
+| Pitch calibration | the camera's covariance, moved through the ground under both people, times 1.3, or 1.1 once the user has confirmed that its lines sit on the painted ones; and, where the camera is more than 6 px off the pitch's own lines, how far apart the two put people | measured (below, and [quality.md](quality.md)) |
 | Camera model | the same covariance, for how high the points are | measured (below) |
 | Where people stand | the ground position's own covariance along the pitch, or the body's distance from it when larger | measured (`ground-positions.md`) |
 | Body reconstruction | 2.3, 3.6 or 5.0% of the stature for high, medium or low confidence; twice that along the view; 8 cm for the surface around a joint | hand labels across the view (`body-confidence.md`); the depth and the 8 cm are assumed |
-| Ball | 1.6 px at 1080 lines, and the height's own sigma, or 0.15 m on the ground, 0.3 m set by hand, 0.5 m unknown | pixels measured (`ball-tracking.md`), heights without a reading assumed |
-| Moment of the pass | 0.58 frames for a frame chosen by hand, 0.73 for the pass detector's, times the players' tracked speeds (2 m/s without tracks, 8 m/s for a ball) | the detector measured (`pass-detection.md`), a person's choice and the ball's speed assumed; the 2 m/s from 152 tracked people at 11 incidents (1.9) |
+| Ball | 1.6 px at 1080 lines, or the ball track's own error where that is larger and the user has not placed or confirmed the ball, and the height's own sigma, or 0.15 m on the ground, 0.3 m set by hand, 0.5 m unknown | pixels measured (`ball-tracking.md`), heights without a reading assumed |
+| Moment of the pass | 0.58 frames for a frame chosen by hand, 0.73 for the pass detector's, more where the ball seems to be touched at another frame and the user has not said that theirs is right, times the players' tracked speeds (2 m/s without tracks, 8 m/s for a ball) | the detector measured (`pass-detection.md`), a person's choice and the ball's speed assumed; the 2 m/s from 152 tracked people at 11 incidents (1.9) |
 
 A manual calibration's covariance counts only the noise of the clicks, so the typical error of an automatic one is added to it.
 
@@ -123,7 +123,10 @@ The ± is that of measurements. It says nothing of a question with a wrong answe
 | No ball, no second-last opponent, or most of the pitch behind the line out of the frame | an offside position | the real line is this one or nearer the goal |
 | No camera, so the ball's height cannot be read | an offside position; every verdict if the ball sets the line | a ball in the air is put where it is not |
 | They may be in their own half | an offside position | the halfway line is only assumed |
-| A low-rated automatic pitch | **nothing**: it is pointed out | measured, below |
+| An automatic pitch from fewer than three markings | every verdict | nearly all of them are wrong ([quality.md](quality.md)) |
+| Either side is possible, and the ± is a metre or more | every verdict | the measurement cannot tell ([quality.md](quality.md)) |
+| Any other low-rated automatic pitch | **nothing**: it is pointed out | measured, below |
+| The goalkeeper is assumed out of view, and less than a quarter of the pitch behind the second-last opponent is in the frame | **nothing**: the user is asked to check | another defender was there in 34-44% of such frames ([quality.md](quality.md)), and only looking can tell |
 
 **A low rating does not make the ± wrong.** The frames behind the calibration table above, by the calibration's own confidence (`val` and `test` together, from the saved reports; two people 5-15 m apart across the pitch):
 
@@ -139,7 +142,7 @@ The errors are larger and the ± grows with them, so withholding the verdict wou
 
 **What it changed.** Of the 25 saved incidents with an answer, 20 are as before. Four have no verdict until the user says who attacks (one of them also has no camera), and in one a single far-off player, whose team is a close call, has none. In `inc_edbf` two opponents go up for a header: the app said onside by 6.2 m, and with the other team attacking it is offside by 6.2 m, over 99%.
 
-Not covered: a touch of the ball found some frames from the chosen one is pointed out in the app, but does not withhold the verdict, as the user chose that frame.
+A touch of the ball found some frames from the chosen one is pointed out in the app and widens the ±, but does not withhold the verdict, as the user chose that frame.
 
 ## The plane in the 3D viewer
 
@@ -225,4 +228,4 @@ The eligible points and the chosen one were drawn over the frame for the first t
 - The corrections were not measured: whether a person places a part or the line better than the calculation, and by how much worse when not, is not known here. The marked part's uncertainty is an assumption.
 - A wrong class or team changes the answer. An official on the pitch detected as a player of the defending team counts as an opponent until their role is corrected.
 - A defender who really has slid off the pitch is left out until the user says that they count.
-- One goalkeeper out of view is the usual case, not a certain one. An outfield defender out of view cannot be seen; less than half the pitch behind the second-last opponent being in the frame gives a warning when nobody is assumed out of view.
+- One goalkeeper out of view is the usual case, not a certain one. An outfield defender out of view cannot be seen; less than half the pitch behind the second-last opponent being in the frame gives a warning when nobody is assumed out of view, and less than a quarter does when the goalkeeper is.

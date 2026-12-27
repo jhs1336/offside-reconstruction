@@ -98,6 +98,10 @@ def camera_modes(camera: Camera, parameters: Sequence[str], covariance: Sequence
 #: (in sigmas). Measured on 173 annotated frames, two people within 5 m of
 #: each other across the pitch: ``evaluation offside-errors calibration``.
 CALIBRATION_SCALE = 1.3
+#: The same once the user has seen that its lines sit on the painted ones: the
+#: 204 of 348 such frames where they are within 2 px (at 960 wide) of the
+#: annotated ones. With it the 95% range holds 96 to 97% of them.
+CONFIRMED_SCALE = 1.1
 #: An automatic calibration's error where no usable covariance says more: a
 #: turn of every line across the pitch (m along it per metre across), and
 #: what a point's height adds (m per metre up). From the same measurement.
@@ -174,13 +178,25 @@ class ErrorInputs:
     frame_interval_s: float = 0.04
     #: The frame is the pass detector's suggestion, kept as it was.
     suggested_frame: bool = False
+    #: How far (frames, one sigma) the ball may be played from the frame, where
+    #: it seems to be touched at another one and the user has not said that
+    #: theirs is right.
+    other_frame: float = 0.0
+    #: How well (px, one sigma each way) the ball track knows where the ball is,
+    #: while nobody has said that it is there. ``None``: seen as usual.
+    ball_px: float | None = None
+    #: The user confirmed that the pitch's lines sit on the painted ones.
+    pitch_confirmed: bool = False
+    #: The pitch as its own lines put it, where the camera everyone is placed
+    #: through does not follow them.
+    own_lines: GroundProjector | None = None
     #: People's speed along world ``x`` at the moment analysed (m/s), by key,
     #: for those with a track (``motion``).
     speeds: Mapping[str, float] = field(default_factory=dict)
     #: What is known against the calibration, beyond its errors (``doubts``):
-    #: marks placed by hand that nothing checks, or that disagree; or a low
-    #: rating of an automatic one.
-    pitch: Literal["unchecked", "poor", "low"] | None = None
+    #: marks placed by hand that nothing checks, or that disagree; or an
+    #: automatic one with a low rating, or made from next to no markings.
+    pitch: Literal["unchecked", "poor", "thin", "low"] | None = None
 
 
 @dataclass(frozen=True)
@@ -232,8 +248,14 @@ def pose_sigma(placed: WorldObject, geometry: GeometrySource, point: EligiblePoi
     return math.hypot(sigma, SURFACE_SIGMA_M) if geometry == "joints" and not marked else sigma
 
 
-def contact_sigma_frames(suggested: bool) -> float:
-    return math.hypot(BETWEEN_FRAMES, SUGGESTED_FRAMES if suggested else CHOSEN_FRAMES)
+def contact_sigma_frames(suggested: bool, other: float = 0.0) -> float:
+    return math.hypot(BETWEEN_FRAMES, SUGGESTED_FRAMES if suggested else CHOSEN_FRAMES, other)
+
+
+def ball_sigma_px(height: int, tracked: float | None = None) -> float:
+    """The ball's pixel error, in a frame this high; ``tracked``: the ball
+    track's own (``ErrorInputs.ball_px``)."""
+    return max(BALL_SIGMA_PX * height / 1080, tracked or 0.0)
 
 
 # --- the perturbations --------------------------------------------------------------
@@ -253,9 +275,17 @@ def calibration_errors(points: Mapping[str, Vector3], errors: ErrorInputs, sign:
     if camera is not None and len(errors.camera_covariance):
         modes = camera_modes(camera, errors.camera_parameters, errors.camera_covariance, world)
     usable = [m for m in modes if np.isfinite(m).all()]
+    # Measured on automatic calibrations only.
+    scale = CONFIRMED_SCALE if errors.pitch_confirmed and errors.calibrated_automatically else CALIBRATION_SCALE
     for ground, height in usable:
-        add("pitch_calibration", CALIBRATION_SCALE * ground)
-        add("camera_model", CALIBRATION_SCALE * height)
+        add("pitch_calibration", scale * ground)
+        add("camera_model", scale * height)
+    if camera is not None and errors.own_lines is not None and keys:
+        # One of the two is wrong, by as much as they differ. The drawn lines are
+        # the pitch's own, so confirming them does not make this any smaller.
+        ground = world * [1.0, 0.0, 1.0]
+        shift = errors.own_lines.to_pitch(camera.project(ground)[0])[:, 0] - ground[:, 0]
+        add("pitch_calibration", np.where(np.isfinite(shift), shift, UNKNOWN_PLACE_M))
     if len(usable) < len(modes):
         # A camera whose own errors cannot be followed onto the pitch: a
         # calibration that failed, not one of the usual kind. Nobody's place is known.
@@ -282,7 +312,7 @@ def ball_errors(ball: BallPosition, image: Point2 | None, errors: ErrorInputs) -
         if cy - y > 1e-6:
             out.append(abs((x - cx) / (cy - y)) * sigma)
     if projector is not None and image is not None:
-        step = BALL_SIGMA_PX * projector.height / 1080
+        step = ball_sigma_px(projector.height, errors.ball_px)
         for d in ([step, 0.0], [0.0, step]):
             ends = projector.to_pitch(np.array([np.add(image, d), np.subtract(image, d)]), ball.height_m)
             out.append(abs(float(ends[0, 0] - ends[1, 0])) / 2)
@@ -292,7 +322,7 @@ def ball_errors(ball: BallPosition, image: Point2 | None, errors: ErrorInputs) -
 def contact_errors(keys: Sequence[str], ball_speed: float | None, errors: ErrorInputs, sign: int) -> list[Perturbation]:
     """The contact earlier or later: everyone whose motion is known moves
     together, the others each on their own at a usual speed."""
-    dt = contact_sigma_frames(errors.suggested_frame) * errors.frame_interval_s
+    dt = contact_sigma_frames(errors.suggested_frame, errors.other_frame) * errors.frame_interval_s
     known = {k: sign * errors.speeds[k] * dt for k in keys if k in errors.speeds}
     if ball_speed is not None:
         known[BALL_KEY] = sign * ball_speed * dt

@@ -47,6 +47,8 @@ from .bodies import router as bodies_router
 from .player_tracking import PlayerTrackingService, default_embedder
 from .offside import router as offside_router
 from .pipeline import router as pipeline_router
+from .confirmations import router as confirmations_router
+from .quality import router as quality_router
 from .player_tracking import router as player_tracking_router
 from .project_store import ProjectStore
 from .projects import router as projects_router
@@ -170,6 +172,7 @@ app.include_router(teams_router)
 app.include_router(ground_positions_router)
 app.include_router(pose_landmarks_router)
 app.include_router(selection_router)
+app.include_router(confirmations_router)
 app.include_router(bodies_router)
 app.include_router(contact_labels_router)
 app.include_router(pose_labels_router)
@@ -182,6 +185,7 @@ app.include_router(workspace_router)
 app.include_router(verdict_router)
 app.include_router(report_router)
 app.include_router(pipeline_router)
+app.include_router(quality_router)
 app.include_router(model_versions_router)
 app.include_router(dev_access_router)
 app.include_router(dev_tools_router)

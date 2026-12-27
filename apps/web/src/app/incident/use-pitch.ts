@@ -44,6 +44,8 @@ export interface PitchFit {
   readonly camera: CameraModel | null;
   readonly size: string;
   readonly verdict: Verdict;
+  /** The user can see whether it is right. */
+  readonly confirmable: boolean;
   readonly warnings: readonly string[];
   /** Drawn lines and points the fit could not follow. */
   readonly missed: ReadonlySet<string>;
@@ -106,6 +108,11 @@ function automaticVerdict(confidence: AutomaticCalibration['confidence'], v: Cal
   if (confidence === 'low') return { tone: 'bad', title: 'Probably off', text: `${tried ? 'The frames around it did not settle it either. ' : ''}Draw along the painted lines that the blue ones miss, or place them all by hand.` };
   return { tone: 'warn', title: 'Check the lines', text: 'Compare the blue lines with the painted ones before you go on. Where one is off, draw along the painted line.' };
 }
+/** Next to no lines can sit on the paint with the rest far off: that takes another line, not a look. */
+const byEye = (a: Pick<AutomaticCalibration, 'hypothesis' | 'quality' | 'corrections' | 'line_corrections'>) =>
+  a.hypothesis === 'track' || a.corrections.length > 0 || (a.line_corrections ?? []).length > 0 || (a.quality?.markings_seen ?? 3) >= 3;
+/** So with marks by hand that only just fix it, or that contradict each other. */
+const byEyeByHand = (rating: string | undefined) => rating !== 'unchecked' && rating !== 'poor';
 /** The backend started a second fit from the frames around, and this frame's lines still fitted the first one better. */
 const triedAround = (warnings: readonly string[]) => warnings.some((w) => w.startsWith('The camera track was tried'));
 function manualVerdict(rating: string | undefined, missed = 0): Verdict {
@@ -239,6 +246,7 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
         camera: stored.camera ?? a?.camera ?? null,
         size: a ? `${metres(stored.dimensions)}, ${a.dimensions_measured ? 'measured' : 'standard'}` : manualSize(stored.fit ?? {}, stored.dimensions),
         verdict: a ? automaticVerdict(a.confidence, stored.validation, a.hypothesis, triedAround(a.warnings)) : manualVerdict(stored.fit?.quality?.rating, leftOut(stored.fit).size),
+        confirmable: a != null ? byEye(a) : byEyeByHand(stored.fit?.quality?.rating),
         warnings: a?.warnings ?? stored.fit?.warnings ?? [],
         missed: a ? new Set([...(a.line_corrections ?? []).filter((c) => !c.followed).map((c) => c.line_id), ...a.corrections.filter((c) => !c.followed).map((c) => c.landmark_id)]) : leftOut(stored.fit),
         off: offOf({ points: a?.corrections ?? stored.fit?.residuals ?? [], lines: a?.line_corrections ?? stored.fit?.line_residuals ?? [] }),
@@ -253,6 +261,7 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
         camera: r.camera,
         size: `${metres(r.dimensions)}, ${r.dimensions_measured ? 'measured' : 'standard'}`,
         verdict: automaticVerdict(r.confidence, r.validation, r.hypothesis, triedAround(r.warnings)),
+        confirmable: byEye(r),
         warnings: r.warnings,
         missed: new Set([...(r.line_corrections ?? []).filter((c) => !c.followed).map((c) => c.line_id), ...r.corrections.filter((c) => !c.followed).map((c) => c.landmark_id)]),
         off: offOf({ points: r.corrections, lines: r.line_corrections ?? [] }),
@@ -268,6 +277,7 @@ export function usePitch(incident: IncidentRecord | null, stored: CalibrationRec
       camera: f.camera ?? null,
       size: manualSize(f, dimensions),
       verdict: manualVerdict(f.quality?.rating, missed.size),
+      confirmable: byEyeByHand(f.quality?.rating),
       warnings: f.warnings,
       missed,
       off: offOf({ points: f.residuals, lines: f.line_residuals ?? [] }),

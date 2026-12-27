@@ -582,6 +582,10 @@ uv run --no-sync python -m backend.vision.evaluation reid-train --build
 
 Method, the comparison, tuning and the remaining problems are in [`docs/experiments/player-tracking.md`](./docs/experiments/player-tracking.md); the second pass and the corrections are in [`docs/experiments/tracking-occlusion.md`](./docs/experiments/tracking-occlusion.md).
 
+## Quality scores
+
+`GET /api/incidents/{id}/quality` gives every stage a score from 0 to 100, and the incident one of its own, which says how good the reconstruction is near the offside line: how small the error is there, averaged over the attackers by how near the line they are, times the chance that nothing is simply wrong. It is the same whoever is looked at. Whether someone is offside is in their verdict and its ±. It also gives what the user could confirm for one attacker's answer (`?about=`), which makes the ± smaller or settles a question, and says whether there is enough for a meaningful answer: `enough`, `limited` or `insufficient`, with the reasons. Where the project has measured how often such a result is right, that share is the score. An answer that could be on either side with a ± of a metre or more is called "Not enough to tell", not too close. What each score comes from, and what is only assumed, is in [`docs/experiments/quality.md`](./docs/experiments/quality.md).
+
 ## Team classification
 
 [`backend/vision/teams`](./backend/vision/teams) puts every player in one of two teams by the colours they wear. It needs no training. For each player:
@@ -597,8 +601,8 @@ Goalkeepers wear a kit neither team wears, so the user sets their team. Referees
 
 - **one frame:** on the three `test` matches, with the detector's own boxes, 97.7% of players get the right team;
 - **close calls:** the 2.9% marked as close calls hold 60% of the wrong teams;
-- **tracks:** each player's team is averaged along their track over a second either side, which cuts wrong teams by a fifth (98.1%);
-- **close calls in the incident frame** take the team of the person's track when there is one, which cuts that frame's wrong teams by a quarter (98.1%).
+- **tracks:** each player's team is held along their track, with a classifier the clip itself teaches from the tracker's appearance embeddings. That cuts wrong teams by a fifth against averaging the colours, and by almost half on a match played half in sun, half in shade;
+- **the incident frame** takes the team of a person's track where the track is sure, which cuts that frame's wrong teams by a quarter.
 
 The incident frame's teams are found after detection, kept up to date as roles are corrected, and saved as `teams.json`. Tracking the people also puts every track in a team, saved as `player_track_teams.json`. A track whose colours change team part-way is flagged: it is most likely an identity switch.
 

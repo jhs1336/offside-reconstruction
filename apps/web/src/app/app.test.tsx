@@ -55,6 +55,12 @@ let history: object[];
 let ran: object[];
 /** What the user decided, what projects are called, what is in the trash, and what older models made. */
 let verdict: { verdict: object | null; now: object | null; changed: boolean };
+/** How good each part is, as the backend judges it (null: it does not say). */
+let quality: object | null;
+/** What the user confirmed, by what (and whom) it is about. */
+let confirmed: string[];
+/** What of the pitch and its people is in doubt. */
+let doubtful: { pitch: boolean; team: boolean };
 let projects: { id: string; name: string; named: boolean; moment: { incident_id: string } }[];
 let deleted: object[];
 /** When the pitch was saved. */
@@ -98,14 +104,14 @@ const selection = () => ({
   ...(have.nobody ? { people: [], ball: null, members: [], attack: { team: null, team_source: 'automatic', automatic_team: null, team_reason: null, direction: null, direction_source: 'automatic', automatic_direction: null, direction_reason: null } } : everyone()),
 });
 const everyone = () => ({
-  people: [person('det_000', 0, 60), person('det_001', 0, 88), person('det_002', 1, 88), person('det_003', 1, 85, { score: 0.5, ...(have.referee ? { class_name: role.class_name } : null) })],
+  people: [person('det_000', 0, 60), person('det_001', 0, 88), person('det_002', 1, 88, { team_uncertain: doubtful.team, confirmed: confirmed.includes('person det_002') ? 'said' : null }), person('det_003', 1, 85, { score: 0.5, ...(have.referee ? { class_name: role.class_name } : null) })],
   ball: { origin: 'detection', detection_id: 'det_009', score: 0.8, image: [610, 290], height_m: 0.11, pitch_m: [61, 30], world_m: [61, 0.11, 30], source: 'automatic', reconstruction: null },
   attack: { team: 0, team_source: 'automatic', automatic_team: 0, team_reason: null, direction: 'right', direction_source: 'automatic', automatic_direction: 'right', direction_reason: null },
   members: [{ key: 'det_000', role: 'passer', source: 'automatic', automatic_role: 'passer', reason: null, depth_m: 45 }, { key: 'det_001', role: 'attacker', source: 'automatic', automatic_role: 'attacker', reason: null, depth_m: 17 }],
 });
 const selectionStatus = () =>
   have.calibration && have.detections
-    ? { state: 'ready', reason: null, corrected_at: null, lost: 0, selection: selection(), inputs: { detections_created_at: 'd1', detections_corrected_at: null, teams_created_at: 't1', calibration_updated_at: pitchAt, placement: have.placement, ground_positions_created_at: null } }
+    ? { state: 'ready', reason: null, corrected_at: null, lost: 0, confirmed: Object.fromEntries(['pitch', 'everyone'].filter((w) => confirmed.includes(w)).map((w) => [w, 'said'])), selection: selection(), inputs: { detections_created_at: 'd1', detections_corrected_at: null, teams_created_at: 't1', calibration_updated_at: pitchAt, placement: have.placement, ground_positions_created_at: null } }
     : { state: 'unavailable', reason: 'Detect the people first.', corrected_at: null, lost: 0, selection: null, inputs: null };
 let role: { class_name: string; source: string };
 const BOX = { x_min: 850, y_min: 250, x_max: 880, y_max: 300 };
@@ -172,6 +178,11 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
       have = { ...have, detections: true, nobody: true };
       return [200, detection()];
     }
+    if (at === '~/selection/confirmed') {
+      const { what, key } = body as { what: string; key: string | null };
+      confirmed.push(key === null ? what : `${what} ${key}`);
+    }
+    if (at.startsWith('~/selection/confirmed/')) confirmed = [];
     if (at === '~/ground-positions') have.placement = 'ground_positions';
     if (at.startsWith('^/')) return [202, job];
     if (at === '~/selection/receiver') receiver = method === 'DELETE' ? RECEIVER : { ...RECEIVER, key: (body as { key: string }).key, source: 'corrected' };
@@ -183,6 +194,7 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
     case '/api/jobs': return [200, url.includes('active=true') ? [] : ran];
     case '~/offside/history': return [200, history];
     case '~/verdict': return [200, verdict];
+    case '~/quality': return quality === null ? [404, { detail: 'not found' }] : [200, quality];
     case '/api/projects': return [200, projects];
     case '/api/projects/deleted': return [200, deleted];
     case '/api/models/replaced': return [200, replaced];
@@ -205,7 +217,7 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
       id: ID, created_at: '', selection_method: 'manual_frame_selection', video: { video_id: 'vid_1', file_name: 'match.mkv', source_path: 'C:/match.mkv', size_bytes: 38_400_000 },
       timing: { pts: 1, time_s: 12.48, frame_index: 312 }, frame_image: { width: 1280, height: 720 }, annotations: { note: '', points: [] },
     }];
-    case '~/calibration': return have.calibration ? [200, { incident_id: ID, method: 'automatic', updated_at: pitchAt, dimensions: DIMENSIONS, points: [], homography_pitch_to_image: H, homography_image_to_pitch: H, lens_k: 0, fit: null, automatic: null, camera: null, validation: null }] : [404, { detail: 'none' }];
+    case '~/calibration': return have.calibration ? [200, { incident_id: ID, method: 'automatic', updated_at: pitchAt, dimensions: DIMENSIONS, points: [], homography_pitch_to_image: H, homography_image_to_pitch: H, lens_k: 0, fit: null, automatic: doubtful.pitch ? { confidence: 'low', hypothesis: 'track', quality: null, corrections: [], line_corrections: [], markings: [], warnings: [], ends: 'found', dimensions_measured: false, camera: null } : null, camera: null, validation: null }] : [404, { detail: 'none' }];
     case '~/detection': return have.detections ? [200, detection()] : [404, { detail: 'none' }];
     case '~/selection': return [200, selectionStatus()];
     case '~/teams': return [200, { state: 'current', record: null }];
@@ -224,6 +236,9 @@ beforeEach(() => {
   ran = [];
   verdict = { verdict: null, now: null, changed: false };
   pitchAt = 'c1';
+  quality = null;
+  confirmed = [];
+  doubtful = { pitch: false, team: false };
   [receiver, scanned] = [null, null];
   [projects, deleted, replaced] = [[], [], []];
   localStorage.clear();
@@ -292,6 +307,147 @@ describe('when something does not work', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Matchday view' }));
     expect(screen.getByRole('dialog', { name: 'Matchday view' })).toHaveTextContent('Not enough to tell');
   });
+  it('an answer too coarse to tell says what to better, and leads there', async () => {
+    have.offside = doubted(about('too_coarse', 'The distance could be off by 1.5 m either way, mostly because det_001 is measured without a 3D body.', { key: 'det_001', source: 'pose_estimation' }));
+    open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('Not enough to tell');
+    expect(right()).toHaveTextContent('because Player 2 is measured without a 3D body.');
+    fireEvent.click(within(right()).getByRole('button', { name: 'Go to Bodies' }));
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/bodies`));
+  });
+  it('says how far each part can be relied on, and what the reconstruction is weakest in', async () => {
+    const stage = (name: string, score: number, text: string, matters = true) => ({ stage: name, score, level: score >= 75 ? 'good' : score >= 50 ? 'fair' : 'poor', matters, factors: [{ code: 'x', score: score / 100, basis: 'measured', text, key: null }] });
+    quality = {
+      incident_id: ID, about: 'det_001', verdict: 'limited', score: 37, level: 'poor',
+      reasons: [{ stage: 'pitch', code: 'pitch', text: 'The pitch may be fitted to the wrong lines', key: null }],
+      losses: [{ stage: 'pitch', share: 0.6, code: 'pitch', text: 'The pitch may be fitted to the wrong lines', key: null }, { stage: 'teams', share: 0.3, code: 'team', text: 'det_001 could be in the other team', key: 'det_001' }, { stage: 'feet', share: 0.1, code: 'error', text: 'It is not exact where det_001 stands', key: 'det_001' }],
+      stages: [stage('pitch', 37, 'The lines fit badly'), stage('teams', 97, 'det_001 wears their team’s colours'), stage('tracks', 80, 'followed', false), stage('places', 60, 'det_001 is on the ground', false), { stage: 'ball', score: null, level: null, matters: true, factors: [] }],
+    };
+    open(`#/incident/${ID}/offside`);
+    await waitFor(() => expect(right()).toHaveTextContent('Reconstruction quality37 of 100'));
+    expect(right()).toHaveTextContent('What lowers it most: The pitch may be fitted to the wrong lines. Player 2 could be in the other team.');
+    expect(within(right()).getByLabelText('37 of 100: The lines fit badly')).toHaveAttribute('data-level', 'poor');
+    expect(within(right()).getByLabelText('97 of 100: Player 2 wears their team’s colours')).toBeInTheDocument();
+    // Two of the backend's stages are one line here: the weaker counts. One that only helps is set back.
+    expect(within(right()).getByLabelText('60 of 100: Player 2 is on the ground')).toHaveAttribute('data-aside', 'true');
+    expect(calls.some((c) => c.startsWith('GET ~/quality?about=det_001'))).toBe(true);
+  });
+  const judged = (...checks: object[]) => ({ incident_id: ID, about: 'det_001', verdict: 'enough', score: 60, level: 'fair', reasons: [], losses: [], stages: [], checks });
+  it('what the app doubts and the user can see is confirmed beside the answer', async () => {
+    quality = judged(
+      { what: 'person', key: 'det_002', text: 'det_002 is a player in Team B.', narrows: false }, { what: 'unseen', key: null, text: 'Only the goalkeeper is out of the picture, nearer the goal.', narrows: false },
+      { what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false }, { what: 'everyone', key: null, text: 'Every defending player in the picture is marked.', narrows: false },
+    );
+    open(`#/incident/${ID}/offside`);
+    const item = async (text: string) => within((await within(right()).findByText(text)).closest('li')!);
+    // Three at most, by name.
+    const person = await item('Player 3 is a player in Red.');
+    expect(within(right()).queryByText(/Every defending player/)).not.toBeInTheDocument();
+    fireEvent.click(person.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(confirmed).toEqual(['person det_002']));
+    // It can be taken back where it says what the answer rests on.
+    expect(await within(right()).findByText('Confirmed: Player 3, Red')).toBeInTheDocument();
+    fireEvent.click(within(right()).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(calls.some((c) => c.startsWith('DELETE ~/selection/confirmed/person'))).toBe(true));
+    const unseen = await item('Only the goalkeeper is out of the picture, nearer the goal.');
+    await waitFor(() => expect(unseen.getByRole('button', { name: 'Confirm' })).toBeEnabled());
+    fireEvent.click(unseen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(calls).toContain('PUT ~/selection/opponents-out-of-view'));
+    const pitch = await item('The drawn lines sit on the painted ones.');
+    await waitFor(() => expect(pitch.getByRole('button', { name: 'Go to Pitch' })).toBeEnabled());
+    fireEvent.click(pitch.getByRole('button', { name: 'Go to Pitch' }));
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/pitch`));
+  });
+  it('nothing is asked twice, nor about anyone else’s answer', async () => {
+    quality = judged({ what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false });
+    have.offside = offsideStatus({ result: { ...RESULT, attackers: [attackerMargin('det_001', 0.9, { classification: 'offside_position' })], doubts: [about('pitch_low', 'The pitch is uncertain.', { withholds: 'none' })] as never } });
+    const { unmount } = open(`#/incident/${ID}/offside`);
+    await waitFor(() => expect(right()).toHaveTextContent('Reconstruction quality60 of 100'));
+    expect(right()).not.toHaveTextContent('Is this right?');
+    fireEvent.click(within(right()).getByRole('button', { name: 'Confirm pitch' }));
+    await waitFor(() => expect(confirmed).toEqual(['pitch']));
+    unmount();
+    have.offside = offsideStatus();
+    quality = { ...judged({ what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false }), about: 'det_000' };
+    open(`#/incident/${ID}/offside`);
+    await waitFor(() => expect(right()).toHaveTextContent('Reconstruction quality60 of 100'));
+    expect(right()).not.toHaveTextContent('Is this right?');
+  });
+  it('a pitch in doubt is confirmed in its step, and only there', async () => {
+    doubtful.pitch = true;
+    open(`#/incident/${ID}/pitch`);
+    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Confirm pitch' })).toBeEnabled());
+    fireEvent.click(within(right()).getByRole('button', { name: 'Confirm pitch' }));
+    expect(await within(right()).findByText('Confirmed by you')).toBeInTheDocument();
+    expect(calls).not.toContain('PUT ~/calibration'); // it was saved already
+    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Undo confirmation' })).toBeEnabled());
+    fireEvent.click(within(right()).getByRole('button', { name: 'Undo confirmation' }));
+    expect(await within(right()).findByRole('button', { name: 'Confirm pitch' })).toBeInTheDocument();
+    // Going on without a word confirms nothing.
+    const said = [...confirmed];
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to Players' }));
+    await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/players`));
+    expect(confirmed).toEqual(said);
+  });
+  it('a pitch that is not in doubt can be confirmed all the same', async () => {
+    open(`#/incident/${ID}/pitch`);
+    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Confirm pitch' })).toBeEnabled());
+    fireEvent.click(within(right()).getByRole('button', { name: 'Confirm pitch' }));
+    await waitFor(() => expect(confirmed).toEqual(['pitch']));
+  });
+  it('that everyone is found, and the ball, is confirmed in Players', async () => {
+    open(`#/incident/${ID}/players`);
+    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Confirm everyone' })).toBeEnabled());
+    fireEvent.click(within(right()).getByRole('button', { name: 'Confirm everyone' }));
+    await waitFor(() => expect(confirmed).toEqual(['everyone']));
+    expect(await within(right()).findByText(/^Confirmed by you: every player you can see has a label/)).toBeInTheDocument();
+    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Undo confirmation' })).toBeEnabled());
+    fireEvent.click(within(right()).getByRole('button', { name: 'Undo confirmation' }));
+    expect(await within(right()).findByRole('button', { name: 'Confirm everyone' })).toBeInTheDocument();
+    await waitFor(() => expect(within(right()).getByRole('button', { name: 'Confirm ball' })).toBeEnabled());
+    fireEvent.click(within(right()).getByRole('button', { name: 'Confirm ball' }));
+    await waitFor(() => expect(calls).toContain('PUT ~/selection/ball'));
+  });
+  it('who is on which team, and who is out of the picture, is confirmed in Teams', async () => {
+    quality = { ...judged(), raises: [{ what: 'person', key: 'det_002', text: 'det_002 is a player in Team B.', narrows: false, score: 64 }] };
+    open(`#/incident/${ID}/teams`);
+    const item = within((await within(right()).findByText('Player 3 is a player in Red.')).closest('li')!);
+    fireEvent.click(item.getByRole('button', { name: 'Show them' }));
+    // Picked, it is asked where everything else about them is.
+    fireEvent.click(await within(right()).findByRole('button', { name: 'Confirm Red' }));
+    await waitFor(() => expect(confirmed).toEqual(['person det_002']));
+    await waitFor(() => expect(within(right()).getByRole('button', { name: /^Confirm (none|only the goalkeeper)$/ })).toBeEnabled());
+    fireEvent.click(within(right()).getByRole('button', { name: /^Confirm (none|only the goalkeeper)$/ }));
+    await waitFor(() => expect(calls).toContain('PUT ~/selection/opponents-out-of-view'));
+  });
+  it('what lowers the score can be confirmed right there, also when nothing is asked beside the answer', async () => {
+    quality = {
+      ...judged(), losses: [{ stage: 'pitch', share: 0.6, code: 'pitch', text: 'The pitch lines are not certain', key: null }],
+      raises: [{ what: 'pitch', key: null, text: 'The drawn lines sit on the painted ones.', narrows: false, score: 64 }],
+    };
+    open(`#/incident/${ID}/offside`);
+    const item = within((await within(right()).findByText('The drawn lines sit on the painted ones.')).closest('li')!);
+    expect(right()).not.toHaveTextContent('Is this right?');
+    expect(item.getByRole('button', { name: 'Go to Pitch' })).toBeInTheDocument();
+    fireEvent.click(item.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(confirmed).toEqual(['pitch']));
+    expect(await within(right()).findByText('Confirmed: The pitch')).toBeInTheDocument();
+  });
+  it('a close call between the teams is confirmed only where the line depends on it', async () => {
+    doubtful.team = true;
+    const { unmount } = open(`#/incident/${ID}/teams`);
+    const pick = async () => fireEvent.click(await within(screen.getByRole('complementary', { name: 'Teams' })).findByRole('button', { name: /Player 3/ }));
+    await pick();
+    expect(right()).toHaveTextContent('their kit is nearly as close to the other team’s.');
+    expect(within(right()).queryByRole('button', { name: 'Confirm Red' })).not.toBeInTheDocument();
+    unmount();
+    quality = judged({ what: 'person', key: 'det_002', text: 'det_002 is a player in Team B.', narrows: false });
+    open(`#/incident/${ID}/teams`);
+    await pick();
+    fireEvent.click(await within(right()).findByRole('button', { name: 'Confirm Red' }));
+    expect(await within(right()).findByText('Confirmed by you.')).toBeInTheDocument();
+    expect(right()).not.toHaveTextContent('nearly as close');
+  });
   it('a missing ball can be placed right beside the answer that lacks it', async () => {
     have.offside = doubted(about('no_ball', 'The ball was not found.', { key: 'ball', withholds: 'beyond' }));
     open(`#/incident/${ID}/offside`);
@@ -316,6 +472,23 @@ describe('when something does not work', () => {
     expect(right()).toHaveTextContent('PitchUncertain');
     fireEvent.click(within(right()).getByRole('button', { name: 'Go to Pitch' }));
     await waitFor(() => expect(location.hash).toBe(`#/incident/${ID}/pitch`));
+  });
+  it('a defender who may be out of the picture is to be checked, and the verdict stands', async () => {
+    const answered = (classification: string) => offsideStatus({ result: { ...RESULT, attackers: [attackerMargin('det_001', 0.9, { classification } as object)], doubts: [about('unseen_more', 'Less than a quarter of the pitch between det_000 and the goal is in the picture.', { key: 'det_000', withholds: 'none' })] as never } });
+    have.offside = answered('offside_position');
+    const { unmount } = open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('Offside position');
+    expect(right()).toHaveTextContent('Check before relying on this');
+    expect(right()).toHaveTextContent('between Player 1 and the goal');
+    expect(within(right()).getByRole('button', { name: 'Count another defender' })).toBeEnabled();
+    fireEvent.click(within(right()).getByRole('button', { name: 'Count only the goalkeeper' }));
+    await waitFor(() => expect(calls).toContain('PUT ~/selection/opponents-out-of-view'));
+    unmount();
+    // It could not change this one.
+    have.offside = answered('onside_position');
+    open(`#/incident/${ID}/offside`);
+    await within(right()).findByText('Onside position');
+    expect(right()).not.toHaveTextContent('Check before relying on this');
   });
   it('bodies that cannot be made again do not keep the answer from being reached', async () => {
     have = { ...have, bodies: 'stale', fails: { 'POST ^/reconstruction': jobThat('The graphics card is out of memory.') } };
@@ -482,8 +655,14 @@ describe('everything we can find out', () => {
     open(`#/incident/${ID}/players`);
     expect(await screen.findByText(/3 frames earlier/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Moment, worth a look' })).toBeInTheDocument();
+    await waitFor(() => expect(calls.some((c) => c.startsWith('GET ~/scene'))).toBe(true));
+    calls.length = 0;
     fireEvent.click(screen.getByRole('button', { name: 'Mine is right' }));
     await waitFor(() => expect(screen.queryByText(/3 frames earlier/)).not.toBeInTheDocument());
+    // The ± is worked out again without it, once the backend knows.
+    await waitFor(() => expect(calls.some((c) => c.startsWith('GET ~/scene'))).toBe(true));
+    expect(calls.indexOf('PATCH ~/workspace')).toBeGreaterThanOrEqual(0);
+    expect(calls.indexOf('PATCH ~/workspace')).toBeLessThan(calls.findIndex((c) => c.startsWith('GET ~/scene')));
   });
 });
 

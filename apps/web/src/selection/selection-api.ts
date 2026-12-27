@@ -20,6 +20,10 @@ export type OffsideRole = 'attacker' | 'defender' | 'passer';
 /** The goal attacked: `left` at x = 0, `right` at x = length. */
 export type AttackDirection = 'left' | 'right';
 export type Source = 'automatic' | 'corrected';
+/** With its own button, or by going on from the step that asks. */
+export type ConfirmedHow = 'said';
+/** The drawn lines sit on the painted ones; nobody in the picture was missed; someone is a player, in the team they have. */
+export type Confirmable = 'pitch' | 'everyone' | 'person';
 export type PlacementMethod = 'feet' | 'temporal' | 'mask' | 'hips' | 'box' | 'clicked';
 export type Point2 = readonly [number, number];
 export type Vector3 = readonly [number, number, number];
@@ -36,6 +40,8 @@ export interface ScenePerson {
   readonly team_uncertain: boolean;
   /** `tracks`: a close call in this frame alone, settled by the frames around it. */
   readonly team_from?: 'frame' | 'tracks';
+  /** The user confirmed that they are a player, in this team. */
+  readonly confirmed?: ConfirmedHow | null;
   /** Where the person meets the pitch, in the image. */
   readonly image: Point2;
   readonly pitch_m: Point2;
@@ -205,6 +211,8 @@ export interface SelectionStatus {
   readonly corrected_at: string | null;
   /** Corrections whose person was not found again after detecting again. */
   readonly lost: number;
+  /** What the user confirmed, besides people. */
+  readonly confirmed?: Readonly<Partial<Record<'pitch' | 'everyone', ConfirmedHow>>>;
   readonly selection: OffsideSelection | null;
 }
 
@@ -224,6 +232,15 @@ export function getSelection(incidentId: string, signal?: AbortSignal): Promise<
 /** Drop every correction: back to the system's selection. */
 export function resetSelection(incidentId: string): Promise<SelectionStatus> {
   return requestJson<SelectionStatus>(base(incidentId), remove);
+}
+
+/** What was found is right (`key`: whom, for a person). It lapses when that changes. */
+export function confirmFound(incidentId: string, what: Confirmable, key: string | null = null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/confirmed`, send('PUT', { what, key }));
+}
+
+export function takeBack(incidentId: string, what: Confirmable, key: string | null = null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/confirmed/${what}${key === null ? '' : `?key=${encodeURIComponent(key)}`}`, remove);
 }
 
 export function setAttackTeam(incidentId: string, team: TeamId): Promise<SelectionStatus> {

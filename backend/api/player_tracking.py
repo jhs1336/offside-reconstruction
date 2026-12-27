@@ -14,8 +14,8 @@ are cuts: tracking starts afresh there, with new IDs, since a person cannot
 be followed across a cut by motion alone.
 
 While tracking, every other frame's people are described by clothing
-colour, and at the end the tracks are put in two teams
-(``backend.vision.teams.TrackColours``, saved as
+colour, and at the end the tracks are put in two teams, with the help of
+the second pass's embeddings (``backend.vision.teams.TrackColours``, saved as
 ``player_track_teams.json``; see ``teams`` for reading and correcting
 them). Team corrections of an earlier run are carried over to the new
 tracks that follow the same people, and so are the user's corrections of
@@ -256,7 +256,7 @@ class PlayerTrackingService:
                                   fps, cuts=cuts or (), total=last - first + 1, progress=progress,
                                   observe=both(colours.observe, poses.observe if poses else None),
                                   refine=APP_REFINE if embed is not None else None, embed=embed,
-                                  embed_every=APP_EMBED_EVERY)
+                                  embed_every=APP_EMBED_EVERY, looked=colours.look)
             if refine_note:
                 result = result.model_copy(update={"warnings": [*result.warnings, refine_note]})
             result, carried, tracker_ids, _ = carry_corrections(earlier, result)

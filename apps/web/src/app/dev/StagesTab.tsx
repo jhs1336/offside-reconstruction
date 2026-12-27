@@ -1,5 +1,6 @@
 /** How far each part of the incident has got and why, and what can be done with it and with the incident as a whole. */
 import { getPipeline } from '../incident/plan';
+import { getQuality, qualityOf } from '../incident/quality';
 import type { Work } from '../incident/work';
 import { go, STEP_IDS } from '../route';
 import { Button } from '../ui/controls';
@@ -17,6 +18,8 @@ export function StagesTab({ work, active }: { readonly work: Work; readonly acti
   // Read again whenever the app's own plan changes.
   const version = `${JSON.stringify(work.plan?.stages.map((s) => [s.state, s.made_at]))} ${work.job?.id}`;
   const plan = useRead(active ? id : null, (signal) => getPipeline(id, signal), undefined, version);
+  const about = work.attacker?.key ?? null;
+  const quality = useRead(active ? `${id} ${about}` : null, (signal) => getQuality(id, about, signal), undefined, version);
   const files = useRead(active ? id : null, (signal) => listFiles(id, signal), undefined, version);
   const jobs = useRead(active ? id : null, listJobs, 1500);
   const { busy, error, act } = useAct();
@@ -50,6 +53,8 @@ export function StagesTab({ work, active }: { readonly work: Work; readonly acti
         <Table label="Stages" rows={plan.data?.stages ?? []} keyOf={(s) => s.id} none="Reading." columns={[
           { head: 'Stage', cell: (s) => <button type="button" className="link" onClick={() => work.goTo(STEP_IDS.indexOf(STAGE[s.id].step))}>{STAGE[s.id].label}</button> },
           { head: 'State', cell: (s) => <span className={STATE[s.state]}>{s.state === 'done' || s.state === 'failed' ? s.state : <em>{s.state}</em>}</span> },
+          { head: 'Score', right: true, cell: (s) => qualityOf(quality.data, s.id)?.score ?? '' },
+          { head: 'Weakest in', long: true, cell: (s) => qualityOf(quality.data, s.id)?.factors.slice(0, 3).map((f) => `${f.text} (${f.score.toFixed(2)}, ${f.basis})`).join('; ') ?? '' },
           { head: 'Made', cell: (s) => (s.made_at === null ? '' : when(s.made_at)) },
           { head: 'Why', long: true, cell: (s) => [s.reason, s.needs.length > 0 ? `Needs ${s.needs.map((n) => STAGE[n].label.toLowerCase()).join(', ')}.` : null].filter(Boolean).join(' ') },
           { head: 'Models', long: true, cell: (s) => <>{s.models_state === 'current' || !s.models_state ? null : <em>{s.models_state}: </em>}{(s.models ?? []).map((m) => [m.weights.split('/').at(-1), m.version?.slice(0, 8)].filter(Boolean).join(' ') || `${m.part} not recorded`).join(', ')}</> },
@@ -66,6 +71,7 @@ export function StagesTab({ work, active }: { readonly work: Work; readonly acti
             },
           },
         ]} />
+        {quality.data ? <p className="note">{quality.data.verdict}, {quality.data.score ?? 'no score'}{quality.data.reasons.length > 0 ? `: ${quality.data.reasons.map((r) => `${r.stage} ${r.code}`).join(', ')}` : ''}. Exact {quality.data.exact ?? 'none'}, sound {quality.data.sound ?? 'none'}. Lost to: {(quality.data.losses ?? []).map((x) => `${x.stage} ${x.code} ${Math.round(100 * x.share)}%`).join(', ') || 'nothing'}.</p> : null}
         {plan.data?.suggested_moment ? <p className="note">The nearest touch found is at frame {plan.data.suggested_moment.frame_index} ({plan.data.suggested_moment.offset > 0 ? '+' : ''}{plan.data.suggested_moment.offset}).</p> : null}
         <p className="note">An unfinished incident makes what is missing by itself, so a part removed from one comes back.</p>
       </div>

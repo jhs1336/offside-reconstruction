@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.vision.detection import BoundingBox
 from backend.vision.offside import EligiblePart
 from backend.vision.reconstruction.models import Approach
-from backend.vision.selection import AttackDirection, OffsideRole, OffsideSelection
+from backend.vision.selection import AttackDirection, ConfirmedHow, OffsideRole, OffsideSelection
 from backend.vision.teams import TeamId
 
 SELECTION_SCHEMA_VERSION = 1
@@ -114,6 +114,26 @@ class BoundaryCorrection(_Model):
     calibration_updated_at: datetime
 
 
+#: ``pitch``: the drawn lines sit on the painted ones; ``everyone``: nobody in
+#: the picture was missed; ``person``: they are a player, in the team they have.
+Confirmable = Literal["pitch", "everyone", "person"]
+
+
+class Confirmation(_Model):
+    """Something the system found that the user says is right. It moves
+    nobody and no line, only how sure the answer is, and it lapses with what it
+    is about."""
+
+    what: Confirmable
+    how: ConfirmedHow = "said"
+    #: A person, their box, and the team they were in.
+    key: str | None = None
+    box: BoundingBox | None = None
+    team: TeamId | None = None
+    #: The version of the pitch, or of the detections, that was looked at.
+    of: datetime | None = None
+
+
 #: The bodies the offside calculation measures (``none``: where people stand).
 MeasuredBodies = Approach | Literal["none"]
 
@@ -139,6 +159,8 @@ class SelectionRecord(_Model):
     bodies: MeasuredBodies | None = None
     parts: list[PartCorrection] = []
     boundary: BoundaryCorrection | None = None
+    #: What the user says is right as it is (``api.confirmations``).
+    confirmed: list[Confirmation] = []
 
 
 class SelectionInputs(_Model):
@@ -175,6 +197,9 @@ class SelectionStatus(_Model):
     corrected_at: datetime | None = None
     #: Corrections whose person was not found again after detecting again.
     lost: int = 0
+    #: What the user confirmed besides people (theirs is with them): the pitch,
+    #: also before anyone was found on it, and that nobody was missed.
+    confirmed: dict[Literal["pitch", "everyone"], ConfirmedHow] = {}
     selection: OffsideSelection | None = None
 
 
@@ -212,6 +237,12 @@ class BallChange(_Model):
     height_m: Annotated[float, Field(ge=0, le=40)] | None = None
     #: The pitch point under the ball, clicked in the image.
     under_image: ImagePoint | None = None
+
+
+class ConfirmChange(_Model):
+    what: Confirmable
+    #: Whom (``person`` only).
+    key: str | None = None
 
 
 class PersonInput(_Model):

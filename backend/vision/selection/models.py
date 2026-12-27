@@ -46,6 +46,8 @@ OffsideRole = Literal["attacker", "defender", "passer"]
 #: The goal attacked: ``left`` at ``x = 0``, ``right`` at ``x = length``.
 AttackDirection = Literal["left", "right"]
 Source = Literal["automatic", "corrected"]
+#: The user confirmed something the system found, with its own button.
+ConfirmedHow = Literal["said"]
 #: How a person was put on the pitch: a method of ``ground_positions``
 #: (``feet``, ``mask``, ``hips``, ``box``; ``temporal`` does not occur in
 #: one frame), ``box`` also when there are no ground positions (the bottom
@@ -73,9 +75,12 @@ class ScenePerson(_Model):
     automatic_team: TeamId | None = None
     #: The automatic team was a close call between the kits.
     team_uncertain: bool = False
-    #: ``tracks``: this frame alone was a close call, and the automatic team
-    #: is the one the person's track has around it (``teams.along``).
+    #: ``tracks``: the automatic team is the one the person's track has around
+    #: this frame, which was a close call or a mistake on its own
+    #: (``teams.along``).
     team_from: Literal["frame", "tracks"] = "frame"
+    #: The user confirmed that they are a player, in this team.
+    confirmed: ConfirmedHow | None = None
     #: Where the person meets the pitch, in the image and on the pitch.
     image: Point2
     pitch_m: Point2

@@ -165,13 +165,15 @@ export type Classification = 'offside_position' | 'onside_position' | 'indetermi
 /** Something the answer rests on that is not settled, and that its uncertainty does not count. */
 export interface Doubt {
   readonly code:
-    | 'pitch_unchecked' | 'pitch_poor' | 'pitch_failed' | 'pitch_low' | 'no_ball_height'
+    | 'pitch_unchecked' | 'pitch_poor' | 'pitch_thin' | 'pitch_failed' | 'pitch_low' | 'no_ball_height'
     | 'attack_guessed' | 'attack_contested' | 'attack_passer' | 'attack_contradicted'
-    | 'team' | 'unseen' | 'no_ball' | 'faint_ball' | 'no_second_last' | 'own_half';
+    | 'team' | 'unseen' | 'unseen_more' | 'no_ball' | 'faint_ball' | 'no_second_last' | 'own_half' | 'too_coarse';
   /** Whom it is about, or `ball`. */
   readonly key: string | null;
   /** Which verdicts are not given while it is open: all of them, an offside position, or none. */
   readonly withholds: 'all' | 'beyond' | 'none';
+  /** `too_coarse`: the error that makes it so, most of all. */
+  readonly source?: ErrorSource | null;
   /** In words, naming people by their keys. */
   readonly text: string;
 }

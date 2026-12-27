@@ -47,7 +47,7 @@ def test_nothing_is_withheld_where_everything_is_settled() -> None:
         assert all(a.doubts == [] and a.chance_beyond is not None for a in r.attackers)
 
 
-@pytest.mark.parametrize("pitch", ["unchecked", "poor"])
+@pytest.mark.parametrize("pitch", ["unchecked", "poor", "thin"])
 def test_marks_that_nothing_checks_or_that_disagree_allow_no_verdict(pitch) -> None:
     r = answer(errors=ErrorInputs(pitch=pitch))
     assert said(r) == {"beyond": "indeterminate", "behind": "indeterminate"}
@@ -73,6 +73,24 @@ def test_what_could_only_be_nearer_the_goal_withholds_an_offside_position_alone(
     assert codes(r, "beyond") == ["no_second_last"] and said(r)["back"] == "onside"
 
 
+def test_another_defender_who_may_be_out_of_view_with_the_keeper_is_only_pointed_out() -> None:
+    people = [p for p in PEOPLE if p.key != "keeper"]
+
+    def seen_to(x: float, **options):
+        return answer(people, footprint=[(0, 0), (x, 0), (x, 68), (0, 68)], **options)
+
+    r = seen_to(94)  # 2 of the 13 m behind the line
+    assert said(r) == {"beyond": "offside", "behind": "onside"} and codes(r, "beyond") == []
+    assert [(d.code, d.key, d.withholds) for d in r.doubts] == [("unseen_more", "d92", "none")]
+    assert r.attackers[0].chance_beyond is not None
+    # More of it in view, or the user has looked.
+    assert seen_to(97).doubts == []
+    only_the_keeper = seen_to(94, hidden=1)
+    assert only_the_keeper.doubts == [] and said(only_the_keeper) == said(r)
+    # One more: the second-last opponent is out of view too.
+    assert codes(seen_to(94, hidden=2), "beyond") == ["no_second_last"]
+
+
 def test_a_ball_whose_height_nothing_can_tell() -> None:
     assert codes(answer(reading=None), "beyond") == ["no_ball_height"] and said(answer(reading=None))["behind"] == "onside"
     # Where it sets the line, that could be on either side.
@@ -90,6 +108,7 @@ def test_who_attacks_must_not_be_a_guess() -> None:
     assert {d.code for d in r.doubts} == {"attack_contested"}
     r = answer([*DEFENCE, unsure(PASSER), BEYOND, BEHIND], suggested=True)
     assert [(d.code, d.key) for d in r.doubts] == [("attack_passer", "p")]
+    assert answer([*DEFENCE, unsure(PASSER, confirmed="said"), BEYOND, BEHIND], suggested=True).doubts == []
 
 
 def test_the_attackers_own_keeper_at_the_goal_they_attack() -> None:
@@ -140,6 +159,25 @@ def test_an_unknown_halfway_line_and_a_pitch_that_failed() -> None:
                        camera_covariance=(np.eye(7) * 1e12).tolist())
     r = answer(errors=lost)
     assert "pitch_failed" in codes(r, "beyond") and set(said(r).values()) == {"indeterminate"}
+
+
+def test_a_range_too_wide_to_tell_is_not_called_a_close_call() -> None:
+    # Nobody has a body: ±1.4 m. Within it, that is no close call; well beyond or behind it, it is an answer.
+    near = person("near", 92.5, 0)
+    r = answer([*PEOPLE, near])
+    wide = next(a for a in r.attackers if a.key == "near")
+    assert wide.uncertainty.range_m > 1 and said(r) == {"beyond": "offside", "near": "indeterminate", "behind": "onside"}
+    (doubt,) = wide.doubts
+    assert (doubt.code, doubt.source, doubt.key) == ("too_coarse", "pose_estimation", "near")
+    assert "near and d92 are measured without a 3D body" in doubt.text and wide.chance_beyond is None
+    # Where they stand is what is least known: it is about whoever that is.
+    lost = near.model_copy(update={"uncertainty_m": 3.0})
+    selection, scene = build([*PEOPLE, lost], ball=(70.0, 0.11, 30.0), reading=GROUND)
+    scene = scene.model_copy(update={"objects": [o.model_copy(update={"uncertainty_m": 3.0}) if o.key == "near" else o for o in scene.objects]})
+    inputs = offside_inputs(selection, scene, MOMENT)
+    r = with_doubts(inputs, offside_result(inputs, selection, scene), selection, scene)
+    doubt = next(d for a in r.attackers if a.key == "near" for d in a.doubts)
+    assert (doubt.source, doubt.key) == ("player_localization", "near") and "where near stands" in doubt.text
 
 
 def test_a_line_put_there_by_the_user_is_not_doubted_for_what_it_replaces() -> None:

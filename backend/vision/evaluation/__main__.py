@@ -178,6 +178,17 @@ by frame and pooled along tracks, with annotated boxes (``gt``) or the
 cached detections and the app's tracker (``detections``; see
 ``team_benchmark``).
 
+    uv run python -m backend.vision.evaluation team-tracks [--split valid|test]
+
+``team-tracks`` scores the teams of tracked players, and how far the tracks
+put an incident frame's teams right, with the app's own classes over the
+cached detections and embeddings (see ``team_tracks_benchmark``).
+
+    uv run python -m backend.vision.evaluation line-chance [--split valid|test]
+
+``line-chance`` checks the predicted chance that the line is at the right
+person against annotated positions (see ``line_chance_benchmark``).
+
     uv run python -m backend.vision.evaluation ground-positions [--split valid|test] [--clips NAMES]
         [--build [--frames N] [--mask-step N]] [--sweep] [--report FILE]
 
@@ -288,6 +299,14 @@ def main(argv: list[str] | None = None) -> int:
     from .team_benchmark import add_arguments as _team_arguments
 
     _team_arguments(tms)
+    ttr = sub.add_parser("team-tracks", help="Score tracked players' teams, and what they do for the incident frame.")
+    from .team_tracks_benchmark import add_arguments as _team_tracks_arguments
+
+    _team_tracks_arguments(ttr)
+    lch = sub.add_parser("line-chance", help="Check the predicted chance that the offside line is at the right person.")
+    from .line_chance_benchmark import add_arguments as _line_chance_arguments
+
+    _line_chance_arguments(lch)
     rid = sub.add_parser("reid-train", help="Train the re-identification head on SoccerNet GSR identities.")
     from .reid_train import add_arguments as _reid_arguments
 
@@ -382,6 +401,14 @@ def main(argv: list[str] | None = None) -> int:
         from .team_benchmark import main as _teams
 
         return _teams(args)
+    if args.command == "team-tracks":
+        from .team_tracks_benchmark import main as _team_tracks
+
+        return _team_tracks(args)
+    if args.command == "line-chance":
+        from .line_chance_benchmark import main as _line_chance
+
+        return _line_chance(args)
     if args.command == "player-tracking":
         from .player_tracking_benchmark import main as _player_tracking
 

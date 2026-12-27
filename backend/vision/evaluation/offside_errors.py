@@ -42,6 +42,8 @@ ACROSS_M = ((0.0, 5.0), (5.0, 15.0), (15.0, 30.0), (30.0, 60.0))
 #: marking error, px at 960 wide) to judge another.
 JUDGE_PX = 3.0
 PAIRS = 400
+#: Lines this near the annotated ones (median, px at 960 wide) look to sit on them.
+FITS_PX = 2.0
 
 
 def pair_errors(reference, automatic, parameters, covariance, length: float, width: float, seed: int = 0) -> dict | None:
@@ -134,12 +136,14 @@ def _frame(job) -> dict | None:
 
 
 def summarise(rows: list[dict]) -> dict:
-    from backend.vision.offside.uncertainty import CALIBRATION_SCALE, RANGE_SIGMAS
+    from backend.vision.offside.uncertainty import CALIBRATION_SCALE, CONFIRMED_SCALE, RANGE_SIGMAS
 
     out = {}
-    groups = {"all": rows, **{r: [q for q in rows if q["rating"] == r] for r in ("good", "usable", "poor")}}
+    groups = {"all": rows, **{r: [q for q in rows if q["rating"] == r] for r in ("good", "usable", "poor")},
+              "fits": [q for q in rows if q["marking_px"] <= FITS_PX]}
     for group, members in groups.items():
         per = {}
+        scale = CONFIRMED_SCALE if group == "fits" else CALIBRATION_SCALE
         for key in [f"{lo:g}-{hi:g}" for lo, hi in ACROSS_M] + ["height"]:
             e = np.array([[m["pairs"][key]["error_m"], m["pairs"][key]["predicted_m"]] for m in members if key in m["pairs"]])
             if len(e) < 5:
@@ -152,8 +156,8 @@ def summarise(rows: list[dict]) -> dict:
                         "p95_m": float(np.quantile(e[:, 0], 0.95)), "predicted_median_m": float(np.median(e[known, 1])),
                         # A Gaussian's |error| / sigma has its 68% and 95% points at 1 and 2.
                         "ratio_p68": float(np.quantile(ratio, 0.683)), "ratio_p95": float(np.quantile(ratio, 0.954)),
-                        "within_sigma": float(np.mean(ratio <= CALIBRATION_SCALE)),
-                        "within_range": float(np.mean(ratio <= RANGE_SIGMAS * CALIBRATION_SCALE))}
+                        "within_sigma": float(np.mean(ratio <= scale)),
+                        "within_range": float(np.mean(ratio <= RANGE_SIGMAS * scale))}
         out[group] = per
     return out
 

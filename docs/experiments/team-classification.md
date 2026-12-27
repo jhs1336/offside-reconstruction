@@ -290,6 +290,44 @@ Measured frame by frame with the detector's boxes and the app's tracker, as in E
 
 In the app this happens in the selection (`team_from: "tracks"` on a person); `teams.json` keeps the frame's own answer.
 
+## Appearance, and one team along a track
+
+**Date:** 2026-12-26. This replaces the smoothing of [Experiment 3](#experiment-3-pooling-along-tracks) and the close-calls rule above.
+**Code:** `teams/appearance.py`, `teams/steady.py`, `teams/along.py`; benchmark `evaluation team-tracks` ([`team_tracks_benchmark.py`](../../backend/vision/evaluation/team_tracks_benchmark.py)), which runs the app's own classes.
+
+**Method**
+
+1. **Colour**, as before: the two kits are fitted on every observation of the tracked seconds.
+2. **Appearance embeddings.** The tracker already embeds everyone in every other frame (DINOv2 with the re-identification head), so this costs no extra model run. The clip teaches itself: the surest half of each team's clear observations are the examples, and a linear classifier learns from them what the teams look like *here*. Nobody is judged by a classifier that has seen their own track.
+3. **One team along the track.** A track is a chain with two states. It may change person, seldom, but more often where two people overlap. Each observation gets the odds of its team from the whole track.
+4. **The incident frame** takes a track's team wherever the track is sure (log-odds of 4 or more), not only for close calls. If the frame was sure of the other team, the player stays marked "Check".
+
+**Results.** Detector boxes, the app's tracks with their second pass, 8 s windows. Settings were chosen on the 15 held-out `valid` clips. `test` (49 clips) was scored once with them, and once more only to add the former rule as a baseline.
+
+| Tracks | `valid` wrong | frames with an error | `test` wrong | frames with an error |
+|---|---|---|---|---|
+| Smoothed colours (before) | 1,652 | 14.2% | 1,259 | 10.9% |
+| Chain, colours only | 1,512 | 12.4% | 1,014 | 8.8% |
+| **Chain with embeddings (now)** | **894** | **9.8%** | **1,013** | **9.1%** |
+
+| Incident frame (without masks) | `valid` wrong | frames with an error | `test` wrong | frames with an error |
+|---|---|---|---|---|
+| The frame alone | 437 | 21.1% | 313 | 13.9% |
+| Close calls from the tracks (before) | 386 | 17.7% | 247 | 11.0% |
+| **Sure tracks for everyone (now)** | **255** | **12.9%** | **238** | **10.4%** |
+
+- **Tracks: a fifth fewer wrong teams on `test`,** all of it from the chain. **The embeddings added nothing there.** They nearly halve the errors on `valid`, almost all in match 3, whose kits are half in sun and half in shade. So they are for hard light, and cost nothing otherwise.
+- **The incident frame gains little on `test`** (247 to 238), and more people are marked to check (347 to 458). On `valid` a third of the errors go.
+- **The odds can be trusted.** On `test`, teams with log-odds of 4 to 6 were right 97.8% of the time, and over 12, 100.0%.
+
+**Tried and left out**
+
+- **A kit embedding trained on GSR** (teammates together, opponents apart): 793 wrong instead of 946 in the prototype on `valid`, with no fewer frames in error (10.1% against 10.5%). Not worth a second set of weights learnt from three matches.
+- **Learning from a correction.** One player corrected by hand was given to the classifier as an example. The total fell (1,788 to 1,335 over 45 simulated corrections), but 27 of the 45 made other players worse. A correction settles only whoever it names.
+- **Four in five of the sure players having to agree** on which team is which, before tracks are used: it gave up exactly where the frame was worst. With odds, three in five are enough.
+
+**Still wrong:** players in full sun whose kit washes out to nearly the other team's colour, for a whole window (match 3). Incidents tracked before this date keep their old track teams until the play is followed again.
+
 ## Use in the app
 
 - **Player detection view (incident frame).** After detection, the frame's teams are classified automatically, with masks, in 20–80 ms. They are classified again whenever the detections change (detecting again, or a role corrected), and the user's team corrections carry over. Boxes are coloured by team: amber A, cyan B, grey none, and dashed for a close call. The panel shows each kit's colour and size. Clicking a person opens the role menu, which now also has Team A / Team B / Neither, and "Back to automatic" once a team is set by hand. Saved as `teams.json`.
@@ -336,7 +374,7 @@ One readable person in one frame was enough to avoid it, so it should have been 
 - **Kits split by light** (match 3). Brightness is already ignored for coloured pixels. What remains is hue shifting in deep shade, with yellow turning toward olive.
 - **Kits that differ only in brightness** (navy against sky blue) would be confused by the chosen descriptor. None of the nine GSR matches has such a pair. `ColourSettings(space="hue_value")` handles it, at the cost measured above.
 - **Clothing segmentation.** Segment shirt and shorts (and skin, hair, socks) inside the person mask, rather than taking fixed bands of the box. This would help small and leaning players.
-- **Appearance embeddings.** Replace the histogram with a learned embedding (for example a re-identification network or a general image encoder), clustered the same way. That could separate alike kits and lighting, and also serve the tracker. GSR's team labels can train it.
+- **Kits washed out by the sun.** Normalising each player's colours by the grass beside them has not been tried.
 - **Goalkeepers by side.** Once the defending side is known, a goalkeeper's team follows from the goal they guard.
 
 ## Reproduce

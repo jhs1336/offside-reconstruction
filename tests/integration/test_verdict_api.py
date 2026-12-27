@@ -88,16 +88,19 @@ def test_an_earlier_answer_can_be_gone_back_to_and_left_again(api: TestClient, i
 def test_going_back_takes_the_pitch_along(api: TestClient, incident: dict) -> None:  # noqa: F811
     url, base = _reconstructed(api, incident), f"/api/incidents/{incident['id']}"
     line = api.get(f"{base}/offside").json()["result"]["line"]["world_x_m"]
+    api.put(f"{base}/selection/confirmed", json={"what": "pitch"})
     api.put(f"{base}/offside/boundary", json={"x_m": round(line + 1, 2)})
     was, pitch = api.get(f"{base}/offside").json(), api.get(f"{base}/calibration").json()
     points = [{**p, "u": p["u"] + 4} for p in _points()]
     assert _ended(api, api.post(f"{url}/calibration", json={"points": points}))["state"] == "done"
     # Not rebuilt yet: no answer of its own, and still nothing of it is lost.
     moved = api.get(f"{base}/calibration").json()
+    assert api.get(f"{base}/selection").json()["confirmed"] == {}
     number = next(a["number"] for a in _history(api, base) if a["line_set_by"] == "user")
     assert api.post(f"{base}/offside/history/{number}/return").json()["changed"] == ["pitch"]
     back = api.get(f"{base}/calibration").json()
     assert back["homography_pitch_to_image"] == pitch["homography_pitch_to_image"] and back["points"] == pitch["points"]
+    assert api.get(f"{base}/selection").json()["confirmed"] == {"pitch": "said"}
     # The line stays where it was put on that pitch. The bodies are made for it again.
     assert api.get(f"{base}/offside").json()["choices"] == was["choices"]
     assert api.get(f"{base}/bodies?approach=hybrid").json()["state"] == "stale"

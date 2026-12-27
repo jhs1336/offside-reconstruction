@@ -12,6 +12,7 @@ is every one before it that said something else (``answer_history``).
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 
 from backend.vision.pose import labels as pose_labels
@@ -61,14 +62,37 @@ CODE = ("backend/api", *(f"backend/vision/{part}" for part in (
 log = logging.getLogger(__name__)
 
 
-def inputs_version(store: IncidentStore, incident_id: str, approach: SceneApproach, align: AlignMode) -> str:
+def other_frame(app, incident_id: str) -> float:
+    """How far (frames, one sigma) the ball may have been played from the
+    frame: 0 while no other touch was found near it, or the user has said that
+    theirs is right. A touch counts as far as it is away, as often as it is
+    likely; that it is the pass meant, and not another one, is assumed."""
+    from .pipeline import _moment
+
+    store: IncidentStore = app.state.incident_store
+    seen = workspace.saved(store, incident_id)
+    if seen is not None and seen.moment_kept:
+        return 0.0
+    try:
+        _, other = _moment(app.state.video_store, store.get(incident_id))
+    except IncidentNotFoundError:
+        return 0.0
+    return round(math.sqrt(other.confidence) * abs(other.offset), 4) if other is not None else 0.0
+
+
+def current_version(app, incident_id: str, approach: SceneApproach = "auto", align: AlignMode = "image") -> str:
+    return inputs_version(app.state.incident_store, incident_id, approach, align, other_frame(app, incident_id))
+
+
+def inputs_version(store: IncidentStore, incident_id: str, approach: SceneApproach, align: AlignMode, other: float = 0.0) -> str:
     """Everything the incident's answers are made from, as it is now. Taken
-    before they are made: what changes meanwhile then gives another one."""
+    before they are made: what changes meanwhile then gives another one.
+    ``other``: ``other_frame``."""
     folder = store._folder(incident_id)
     labels = pose_labels.DEFAULT_ROOT
     labelled = sorted(file_version(p) or () for p in labels.rglob("*.json")) if labels.is_dir() else []
     return digest(incident_id, approach, align, [file_version(folder / name) for name in READ], labelled,
-                  source_version(*CODE))
+                  source_version(*CODE), other)
 
 
 class AnalysisStore:
@@ -117,7 +141,7 @@ def _remember(app, incident_id: str, approach: SceneApproach, align: AlignMode, 
             seen = workspace.saved(store, incident_id)
             if seen is None or not seen.skipped_bodies:
                 return
-        if inputs_version(store, incident_id, approach, align) != inputs:
+        if current_version(app, incident_id, approach, align) != inputs:
             return  # something changed while it was made: the next one counts
         history.add(incident_id, inputs, sources_of(store, incident_id, source_version(*CODE)), result,
                     corrections=taken(store, incident_id))
@@ -131,24 +155,26 @@ def write_down(app, incident_id: str) -> None:
     from .offside import build
 
     store: IncidentStore = app.state.incident_store
-    inputs = inputs_version(store, incident_id, "auto", "image")
-    found = analysis(app, incident_id, "auto", "image", lambda: build(store, incident_id, "auto", "image"))
+    inputs = current_version(app, incident_id)
+    found = analysis(app, incident_id, "auto", "image", lambda other: build(store, incident_id, other_frame=other))
     last = app.state.answer_history.list(incident_id, inputs, taken(store, incident_id))[:1]
     if not last or last[0].corrected != "same":
         _remember(app, incident_id, "auto", "image", inputs, found, whatever=True)
 
 
 def analysis(app, incident_id: str, approach: SceneApproach, align: AlignMode, make) -> OffsideStatus:
-    """The analysis, from ``make`` when something changed since the last one."""
+    """The analysis, from ``make`` (given ``other_frame``) when something
+    changed since the last one."""
     store: IncidentStore = app.state.incident_store
     analyses: AnalysisStore = app.state.analyses
+    other = other_frame(app, incident_id)
     try:
-        inputs = inputs_version(store, incident_id, approach, align)
+        inputs = inputs_version(store, incident_id, approach, align, other)
     except IncidentNotFoundError:
-        return make()  # which says so
+        return make(other)  # which says so
     found = analyses.get(incident_id, approach, align, inputs)
     if found is None:
-        found = make()
+        found = make(other)
         if found.state == "ready":
             analyses.save(incident_id, approach, align, inputs, found)
     _remember(app, incident_id, approach, align, inputs, found)
@@ -156,18 +182,19 @@ def analysis(app, incident_id: str, approach: SceneApproach, align: AlignMode, m
 
 
 def scene(app, incident_id: str, approach: SceneApproach, align: AlignMode, make) -> FinalSceneStatus:
-    """The scene, from ``make`` when something changed since; its analysis is
-    then the incident's last one."""
+    """The scene, from ``make`` (given ``other_frame``) when something changed
+    since; its analysis is then the incident's last one."""
     store: IncidentStore = app.state.incident_store
     cache: StageCache = app.state.stage_cache
+    other = other_frame(app, incident_id)
     try:
-        inputs = inputs_version(store, incident_id, approach, align)
+        inputs = inputs_version(store, incident_id, approach, align, other)
     except IncidentNotFoundError:
-        return make()
+        return make(other)
     encode, decode = of_model(FinalSceneStatus)
     found = cache.read("scene", inputs, decode)
     if found is None:
-        found = make()
+        found = make(other)
         if found.state == "ready":
             cache.write("scene", inputs, found, encode)
             if found.scene.offside is not None:

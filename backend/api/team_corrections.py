@@ -12,9 +12,9 @@ When the user moves detections between tracks by hand
 (``track_corrections``), the tracks' teams follow their detections
 (``rekey_tracks``): each frame keeps the automatic team it had, and a
 team set by hand stays with the track that kept most of its detections.
-The colours of single frames are not kept, so a changed track's margin is
-that of the one-team tracks it took detections from (or its team's
-typical margin), not measured again.
+A frame's odds follow its detection too. The colours of single frames are not
+kept, so a changed track's margin is that of the one-team tracks it took
+detections from (or its team's typical margin), not measured again.
 """
 
 from __future__ import annotations
@@ -26,7 +26,15 @@ import numpy as np
 
 from backend.vision.detection import Detection
 from backend.vision.detection.masks import iou, match_greedy
-from backend.vision.teams import TeamClassification, TeamMember, TeamSegment, with_corrections
+from backend.vision.teams import (
+    SURE_ODDS,
+    FrameOdds,
+    TeamClassification,
+    TeamMember,
+    TeamSegment,
+    chance_right,
+    with_corrections,
+)
 from backend.vision.teams.assign import TEAM_ROLES
 from backend.vision.teams.classify import DEFAULT_TEAMS
 from backend.vision.tracking import PlayerTracking
@@ -123,6 +131,7 @@ def rekey_tracks(previous: TeamClassification, old: PlayerTracking, new: PlayerT
     the same detections on other tracks after a correction by hand."""
     members = {m.key: m for m in previous.members}
     before = {(o.frame_index, o.detection.id): o.track_id for o in old.observations}
+    odds = {(int(m.key), a.frame): a for m in previous.members for a in m.along or ()}
     rows_of: dict[int, list] = {}
     for o in old.observations:
         rows_of.setdefault(o.track_id, []).append((o.frame_index, o.detection.id))
@@ -167,8 +176,12 @@ def rekey_tracks(previous: TeamClassification, old: PlayerTracking, new: PlayerT
         if base is None:
             base = TeamMember(key=key, class_name=track.class_name, team=None)
         share = count / max(len(rows_of.get(main, ())), 1) if main is not None else 0.0
-        margin = None
+        margin = chance = None
+        along: list[FrameOdds] = []
         if automatic is not None:
+            along = [odds[at] for frame, d in rows if (at := (before.get((frame, d)), frame)) in odds]
+            sizes = [abs(a.odds) for a in along if (a.odds > 0) == (automatic == 0)]
+            chance = round(chance_right(float(np.median(sizes))), 3) if sizes else None
             known = [(members[str(t)].margin, n) for t, n in sources.items()
                      if str(t) in members and members[str(t)].margin is not None
                      and len(members[str(t)].segments or ()) == 1 and members[str(t)].automatic_team == automatic]
@@ -179,7 +192,8 @@ def rekey_tracks(previous: TeamClassification, old: PlayerTracking, new: PlayerT
             "automatic_team": automatic, "reason": reason, "segments": segments,
             "observations": None if base.observations is None else int(round(base.observations * share)),
             "uncertain": automatic is not None and (previous.one_kit or len(segments or ()) > 1 or (
-                margin or 0.0) < DEFAULT_TEAMS.uncertain_margin),
+                (margin or 0.0) < DEFAULT_TEAMS.uncertain_margin if chance is None else chance < chance_right(SURE_ODDS))),
+            "chance": chance, "along": along or None,
             "margin": None if margin is None else round(margin, 4),
             "distances": base.distances if automatic is not None else None}))
     keys = {m.key for m in out}

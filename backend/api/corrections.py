@@ -224,7 +224,12 @@ def _put_selection(store: IncidentStore, incident_id: str, then: SavedCorrection
             and line.calibration_updated_at == then.calibration.updated_at):
         # It was placed on that pitch, which is the one there is now.
         line = line.model_copy(update={"calibration_updated_at": pitch.updated_at})
-    store.save_selection(record.model_copy(update={"incident_id": incident_id, "boundary": line,
+    confirmed = record.confirmed
+    if then.calibration is not None and pitch is not None:
+        # So was the pitch that was confirmed.
+        confirmed = [c.model_copy(update={"of": pitch.updated_at})
+                     if c.what == "pitch" and c.of == then.calibration.updated_at else c for c in confirmed]
+    store.save_selection(record.model_copy(update={"incident_id": incident_id, "boundary": line, "confirmed": confirmed,
                                                    "updated_at": now_utc()}))
 
 

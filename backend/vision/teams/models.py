@@ -57,6 +57,14 @@ class TeamSegment(_Model):
     team: TeamId
 
 
+class FrameOdds(_Model):
+    """How surely a track's team is known in one frame: the log-odds of team
+    0 (negative: team 1), from the whole track (``steady``)."""
+
+    frame: int
+    odds: float
+
+
 class TeamMember(_Model):
     #: The detection's ID, or the track's ID as text.
     key: str
@@ -93,6 +101,11 @@ class TeamMember(_Model):
     #: tracker switched to a player of the other team. ``team`` (and
     #: ``automatic_team``) is the team of most of the track.
     segments: list[TeamSegment] | None = None
+    #: How likely a track's team is right, by how often such a team was on
+    #: annotated matches (``steady.chance_right``), and its odds frame by
+    #: frame. ``None``: a frame's member, or a result from before these.
+    chance: Annotated[float, Field(ge=0, le=1)] | None = None
+    along: list[FrameOdds] | None = None
     #: The detection's or track's score.
     confidence: float | None = None
 

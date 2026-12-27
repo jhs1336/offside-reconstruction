@@ -38,12 +38,15 @@ corrected here; each route returns the new ``SelectionStatus``, as those do:
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import Literal
 
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.vision.detection import Detection
+from backend.vision.ground_positions.projection import GroundProjector
 from backend.vision.offside import (
     ContactMoment,
     ErrorInputs,
@@ -65,6 +68,7 @@ from backend.vision.world.models import AlignMode, WorldScene
 
 from . import answers
 from . import selection as selection_api
+from .body_windows import CAMERA_AGREEMENT_PX, mapping_disagreement
 from .calibration_models import CalibrationRecord
 from .incident_models import IncidentRecord
 from .incident_store import IncidentStore
@@ -97,18 +101,55 @@ router = APIRouter(tags=["offside"])
 DEFAULT_FRAME_RATE = 25.0
 
 
-def _against_the_pitch(calibration: CalibrationRecord) -> Literal["unchecked", "poor", "low"] | None:
+#: Fewer markings than this do not place a pitch by themselves.
+FEW_MARKINGS = 3
+#: What looking at the drawn lines cannot settle (``against_the_pitch``).
+NOT_BY_EYE = ("unchecked", "poor", "thin")
+
+
+def against_the_pitch(calibration: CalibrationRecord) -> Literal["unchecked", "poor", "thin", "low"] | None:
     """What the fit says against itself (``backend.vision.offside.doubts``)."""
-    if calibration.automatic is not None:
-        return "low" if calibration.automatic.confidence == "low" else None
+    automatic = calibration.automatic
+    if automatic is not None:
+        # The frames around it, or the user, may say where the pitch is all the same.
+        alone = automatic.hypothesis != "track" and not automatic.corrections and not automatic.line_corrections
+        if alone and automatic.quality is not None and automatic.quality.markings_seen < FEW_MARKINGS:
+            return "thin"
+        missed = any(not c.followed for c in (*automatic.corrections, *automatic.line_corrections))
+        return "low" if automatic.confidence == "low" or missed else None
     quality = calibration.fit.quality if calibration.fit is not None else None
     return quality.rating if quality is not None and quality.rating in ("unchecked", "poor") else None
 
 
-def _errors(incident: IncidentRecord, ctx: selection_api.Context) -> ErrorInputs:
+def own_lines(ctx: selection_api.Context) -> GroundProjector | None:
+    """The pitch as its own lines put it, if the camera saved with it, which
+    everyone is placed through, does not follow them."""
+    camera, saved = ctx.projector.camera, ctx.calibration
+    if camera is None or mapping_disagreement(saved.homography_pitch_to_image, saved.lens_k, camera) <= CAMERA_AGREEMENT_PX:
+        return None
+    return GroundProjector.of_homography(np.asarray(saved.homography_pitch_to_image), saved.lens_k, camera.width, camera.height)
+
+
+def tracked_ball_px(ctx: selection_api.Context, selection: OffsideSelection) -> float | None:
+    """How well (px) the ball track knows where the ball is in this frame, if
+    the ball used is the one it follows and the user has not said it is there."""
+    ball, track = selection.ball, ctx.ball_track
+    if ball is None or ball.source == "corrected" or track is None:
+        return None
+    point = track.result.at(track.incident_frame_index)
+    if point is None or math.dist((point.x, point.y), ball.image) > selection_api.BALL_MATCH_PX:
+        return None
+    return point.uncertainty_px
+
+
+def _errors(incident: IncidentRecord, ctx: selection_api.Context, selection: OffsideSelection, other_frame: float) -> ErrorInputs:
     """What the saved records say about the calculation's errors."""
     timing, camera = incident.timing, ctx.calibration.camera
     known = camera.uncertainty if camera is not None else None
+    pitch = against_the_pitch(ctx.calibration)
+    confirmed = pitch not in NOT_BY_EYE and selection_api.pitch_confirmed(ctx.record, ctx.calibration) is not None
+    if confirmed:
+        pitch = None  # it asks to compare the lines, which the user has done
     speeds = {}
     track_of = selection_api.tracks_of_people(ctx)
     if track_of:
@@ -122,7 +163,8 @@ def _errors(incident: IncidentRecord, ctx: selection_api.Context) -> ErrorInputs
         if at is not None:
             speeds = {key: v for key, path in paths.items() if (v := speed_along(*zip(*path), at)) is not None}
     return ErrorInputs(
-        pitch=_against_the_pitch(ctx.calibration),
+        pitch=pitch, pitch_confirmed=confirmed, other_frame=other_frame, ball_px=tracked_ball_px(ctx, selection),
+        own_lines=own_lines(ctx),
         projector=ctx.projector, camera_parameters=known.parameters if known is not None else (),
         camera_covariance=known.covariance if known is not None else (),
         calibrated_automatically=ctx.calibration.method == "automatic",
@@ -153,7 +195,7 @@ def _in_effect(ctx: selection_api.Context, direction: AttackDirection | None) ->
 
 
 def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, scene: WorldScene,
-              selection: OffsideSelection, choices: OffsideChoices) -> OffsideEstimate:
+              selection: OffsideSelection, choices: OffsideChoices, other_frame: float) -> OffsideEstimate:
     loaded = _meshes(store, ctx.incident_id, scene.approach) if scene.approach is not None else None
     meshes = loaded[0].vertices if loaded is not None else None
     moment = ContactMoment(frame_index=incident.timing.frame_index, time_s=incident.timing.time_s)
@@ -161,7 +203,7 @@ def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api
         second_last=choices.second_last, counted=choices.counted, parts={p.key: MeasuredPart(p.part, p.image) for p in choices.parts},
         boundary_x_m=choices.boundary_x_m, camera=ctx.projector.camera)
     inputs = offside_inputs(selection, scene, moment, meshes, corrections)
-    errors = _errors(incident, ctx)
+    errors = _errors(incident, ctx, selection, other_frame)
     result = offside_result(inputs, selection, scene, meshes, errors, corrections)
     if result is not None:
         result = with_doubts(inputs, result, selection, scene, meshes, errors, corrections)
@@ -169,8 +211,9 @@ def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api
 
 
 def _applied(ctx: selection_api.Context, selection: OffsideSelection, choices: OffsideChoices,
-             requested: SceneApproach) -> list[AppliedCorrection]:
-    """What the user set that differs from the system's, in words."""
+             requested: SceneApproach, out_of_view: int | None) -> list[AppliedCorrection]:
+    """What the user set that differs from the system's, in words.
+    ``out_of_view``: how many opponents the system takes to be."""
     out: list[AppliedCorrection] = []
 
     def add(kind, text, key=None):
@@ -182,10 +225,13 @@ def _applied(ctx: selection_api.Context, selection: OffsideSelection, choices: O
     if (attack.direction_source == "corrected" and attack.direction != attack.automatic_direction
             and attack.automatic_direction is not None):
         add("attack_direction", f"The {attack.direction} goal is attacked (system: the {attack.automatic_direction}).")
-    if selection.opponents_out_of_view is not None:
+    if selection.opponents_out_of_view not in (None, out_of_view):
         add("opponents_out_of_view", f"Opponents out of view, nearer the goal: {selection.opponents_out_of_view}.")
     ball = selection.ball
-    if ball is not None and ball.source == "corrected":
+    own = selection.automatic_ball
+    # Confirmed where it was found, nothing is corrected.
+    if ball is not None and ball.source == "corrected" and not (
+            own is not None and (tuple(ball.image), ball.height_m) == (tuple(own.image), own.height_m)):
         add("ball", f"The ball is where you put it, {ball.height_m:.2f} m up"
                     + ("." if selection.automatic_ball is not None else " (the system found none)."), "ball")
     for m in selection.members:
@@ -216,14 +262,14 @@ _SCENE_FIELDS = ("attack_team", "attack_direction", "opponents_out_of_view", "ba
 
 
 def _automatic(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, placed: WorldScene,
-               used: OffsideSelection, requested: SceneApproach, align: AlignMode) -> OffsideEstimate:
+               used: OffsideSelection, requested: SceneApproach, align: AlignMode, other_frame: float) -> OffsideEstimate:
     """The estimate without the user's corrections (``placed``, ``used``:
     the scene and the selection with them)."""
     record = SelectionRecord(incident_id=ctx.incident_id, updated_at=ctx.record.updated_at)
     approach = choose_approach(store, ctx.incident_id, replace(ctx, record=record), requested)
     if approach == placed.approach and all(getattr(ctx.record, f) == getattr(record, f) for f in _SCENE_FIELDS):
         # Only the calculation was corrected: the scene is the system's own.
-        return _estimate(store, incident, ctx, placed, used, OffsideChoices())
+        return _estimate(store, incident, ctx, placed, used, OffsideChoices(), other_frame)
     own = replace(ctx, record=record, stored=False, lost=0)
     attack, notes = selection_api._status(own).selection.attack, []
     if attack.team is None and used.attack.team is not None:
@@ -233,45 +279,47 @@ def _automatic(store: IncidentStore, incident: IncidentRecord, ctx: selection_ap
         record.attack_direction = used.attack.direction
         notes.append("The system could not tell the direction of the attack: yours is used.")
     scene, sel, _ = place(store, ctx.incident_id, own, approach, align)
-    return _estimate(store, incident, own, scene, sel.selection, OffsideChoices()).model_copy(update={"notes": notes})
+    return _estimate(store, incident, own, scene, sel.selection, OffsideChoices(), other_frame).model_copy(update={"notes": notes})
 
 
 # --- the estimate --------------------------------------------------------------------
 
 
 def report(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, scene: WorldScene,
-           selection: OffsideSelection, requested: SceneApproach, align: AlignMode) -> OffsideStatus:
+           selection: OffsideSelection, requested: SceneApproach, align: AlignMode, other_frame: float = 0.0) -> OffsideStatus:
     """The offside estimate over a world scene that is already built
-    (``world.place``, with the bodies ``choose_approach`` gives)."""
+    (``world.place``, with the bodies ``choose_approach`` gives).
+    ``other_frame``: ``answers.other_frame``."""
     choices, warnings = _in_effect(ctx, selection.attack.direction)
     current: list[Approach] = current_approaches(store, ctx.incident_id, ctx)
     if choices.bodies not in (None, "none", *current):
         warnings.append(f"The {choices.bodies} bodies you chose to measure on are missing or out of date: others are "
                         "used. Reconstruct them again, or go back to automatic.")
         choices = choices.model_copy(update={"bodies": None})
-    estimate = _estimate(store, incident, ctx, scene, selection, choices)
-    corrections = _applied(ctx, selection, choices, requested)
+    estimate = _estimate(store, incident, ctx, scene, selection, choices, other_frame)
+    hidden = estimate.inputs.hidden
+    corrections = _applied(ctx, selection, choices, requested, hidden.automatic_count if hidden is not None else None)
     inputs = estimate.inputs.model_copy(update={"warnings": [*warnings, *estimate.inputs.warnings]})
     return OffsideStatus(
         state="ready", inputs=inputs, result=estimate.result, corrections=corrections, choices=choices,
-        automatic=_automatic(store, incident, ctx, scene, selection, requested, align) if corrections else None,
+        automatic=_automatic(store, incident, ctx, scene, selection, requested, align, other_frame) if corrections else None,
         available_bodies=current)
 
 
 def build(store: IncidentStore, incident_id: str, requested: SceneApproach = "auto",
-          align: AlignMode = "image") -> OffsideStatus:
+          align: AlignMode = "image", other_frame: float = 0.0) -> OffsideStatus:
     ctx = selection_api._context(store, incident_id)
     if isinstance(ctx, str):
         return OffsideStatus(state="unavailable", reason=ctx)
     scene, sel, _ = place(store, incident_id, ctx, choose_approach(store, incident_id, ctx, requested), align)
-    return report(store, store.get(incident_id), ctx, scene, sel.selection, requested, align)
+    return report(store, store.get(incident_id), ctx, scene, sel.selection, requested, align, other_frame)
 
 
 @router.get("/api/incidents/{incident_id}/offside")
 def get_offside(incident_id: str, request: Request, approach: SceneApproach = "auto",
                 align: AlignMode = "image") -> OffsideStatus:
     return answers.analysis(request.app, incident_id, approach, align,
-                            lambda: build(request.app.state.incident_store, incident_id, approach, align))
+                            lambda other: build(request.app.state.incident_store, incident_id, approach, align, other))
 
 
 # --- correcting it --------------------------------------------------------------------

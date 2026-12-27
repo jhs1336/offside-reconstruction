@@ -4,6 +4,7 @@ hand-made scenes with known positions and known errors."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -15,7 +16,7 @@ from backend.vision.offside import ErrorInputs, offside_inputs, offside_result, 
 from backend.vision.offside.body_parts import MHR_ARMS, MHR_VERTICES, arm_points
 from backend.vision.offside.margins import classify
 from backend.vision.offside.uncertainty import (
-    CALIBRATION_SCALE, RANGE_SIGMAS, Perturbation, camera_shift, camera_variants, contact_sigma_frames, propagate,
+    CALIBRATION_SCALE, CONFIRMED_SCALE, RANGE_SIGMAS, Perturbation, ball_sigma_px, camera_shift, camera_variants, contact_sigma_frames, propagate,
 )
 from backend.vision.pose.landmarks import LANDMARKS
 from tests.unit.test_offside import KEEPER, L, MOMENT, W, ball_reading, build, mirrored, person, placed
@@ -190,6 +191,29 @@ def test_the_cameras_covariance_moves_points_as_refitting_would() -> None:
     assert sigma(a, "pitch_calibration") == pytest.approx(expected, abs=2e-3)
 
 
+def test_a_confirmed_pitch_is_as_sure_as_ones_whose_lines_fit() -> None:
+    people = [*DEFENCE, person("a", 93, 0, z=60)]
+    errors = calibrated(rot_z=0.002)
+    before, after = attacker(result(people, errors=errors)), attacker(result(people, errors=replace(errors, pitch_confirmed=True)))
+    assert sigma(after, "pitch_calibration") == pytest.approx(sigma(before, "pitch_calibration") * CONFIRMED_SCALE / CALIBRATION_SCALE, abs=2e-4)
+    assert after.margin_m == before.margin_m and after.uncertainty.range_m < before.uncertainty.range_m
+    # Measured on automatic ones only.
+    by_hand = replace(errors, calibrated_automatically=False)
+    assert attacker(result(people, errors=replace(by_hand, pitch_confirmed=True))).uncertainty == attacker(result(people, errors=by_hand)).uncertainty
+
+
+def test_a_camera_that_leaves_its_own_lines_is_as_wrong_as_they_are_apart() -> None:
+    people = [*DEFENCE, person("a", 93, 0, z=60)]
+    turned = look_at(np.array([52.5, 15.0, 100.0]), np.array([90.4, 0.0, 35.0]), 3000.0, 1920, 1080)
+    errors = replace(calibrated(rot_z=0.0005), own_lines=GroundProjector.of_homography(turned.ground_homography(), 0.0, 1920, 1080))
+    apart = [turned.to_plane(CAMERA.project(np.array([p]))[0], 0.0)[0, 0] - p[0] for p in ([93.0, 0, 60.0], [92.0, 0, 30.0])]
+    a = attacker(result(people, errors=errors))
+    assert sigma(a, "pitch_calibration") == pytest.approx(abs(apart[0] - apart[1]), abs=5e-3)
+    # The drawn lines are the pitch's own: that they fit says nothing of the camera.
+    confirmed = attacker(result(people, errors=replace(errors, pitch_confirmed=True)))
+    assert sigma(confirmed, "pitch_calibration") == pytest.approx(sigma(a, "pitch_calibration"), abs=2e-3)
+
+
 def test_a_badly_known_camera_is_never_taken_for_a_good_one() -> None:
     people = [*DEFENCE, person("a", 93, 0, z=60)]
     good = attacker(result(people, errors=calibrated(rot_x=0.001, rot_z=0.001, centre_y=0.3)))
@@ -215,6 +239,8 @@ def test_the_contact_moment_matters_by_how_fast_the_two_separate() -> None:
     together, apart = timing(5.0, 5.0), timing(5.0, -3.0)
     assert sigma(together, "contact_time") == pytest.approx(0, abs=1e-6) and together.uncertainty.rate_m_s == 0
     assert sigma(apart, "contact_time") == pytest.approx(8 * dt, abs=1e-3) and apart.uncertainty.rate_m_s == 8
+    # Another frame may be the one.
+    assert contact_sigma_frames(False, 1.5) == pytest.approx(math.hypot(contact_sigma_frames(False), 1.5))
     # Without tracks, a usual speed for each.
     assert sigma(attacker(result(people)), "contact_time") == pytest.approx(2 * dt * math.sqrt(2), abs=1e-3)
 
@@ -229,6 +255,11 @@ def test_the_balls_errors_count_only_where_the_ball_sets_the_boundary() -> None:
     # 0.3 m of height, 42.5 m along the pitch from a camera 18 m above it.
     assert sigma(ahead, "ball_localization") >= 0.3 * 42.5 / 18 - 1e-3
     assert ahead.uncertainty.rate_m_s is None
+    # A ball the track is unsure of, until the user says that it is there; never surer than one that is seen.
+    assert ball_sigma_px(1080) == ball_sigma_px(1080, 0.5) == 1.6 and ball_sigma_px(720, 6.0) == 6.0
+    unsure = attacker(result(people, ball=(95.0, 2.0, 30.0), reading=reading, errors=replace(errors, ball_px=12.0), roles=roles))
+    seen = attacker(result(people, ball=(95.0, 2.0, 30.0), reading=reading, errors=replace(errors, ball_px=1.0), roles=roles))
+    assert sigma(unsure, "ball_localization") >= sigma(ahead, "ball_localization") == sigma(seen, "ball_localization")
 
 
 def test_speed_from_tracked_positions() -> None:

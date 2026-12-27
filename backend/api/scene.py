@@ -177,7 +177,7 @@ def _components(incident: IncidentRecord, ctx, selection, world: WorldScene, req
     return out
 
 
-def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, align: AlignMode) -> FinalSceneStatus:
+def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, align: AlignMode, other_frame: float = 0.0) -> FinalSceneStatus:
     incident = _incident(store, incident_id)
     ctx = selection_api._context(store, incident_id)
     if isinstance(ctx, str):
@@ -191,7 +191,7 @@ def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, ali
         bodies = SceneBodies(approach=scene.approach, created_at=record.created_at,
                              mesh_url=f"/api/incidents/{incident_id}/bodies/{scene.approach}.glb?v={version}",
                              count=sum(1 for o in scene.objects if o.body is not None))
-    offside = offside_report(store, incident, ctx, scene, sel.selection, requested, align)
+    offside = offside_report(store, incident, ctx, scene, sel.selection, requested, align, other_frame)
     t, frame = incident.timing, incident.frame_image
     final = FinalScene(
         incident=SceneIncident(id=incident_id, video_file_name=incident.video.file_name, frame_index=t.frame_index,
@@ -211,14 +211,14 @@ def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, ali
 def final_scene(incident_id: str, request: Request, approach: SceneApproach = "auto",
                 align: AlignMode = "image") -> FinalSceneStatus:
     return answers.scene(request.app, incident_id, approach, align,
-                         lambda: _build(_store(request), incident_id, approach, align))
+                         lambda other: _build(_store(request), incident_id, approach, align, other))
 
 
 @router.post("/api/incidents/{incident_id}/scene")
 def store_final_scene(incident_id: str, request: Request, approach: SceneApproach = "auto",
                       align: AlignMode = "image") -> FinalSceneRecord:
     store = _store(request)
-    built = _build(store, incident_id, approach, align)
+    built = _build(store, incident_id, approach, align, answers.other_frame(request.app, incident_id))
     if built.state != "ready":
         raise HTTPException(status.HTTP_409_CONFLICT, built.reason)
     try:

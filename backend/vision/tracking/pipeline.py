@@ -51,6 +51,7 @@ MASK_CONFIDENCE = 0.3
 
 Progress = Callable[[int, int], None]
 Observer = Callable[[int, np.ndarray, list[Detection]], None]
+Looked = Callable[[int, list[Detection], np.ndarray], None]
 #: ``(N, D)`` L2-normalised appearance embeddings of an image's ``(N, 4)`` boxes.
 Embed = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
@@ -60,13 +61,14 @@ def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: Playe
                  reset_on_lost_motion: bool = False, total: int | None = None,
                  progress: Progress | None = None, observe: Observer | None = None,
                  refine: RefineSettings | None = None, embed: Embed | None = None,
-                 embed_every: int = 2) -> PlayerTracking:
+                 embed_every: int = 2, looked: Looked | None = None) -> PlayerTracking:
     """Track the people through ``frames`` (each its time and RGB image, in
     order, at the video's frame rate ``fps``). ``cuts`` are frame indices
     where a new shot starts. ``observe``, when given, is called with each
     frame's index, image and detected people, while the image is at hand
     (e.g. to collect their colours for the teams, ``teams.TrackColours``).
-    ``refine`` and ``embed``: the second pass (see the module doc)."""
+    ``refine`` and ``embed``: the second pass (see the module doc);
+    ``looked`` is given the embeddings it is made with, frame by frame."""
     start = time.perf_counter()
     cut_frames = set(int(c) for c in cuts)
     tracker = Tracker(settings, fps)
@@ -108,6 +110,8 @@ def track_frames(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: Playe
             frame_boxes.append(boxes)
             motions.append(motion)
             looks.append(embed(image, boxes) if k % max(1, embed_every) == 0 and len(boxes) else None)
+            if looked is not None and looks[-1] is not None:
+                looked(when.frame_index, people, looks[-1])
         if observe is not None:
             observe(when.frame_index, image, people)
         times.append(when)
