@@ -6,8 +6,6 @@ import { messageOf } from '../format';
 const POLL_MS = 1000;
 /** Frames either side: enough of the ball's path before and after a touch. */
 const EITHER_SIDE = 30;
-/** The ball is followed first, then the players around it are looked at: how the time is divided. */
-const BALL_SHARE = 0.6;
 
 export function useMomentScan(videoId: string | null, pts: readonly number[] | null, frame: number | null) {
   const [status, setStatus] = useState<PassScanStatus | null>(null);
@@ -49,12 +47,10 @@ export function useMomentScan(videoId: string | null, pts: readonly number[] | n
     }
   }, [videoId, scanId]);
   const p = status?.scan.progress;
-  const within = p && p.stage_total > 0 ? p.stage_done / p.stage_total : null;
   return {
     running,
     since,
-    // One short stretch: what counts is how far its two parts are.
-    share: !running || within === null ? null : p?.stage === 'people' ? BALL_SHARE + (1 - BALL_SHARE) * within : BALL_SHARE * within,
+    share: running ? (p?.share ?? null) : null,
     detail: p?.stage === 'people' ? 'Looking at the players near the ball' : p?.stage === 'ball' ? 'Looking for the ball' : null,
     stopping: status?.scan.state === 'stopping',
     madeAt: status !== null && !running ? status.scan.id : null,

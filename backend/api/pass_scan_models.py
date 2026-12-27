@@ -61,7 +61,10 @@ class PassScanProgress(_Model):
     stage: str | None = None
     stage_done: int = 0
     stage_total: int = 0
-    #: Estimated seconds left, from the chunks done in this run.
+    #: How much of the whole search is done (0 to 1), the current chunk's
+    #: part too (``None``: not running, or the models are still being loaded).
+    share: float | None = None
+    #: Estimated seconds left, from how long this run has taken so far.
     remaining_s: float | None = None
 
 

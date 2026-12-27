@@ -1107,6 +1107,20 @@ describe('the passes of a search', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 other touch' }));
     expect(screen.getByText('Touch, left foot')).toBeInTheDocument();
   });
+  it('says how far the search is, and first that it is getting ready', async () => {
+    have.video = true;
+    const searching = (progress: object) => ({
+      scan: { id: 'scan_1', state: 'running', first_time_s: 0, last_time_s: 20, whole_video: false, progress: { done_frames: 0, total_frames: 250, stage: null, stage_done: 0, stage_total: 0, remaining_s: null, share: null, ...progress }, shown: 0, passes: 0 },
+      record: { warnings: [] }, cuts: [], touches: [], passes: [],
+    });
+    scanned = searching({});
+    open(`#/incident/${ID}/moment`);
+    expect(await screen.findByRole('progressbar', { name: 'Getting ready' })).not.toHaveAttribute('value');
+    scanned = searching({ stage: 'people', stage_done: 5, stage_total: 10, share: 0.62, remaining_s: 40 });
+    const bar = await screen.findByRole('progressbar', { name: 'Looking for passes' }, { timeout: 4000 });
+    expect(bar).toHaveAttribute('value', '0.62');
+    expect(screen.getByText('40 seconds left')).toBeInTheDocument();
+  });
   it('can be searched for again in a video that was searched before, here or elsewhere', async () => {
     have.video = true;
     scanned = {

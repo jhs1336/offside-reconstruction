@@ -58,7 +58,7 @@ export function MomentList({ moment: m }: { readonly moment: Moment }) {
         {scan === null ? <p className="note">Go to the pass yourself, or have the passes near here found for you.</p> : null}
         {running && scan !== null ? (
           <>
-            <Working label={scan.state === 'stopping' ? 'Stopping' : 'Looking for passes'} usual={scan.progress.remaining_s !== null ? `${duration(scan.progress.remaining_s)} left` : undefined} value={scan.progress.done_frames} max={scan.progress.total_frames} />
+            <Working label={scan.state === 'stopping' ? 'Stopping' : scan.progress.share == null ? 'Getting ready' : 'Looking for passes'} usual={scan.progress.remaining_s !== null ? `${duration(scan.progress.remaining_s)} left` : undefined} value={scan.progress.share ?? undefined} max={1} />
             <Button kind="quiet" disabled={scans.busy || scan.state === 'stopping'} onClick={() => void scans.stop()}>Stop</Button>
           </>
         ) : form}

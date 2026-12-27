@@ -155,3 +155,19 @@ def test_the_spotter_always_sees_a_whole_window(video) -> None:
         assert (min(frames), max(frames)) == (low, high) and all(len(clip) == 10 for clip in seen)
         assert (scores.first_frame, scores.last_frame) == (first, last)
         assert scores.probs[:, COLUMNS.index("PASS")] == pytest.approx([f / 100 for f in range(first, last + 1)], abs=0.005)
+
+
+@pytest.mark.parametrize("stretches", [[(1.0, True)], [(0.4, True), (1.0, True)], [(0.4, False), (1.0, True)]])
+def test_how_much_of_a_chunk_is_done_only_grows_and_ends_at_all_of_it(stretches) -> None:
+    from backend.api.pass_scan import _ChunkShare
+
+    share, said = _ChunkShare(), []
+    said += [share.at("actions", k, 10) for k in range(1, 11)] + [share.at("ball", 0, 100)]
+    before = 0
+    for end, passes in stretches:
+        said += [share.at("ball", k, 100) for k in range(before + 1, int(end * 100) + 1)]
+        said += [share.at("people", k, 7) for k in range(1, 8)]
+        said += [share.at("passes", k, 3) for k in range(1, 4)] if passes else []
+        before = int(end * 100)
+    assert said == sorted(said) and 0 < said[0] < 0.2 and said[-1] == pytest.approx(1.0)
+    assert max(b - a for a, b in zip(said, said[1:])) < 0.15

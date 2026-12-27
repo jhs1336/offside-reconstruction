@@ -66,6 +66,37 @@ class _Stopped(Exception):
     pass
 
 
+class _ChunkShare:
+    """How much of a chunk is done, from what ``scan_chunk`` reports. The
+    chunk's cuts come first, then the actions, then each stretch between
+    close-ups: its ball, people and passes. How long each takes was measured
+    on ten seconds of broadcast (cuts 13%, actions 19%, ball 22%, people 41%,
+    passes 5%)."""
+
+    CUTS, ACTIONS = 0.13, 0.19
+    #: Where each part of a stretch starts, and how much of it that is.
+    PARTS = {"ball": (0.0, 0.32), "people": (0.32, 0.61), "passes": (0.93, 0.07)}
+
+    def __init__(self) -> None:
+        self._stage = ""
+        #: The chunk's frames before this stretch, and to where the ball is followed (shares).
+        self._from = self._to = 0.0
+
+    def at(self, stage: str, done: int, total: int) -> float:
+        part = done / total if total > 0 else 1.0
+        if stage == "actions":
+            return self.CUTS + self.ACTIONS * part
+        start, size = self.PARTS[stage]
+        if stage == "ball":
+            if self._stage not in ("ball", ""):
+                self._from = self._to
+            self._to = part
+            part = 1.0
+        self._stage = stage
+        within = self._from + (self._to - self._from) * (start + size * part)
+        return self.CUTS + self.ACTIONS + (1 - self.CUTS - self.ACTIONS) * within
+
+
 @dataclass
 class _Job:
     progress: PassScanProgress
@@ -187,13 +218,20 @@ class PassScanService:
             for a, b in todo:
                 if job.stop:
                     raise _Stopped
-                started = time.perf_counter()
+                started, size, chunk_share = time.perf_counter(), b - a + 1, _ChunkShare()
+                before, frames = job.progress.done_frames, job.progress.total_frames
+                job.progress = job.progress.model_copy(update={"share": round(before / frames, 4) if before else None})
 
                 def progress(stage: str, done: int, total: int) -> None:
                     if job.stop:
                         raise _Stopped
-                    job.progress = job.progress.model_copy(update={"stage": stage, "stage_done": done,
-                                                                   "stage_total": total})
+                    here = chunk_share.at(stage, done, total)
+                    each = (sum(job.chunk_seconds) / len(job.chunk_seconds) if job.chunk_seconds
+                            else (time.perf_counter() - started) / (here * size))
+                    job.progress = job.progress.model_copy(update={
+                        "stage": stage, "stage_done": done, "stage_total": total,
+                        "share": round((before + here * size) / frames, 4),
+                        "remaining_s": round(each * (frames - before - here * size), 0)})
 
                 chunk = scan_chunk(source, a, b, bounds, ball, players, estimator, self.settings, fps, threshold,
                                    model, progress, lock=self._poses.lock if self._poses is not None else None,
@@ -204,7 +242,7 @@ class PassScanService:
                 job.chunk_seconds.append((time.perf_counter() - started) / (b - a + 1))
                 done = job.progress.done_frames + (b - a + 1)
                 left = job.progress.total_frames - done
-                job.progress = PassScanProgress(done_frames=done, total_frames=job.progress.total_frames,
+                job.progress = PassScanProgress(done_frames=done, total_frames=frames, share=round(done / frames, 4),
                                                 remaining_s=round(left * sum(job.chunk_seconds) / len(job.chunk_seconds), 0))
             record.finished_at = now_utc()
             store.save_scan(record)
@@ -218,7 +256,7 @@ class PassScanService:
             if reader is not None:
                 reader.close()
             give_back()
-            job.progress = job.progress.model_copy(update={"stage": None, "stage_done": 0, "stage_total": 0})
+            job.progress = job.progress.model_copy(update={"stage": None, "stage_done": 0, "stage_total": 0, "share": None})
 
 
 def _settings_dict(settings: ScanSettings) -> dict:

@@ -110,6 +110,8 @@ export interface PassScanProgress {
   readonly stage: string | null;
   readonly stage_done: number;
   readonly stage_total: number;
+  /** How much of the whole search is done, 0 to 1 (null: not running, or it has not got going yet). */
+  readonly share?: number | null;
   readonly remaining_s: number | null;
 }
 
