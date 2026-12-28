@@ -25,7 +25,10 @@ export function useTools(work: Work) {
   const add = async (at: P2) => {
     const known = new Set(selection?.people.map((p) => p.key));
     // Better than a bare spot: someone faintly seen there has an outline, so they can also get a body.
-    const faint = detectionUnder(work.detections?.result.detections ?? [], known, at, work.width / 160);
+    const { detections = [], closer = [], merged = [] } = work.detections?.result ?? {};
+    // Most merged boxes are someone who is shown already: only those the frames around have a person for.
+    const absent = new Set(people.status?.missing?.map((m) => m.detection_id));
+    const faint = detectionUnder([...detections, ...closer, ...merged.filter((d) => absent.has(d.id))], known, at, work.width / 160);
     if (faint !== null) {
       await work.changeRole(faint.id, 'player');
       finish(true, () => pick(faint.id));

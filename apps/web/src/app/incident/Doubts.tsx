@@ -1,9 +1,11 @@
 /** What the answer rests on that nobody has settled, each with the shortest way to settle it. */
 import type { AttackerMargin, Doubt } from '../../offside/offside-api';
-import { confirmFound, setAttackTeam, setBall, setOpponentsOutOfView, setPersonTeam } from '../../selection/selection-api';
+import { addMissing, confirmFound, nobodyThere, setAttackTeam, setBall, setOpponentsOutOfView, setPersonTeam } from '../../selection/selection-api';
 import type { TeamId } from '../../teams/teams-api';
 import { Alert, Button } from '../ui/controls';
 import { stepIndex } from './steps';
+import type { PersonRole } from '../../detection/detection-api';
+import type { MissingPerson } from '../../selection/selection-api';
 import type { Work, WorkProps } from './work';
 
 /** Put someone in a team (null: in neither), however they came to be here. */
@@ -21,6 +23,22 @@ export function ballConfirmed({ selection }: Work): boolean {
 export function unseenConfirmed({ inputs }: Work): boolean {
   const hidden = inputs?.hidden ?? null;
   return hidden !== null && hidden.source === 'corrected' && hidden.count === hidden.automatic_count;
+}
+
+/** Someone the frames around show: added with their outline if this frame has one, else where they stood. */
+function addThem(work: Work, m: MissingPerson, team: TeamId | null = null): Promise<unknown> {
+  return m.detection_id !== null ? work.changeRole(m.detection_id, m.class_name as PersonRole) : work.people.change(() => addMissing(work.id, m.id, team));
+}
+/** The ways to add them: with a team to choose where it is not known. Whoever has an outline gets one by their kit. */
+export function waysToAdd(work: Work, m: MissingPerson): readonly { readonly text: string; readonly does: () => Promise<unknown> }[] {
+  if (m.team !== null || m.detection_id !== null) return [{ text: 'Add them', does: () => addThem(work, m) }];
+  return ([0, 1] as const).map((t) => ({ text: `Add to ${work.teamName(t)}`, does: () => addThem(work, m, t) }));
+}
+export const nobodyIsThere = (work: Work, m: MissingPerson) => work.people.change(() => nobodyThere(work.id, m.id));
+/** The dashed box they are in, close up on the footage. */
+export function lookCloser(work: Work, { box: b }: MissingPerson) {
+  if (work.shown === '3d') work.setLayout({ show: 'both' });
+  work.picture.current?.zoomTo({ x: b.x_min, y: b.y_min, w: b.x_max - b.x_min, h: b.y_max - b.y_min });
 }
 
 /** The next click on the footage places the ball. */
@@ -52,6 +70,10 @@ export function Settle({ work, doubt }: WorkProps & { readonly doubt: Doubt }) {
         return [act('Nobody is there', () => people.change(() => setOpponentsOutOfView(id, 0))), act('One is there', () => people.change(() => setOpponentsOutOfView(id, 1)))];
       case 'unseen_more': // the goalkeeper is one of them
         return [act('Count only the goalkeeper', () => people.change(() => setOpponentsOutOfView(id, 1))), act('Count another defender', () => people.change(() => setOpponentsOutOfView(id, 2)))];
+      case 'missing_person': {
+        const m = people.status?.missing?.find((x) => x.id === key);
+        return m === undefined ? null : [...waysToAdd(work, m).map((w) => act(w.text, w.does)), act('Nobody is there', () => nobodyIsThere(work, m)), act('Look closer', () => lookCloser(work, m))];
+      }
       case 'no_ball':
         return point('Place the ball');
       case 'faint_ball':

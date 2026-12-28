@@ -29,6 +29,7 @@ from ..geometric.skeleton import body_frame
 from ..mhr import MHR_INDEX, SUPPORT, to_canonical
 from ..models import (
     FrameHybrid,
+    HiddenInfo,
     HybridCorrection,
     HybridPlacement,
     HybridSettingsInfo,
@@ -38,6 +39,7 @@ from ..models import (
 from ..placement import CameraFrameBody, place
 from ..scoring import landmark_errors, project, reprojection_report, silhouette, silhouette_iou
 from .body import FREE_DOFS
+from .hidden import Help, fit_hidden
 from .fit import TERMS, FitResult, FitTarget, HybridSettings, PersonFit, Start, fit, stature_prior
 
 #: A turn of the whole body beyond this (degrees) is reported.
@@ -170,32 +172,33 @@ def reconstruct(image_rgb: np.ndarray, camera: Camera, people: list[PersonInput]
                 grounds: dict[str, GroundEvidence] | None = None, settings: HybridSettings = HybridSettings(),
                 appearance: AppearanceSettings = AppearanceSettings(), landmark_model: str | None = None,
                 offsets_model: str | None = None, progress: Progress | None = None,
-                fits: FitMemory | None = None) -> HybridResult:
+                fits: FitMemory | None = None, helps: dict[str, Help] | None = None) -> HybridResult:
     """Approach C for one frame: approach A's estimate (steps 1-3) and
     ``contact`` placement as the start, then the fit. ``grounds`` are the
     people's ground positions with their spreads (by key); ``estimator``
-    must offer ``posable``; people in ``fits`` are not fitted again. Raises
-    what the estimator raises."""
+    must offer ``posable``; people in ``fits`` are not fitted again; ``helps``:
+    who is partly hidden, by key (``hidden``). Raises what the estimator raises."""
     start = time.perf_counter()
     est = estimate(image_rgb, camera, people, estimator, appearance, progress)
     return from_estimates(image_rgb.shape[:2], camera, est, estimator, grounds, settings, appearance, landmark_model,
-                          start, offsets_model, progress, fits)
+                          start, offsets_model, progress, fits, helps)
 
 
 def from_estimates(shape: tuple[int, int], camera: Camera, est: Estimated, estimator, grounds: dict[str, GroundEvidence] | None = None,
                    settings: HybridSettings = HybridSettings(), appearance: AppearanceSettings = AppearanceSettings(),
                    landmark_model: str | None = None, started: float | None = None,
                    offsets_model: str | None = None, progress: Progress | None = None,
-                   fits: FitMemory | None = None) -> HybridResult:
+                   fits: FitMemory | None = None, helps: dict[str, Help] | None = None) -> HybridResult:
     """The fit and the record, from the body model's estimates (``estimate``)."""
     start = time.perf_counter() if started is None else started
     targets, starts, fallback = start_targets(camera, est, grounds)
     people: list[PersonFit | None] = [None] * len(targets)
+    hidden = [i for i, t in enumerate(targets) if t.key in (helps or {})]
     keys: list[str] = []
     if fits is not None:
         keys = [fits.key(camera, settings, t, e, f) for t, e, f in zip(targets, est.estimates, fallback)]
         people = [fits.get(k) for k in keys]
-    todo = [i for i, f in enumerate(people) if f is None]
+    todo = [i for i, f in enumerate(people) if f is None and i not in hidden]
     result = (fit(lambda rows: estimator.posable([est.estimates[todo[r]] for r in rows]), camera,
                   [targets[i] for i in todo], settings, [fallback[i] for i in todo],
                   part_of(progress, "fitting")) if todo else FitResult([], 0, 0.0))
@@ -203,8 +206,27 @@ def from_estimates(shape: tuple[int, int], camera: Camera, est: Estimated, estim
         people[i] = f
         if fits is not None:
             fits.put(keys[i], f)
+    about = {}
+    for i in hidden:
+        people[i], about[targets[i].key] = _hidden(estimator, camera, targets[i], est.estimates[i], fallback[i], helps[targets[i].key],
+                                                   settings, fits)
     return build(shape, camera, est, targets, starts, people, settings, appearance, landmark_model, start,
-                 offsets_model, result.elapsed_s, result.evaluations)
+                 offsets_model, result.elapsed_s, result.evaluations, hidden=about)
+
+
+def _hidden(estimator, camera: Camera, target: FitTarget, estimate_, fallback: np.ndarray, help_: Help, settings: HybridSettings,
+            fits: FitMemory | None = None) -> tuple[PersonFit, HiddenInfo]:
+    """Someone partly hidden (``hidden.fit_hidden``), and what the record says of it."""
+    known = help_.known
+    about = HiddenInfo() if known is None else HiddenInfo(
+        frames=list(known.frames), stature_m=round(known.stature_m, 3), stature_sigma_m=round(known.stature_sigma_m, 3))
+    key = fits.key(camera, settings, (target, help_), estimate_, fallback) if fits is not None else None
+    found = fits.get(key) if fits is not None else None
+    if found is None:
+        found = fit_hidden(estimator, camera, target, estimate_, fallback, help_, settings)
+        if fits is not None:
+            fits.put(key, found)
+    return found, about
 
 
 def start_targets(camera: Camera, est: Estimated, grounds: dict[str, GroundEvidence] | None = None):
@@ -231,7 +253,7 @@ def start_targets(camera: Camera, est: Estimated, grounds: dict[str, GroundEvide
 def build(shape: tuple[int, int], camera: Camera, est: Estimated, targets: list[FitTarget], starts: list,
           fits: list[PersonFit], settings: HybridSettings, appearance: AppearanceSettings, landmark_model: str | None,
           started: float, offsets_model: str | None, fit_elapsed_s: float, evaluations: int,
-          sequences: dict | None = None, sequence_info=None) -> HybridResult:
+          sequences: dict | None = None, sequence_info=None, hidden: dict[str, HiddenInfo] | None = None) -> HybridResult:
     """The record and meshes of fitted people (``fits`` in ``est.people``
     order); ``sequences`` is per key what a fit over neighbouring frames
     adds (``PersonSequenceInfo``), ``sequence_info`` the record's."""
@@ -291,7 +313,8 @@ def build(shape: tuple[int, int], camera: Camera, est: Estimated, targets: list[
             reprojection=reprojection_report(errors, box_height), silhouette_iou=_opt(iou1),
             keypoints_world=[None if not np.isfinite(q).all() else _r(q) for q in world26],
             keypoints_image=[None if not np.isfinite(q).all() else _r(q, 2) for q in image26],
-            params=params, notes=_notes(f, t, corr, start_px, fit_px, offset), sequence=sequences.get(p.key)))
+            params=params, notes=_notes(f, t, corr, start_px, fit_px, offset), sequence=sequences.get(p.key),
+            hidden=(hidden or {}).get(p.key)))
         meshes.append((p.key, f.vertices.astype(np.float32)))
     bodies = FrameHybrid(
         approach="hybrid", created_at=datetime.now(timezone.utc), width=w, height=h, model=est.info,

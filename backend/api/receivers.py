@@ -8,14 +8,22 @@ needed. The ball's flight ends at the next touch in its track, found as the
 video scan finds touches (``passes.touches``), with the feet of the tracked
 people where those were kept.
 
+An incident made from a suggested pass knows whom the scan of the video thought it
+was for (``CandidateRecord.receiver``). The scan follows the same ball and people on
+its own, so where this names nobody, theirs is used (``from_the_scan``).
+
 It is a suggestion. The user's own choice (``selection.json``) replaces it,
 and what the system says is then kept beside it.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
 import numpy as np
 
+from backend.vision.detection.masks import iou
 from backend.vision.ground_positions.skeleton import KEYPOINTS
 from backend.vision.passes.faint import add_faint
 from backend.vision.passes.interaction import PersonPose
@@ -27,6 +35,7 @@ from backend.vision.selection import OffsideSelection, ReceiverChance, ReceiverS
 
 from .ball_tracking_models import BallTrackRecord
 from .ground_position_models import TrackPoseRecord
+from .incident_models import CandidateRecord
 from .player_tracking_models import PlayerTrackRecord
 
 #: Someone this likely is looked at first; below it, they are only said to be
@@ -36,6 +45,20 @@ from .player_tracking_models import PlayerTrackRecord
 SURE = 0.7
 #: Everyone with less than this chance is left out of the list.
 WORTH_SAYING = 0.05
+#: Someone in the frame is the scan's receiver from this overlap of their boxes on,
+#: and the scan is used for a frame at most this many from its own.
+SCAN_IOU, SCAN_FRAMES = 0.5, 2
+
+
+@dataclass(frozen=True)
+class PlacedPerson:
+    """Someone added by hand who is on a track, with their box in the frame by the
+    frames around. The one box there is another's (``other_track``, ``other_key``)."""
+
+    track_id: int
+    box: tuple[float, float, float, float]
+    other_track: int | None = None
+    other_key: str | None = None
 
 _TOUCHED: dict[tuple, int | None] = {}
 
@@ -67,8 +90,15 @@ def _people(tracks: PlayerTrackRecord, poses: TrackPoseRecord | None, first: int
 
 
 def predict(selection: OffsideSelection, passer: str, tracks: PlayerTrackRecord, track_of: dict[int, str],
-            ball: BallTrackRecord, poses: TrackPoseRecord | None) -> ReceiverPrediction | None:
-    """Everyone's chance, by the selection's keys. ``track_of``: track ID to key."""
+            ball: BallTrackRecord, poses: TrackPoseRecord | None,
+            added: Mapping[str, PlacedPerson] = {}) -> ReceiverPrediction | None:
+    """Everyone's chance, by the selection's keys. ``track_of``: track ID to key;
+    ``added``: who was added by hand and is on a track, by key."""
+    track_of = dict(track_of)
+    for key, p in added.items():
+        if p.other_track is not None and p.other_key is not None:
+            track_of[p.other_track] = p.other_key
+        track_of[p.track_id] = key
     track = ball.result
     first, last = track.first_frame_index, track.last_frame_index
     contact = ball.incident_frame_index - first
@@ -78,6 +108,8 @@ def predict(selection: OffsideSelection, passer: str, tracks: PlayerTrackRecord,
     for f, here in people.items():
         for p in here:
             boxes.setdefault(track_of.get(p.track_id, p.track_id), {})[f] = tuple(p.box)
+    for key, p in added.items():
+        boxes.setdefault(key, {})[contact] = tuple(p.box)
     paths = {}
     for person in selection.people:
         if person.key not in boxes and person.box is not None:
@@ -131,3 +163,25 @@ def suggestion(selection: OffsideSelection, prediction: ReceiverPrediction | Non
         sure=best is not None and outcome != "opponent" and not prediction.faint and (outcome == "received" or best.probability >= SURE), chances=chances, nobody=round(prediction.nobody, 3),
         outcome=outcome, reached=reached if outcome in ("received", "opponent") else None,
         watched_s=round((flight.end - flight.contact) * seconds_per_frame, 2))
+
+
+def from_the_scan(candidate: CandidateRecord, selection: OffsideSelection, own: ReceiverSuggestion | None,
+                  added: Mapping[str, tuple[float, float, float, float]], can_receive: Callable[[str], bool]) -> ReceiverSuggestion | None:
+    """``own``, or whom the scan had the pass for when that names nobody.
+    ``added``: the boxes of those added by hand, where known."""
+    told = candidate.receiver
+    if told is None or abs(candidate.offset_frames) > SCAN_FRAMES or (own is not None and (own.key is not None or own.outcome == "kept")):
+        return own
+    boxes = {p.key: tuple(p.box.as_list()) if p.box is not None else added.get(p.key) for p in selection.people}
+    keys = [k for k, box in boxes.items() if box is not None]
+    if not keys:
+        return own
+    overlap = iou(np.array([told.box]), np.array([boxes[k] for k in keys]))[0]
+    key = keys[int(overlap.argmax())]
+    if overlap.max() < SCAN_IOU or not can_receive(key):
+        return own
+    chance = ReceiverChance(key=key, probability=told.probability, angle_deg=told.angle_deg, miss_m=told.miss_m,
+                            reason="the search through the video had it going to them")
+    out = own or ReceiverSuggestion(key=None)
+    return out.model_copy(update={"key": key, "automatic_key": key, "probability": told.probability, "sure": False,
+                                  "chances": [chance, *(c for c in out.chances if c.key != key)]})

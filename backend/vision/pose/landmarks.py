@@ -39,6 +39,9 @@ LANDMARKS: tuple[str, ...] = (
     "left_heel", "right_heel", "left_big_toe", "right_big_toe", "left_small_toe", "right_small_toe",
 )
 INDEX = {name: i for i, name in enumerate(LANDMARKS)}
+#: Each leg below the hip.
+LEGS: tuple[tuple[int, ...], ...] = tuple(
+    tuple(INDEX[f"{side}_{joint}"] for joint in ("knee", "ankle", "heel", "big_toe", "small_toe")) for side in ("left", "right"))
 
 #: The groups the request names, for reporting.
 GROUPS: dict[str, tuple[str, ...]] = {

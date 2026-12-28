@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     first = source.index.position_of(source.index.frame_at_time(args.start))
     fps = source.frame_rate or 25.0
     last = min(len(source) - 1, first + int(round(args.seconds * fps)) - 1)
-    detector = RFDetrDetector(replace(default_settings(args.device), masks=False))
+    detector = RFDetrDetector(replace(default_settings(args.device), masks=False, closer=None))
 
     def progress(done: int, total: int) -> None:
         if done % 25 == 0 or done == total:

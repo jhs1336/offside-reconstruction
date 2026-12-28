@@ -563,6 +563,17 @@ class SequenceInfo(_Model):
     bodies: int = 0
 
 
+class HiddenInfo(_Model):
+    """Someone partly hidden behind another person, fitted with what other frames show
+    of them (``hybrid.hidden``)."""
+
+    #: The frames of their track in which they are in the clear (``[]``: there are none,
+    #: or they could not be read), and their height by those.
+    frames: list[int] = []
+    stature_m: float | None = None
+    stature_sigma_m: float | None = None
+
+
 class PersonHybrid(_Model):
     key: str
     class_name: str
@@ -588,6 +599,8 @@ class PersonHybrid(_Model):
     notes: list[str] = []
     #: Set when fitted over neighbouring frames.
     sequence: PersonSequenceInfo | None = None
+    #: Set for someone partly hidden behind another person.
+    hidden: HiddenInfo | None = None
     summary: PersonSummary | None = None
 
 

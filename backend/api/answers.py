@@ -56,7 +56,7 @@ READ = (RECORD_NAME, CALIBRATION_NAME, DETECTIONS_NAME, TEAMS_NAME, GROUND_POSIT
                       for name in (BODIES_NAME, BODIES_MESH_NAME)))
 CODE = ("backend/api", *(f"backend/vision/{part}" for part in (
     "world", "offside", "selection", "teams", "pose", "ground_positions", "reconstruction", "detection",
-    "passes",
+    "passes", "tracking",
     "calibration/camera_model", "calibration/camera_tracking", "calibration/hybrid_calibration")))
 
 log = logging.getLogger(__name__)

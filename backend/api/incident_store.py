@@ -46,6 +46,7 @@ from .workspace_models import WorkspaceRecord
 from .world_models import WorldRecord
 from .scene_models import FinalSceneRecord
 from .incident_models import (
+    CandidateReceiver,
     AnnotationPoint,
     Annotations,
     AnnotationsInput,
@@ -118,6 +119,9 @@ class IncidentStore:
         self._lock = threading.Lock()
         #: Held while a workspace is read, changed and saved.
         self._workspaces = threading.Lock()
+        #: Held while the incident frame's people are read, changed and saved:
+        #: by the user, by finding them again, and when tracking ends (``put_back``).
+        self.people = threading.RLock()
 
     def _folder(self, incident_id: str) -> Path:
         # The ID pattern also blocks path traversal ("..", separators).
@@ -337,12 +341,19 @@ class IncidentStore:
 
     def move_video(self, incident_id: str, path: Path) -> None:
         """The incident's video is somewhere else now."""
+        self._change_record(incident_id, lambda r: {"video": r.video.model_copy(update={"source_path": str(path)})})
+
+    def keep_receiver(self, incident_id: str, receiver: CandidateReceiver) -> None:
+        """Whom the scan that suggested the incident's frame had the pass for."""
+        self._change_record(incident_id, lambda r: {"candidate": r.candidate.model_copy(update={"receiver": receiver})}
+                            if r.candidate is not None else {})
+
+    def _change_record(self, incident_id: str, change: Callable[[IncidentRecord], dict]) -> None:
         with self._lock:
             record = self.get(incident_id)
-            video = record.video.model_copy(update={"source_path": str(path)})
             place = self._folder(incident_id) / RECORD_NAME
             temp = place.with_suffix(".json.tmp")
-            temp.write_text(record.model_copy(update={"video": video}).model_dump_json(indent=2), encoding="utf-8")
+            temp.write_text(record.model_copy(update=change(record)).model_dump_json(indent=2), encoding="utf-8")
             os.replace(temp, place)
 
     def get_bodies(self, incident_id: str, approach: str) -> BodyRecord:

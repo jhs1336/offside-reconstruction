@@ -27,7 +27,7 @@ Measured on SoccerNet GSR in docs/experiments/team-classification.md.
 Command line: ``python -m backend.vision.teams IMAGE...``.
 """
 
-from .along import TrackTeam, chance_of, settle_teams
+from .along import TrackTeam, chance_of, numbered_otherwise, settle_teams, sure_at, team_at
 from .appearance import DEFAULT_APPEARANCE, AppearanceSettings, appearance_lean, own_examples
 from .assign import (
     DEFAULT_PEOPLE,
@@ -104,10 +104,13 @@ __all__ = [
     "frame_candidates",
     "grass_colour",
     "kmeans",
+    "numbered_otherwise",
     "observation_odds",
     "own_examples",
     "refit",
     "settle_teams",
     "steady",
+    "sure_at",
+    "team_at",
     "with_corrections",
 ]

@@ -45,6 +45,9 @@ Each doubt ``withholds``
 ``unseen_more``        none       The same with the goalkeeper already taken to be
                                   there: someone else could be too. The verdict
                                   stands, and the user is asked to check
+``missing_person``     beyond     The frames around this one show someone who was
+                                  not found in it, and as an opponent they would
+                                  move the line so far that the verdict changes
 ``no_ball``            beyond     The ball could be nearer the goal
 ``faint_ball``         all or     The ball was barely seen: nothing while the
                        none       line is not at it, every verdict when it is
@@ -64,10 +67,12 @@ and only the attackers whose verdict changes are left without one.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
+from ..quality.line import line_at
 from ..selection.models import OffsideSelection, ScenePerson
 from ..selection.suggest import ELIGIBLE_CLASSES
 from ..world.models import WorldScene
@@ -253,17 +258,53 @@ def _of_the_teams(inputs: OffsideInputs, result: OffsideResult, selection: Offsi
     return out
 
 
+@dataclass(frozen=True)
+class Unfound:
+    """Someone the frames around show and this one does not (``tracking.missing``)."""
+
+    key: str
+    pitch_m: tuple[float, float]
+    #: ``None``: not known.
+    team: int | None
+
+
+def moved_by(person: Unfound, inputs: OffsideInputs, result: OffsideResult) -> float:
+    """How much nearer the goal (m) the line would be with them as an opponent
+    (0: no nearer, or they are no opponent)."""
+    attack, line, second = inputs.attack, result.line, inputs.second_last
+    if attack is None or line is None or line.set_by == "user" or person.team == attack.team:
+        return 0.0
+    if second is not None and second.status == "chosen":
+        return 0.0
+    x = min(attack.length_m - attack.sign * (attack.goal_line_x_m - person.pitch_m[0]), attack.length_m)
+    hidden = inputs.hidden.count if inputs.hidden is not None else 0
+    ball = inputs.ball.attack_x_m if inputs.ball is not None else None
+    then = line_at([*(o.attack_x_m for o in inputs.opponents), x], hidden, ball)
+    return max(0.0, then - line.attack_x_m) if then is not None else 0.0
+
+
+def _of_the_missing(a: AttackerMargin, unfound: Sequence[Unfound], inputs: OffsideInputs, result: OffsideResult) -> list[Doubt]:
+    """Whoever would change this attacker's verdict by being there: with one
+    opponent more, the line can only be nearer the goal."""
+    if a.classification != "offside_position":
+        return []
+    return [Doubt(code="missing_person", key=p.key, withholds="beyond", text=(
+        "The frames around this one show a player who has no label here. As a defender they would move the line."))
+        for p in unfound if (by := moved_by(p, inputs, result)) > 0 and a.margin_m - by < a.uncertainty.range_m]
+
+
 def with_doubts(inputs: OffsideInputs, result: OffsideResult, selection: OffsideSelection, scene: WorldScene,
                 meshes: Mapping[str, np.ndarray] | None = None, errors: ErrorInputs = ErrorInputs(),
-                corrections: OffsideCorrections = OffsideCorrections()) -> OffsideResult:
+                corrections: OffsideCorrections = OffsideCorrections(), unfound: Sequence[Unfound] = ()) -> OffsideResult:
     """The result (``margins.offside_result``, of the same arguments) with
-    what is not settled, and without the verdicts that depend on it."""
+    what is not settled, and without the verdicts that depend on it.
+    ``unfound``: who seems to be missing from the frame."""
     general = [*_of_the_pitch(errors), *_of_the_attack(selection), *_of_the_line(inputs, result, selection)]
     teams = _of_the_teams(inputs, result, selection, scene, meshes, errors, corrections)
     attackers = []
     for a in result.attackers:
         behind = a.classification == "onside_position"
-        doubts = [d for d in (*general, *_of_themselves(a, result), *teams.get(a.key, []))
+        doubts = [d for d in (*general, *_of_themselves(a, result), *_of_the_missing(a, unfound, inputs, result), *teams.get(a.key, []))
                   if d.withholds == "all" or (d.withholds == "beyond" and not behind)]
         # A pitch that failed is why it is coarse.
         doubts += [] if any(d.code == "pitch_failed" for d in doubts) else _too_coarse(a, inputs)

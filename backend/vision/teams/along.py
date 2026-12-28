@@ -76,7 +76,8 @@ def odds_at(member: TeamMember, frame_index: int) -> float | None:
     return abs(min(member.along, key=lambda a: abs(a.frame - frame_index)).odds)
 
 
-def _sure(member: TeamMember, frame_index: int) -> bool:
+def sure_at(member: TeamMember, frame_index: int) -> bool:
+    """Whether a track's team at a frame needs no second look."""
     if member.source == "corrected":
         return True
     odds = odds_at(member, frame_index)
@@ -96,6 +97,23 @@ def chance_of(member: TeamMember | None, settled: TrackTeam | None) -> float | N
     return chance_by_margin(member.margin)
 
 
+def numbered_otherwise(frame: TeamClassification, tracks: TeamClassification, track_of: Mapping[str, int],
+                       frame_index: int) -> bool | None:
+    """Whether the tracks' teams 0 and 1 are the frame's 1 and 0 (``None``: the
+    two classifications cannot be matched). ``track_of``: the track each of the
+    frame's members is on."""
+    seen = {m.key: m for m in tracks.members}
+    same = swapped = 0
+    for m in frame.members:
+        team = team_at(seen.get(str(track_of[m.key])), frame_index) if m.key in track_of else None
+        if m.team is not None and not m.uncertain and team is not None:
+            same += team == m.team
+            swapped += team != m.team
+    most = max(same, swapped)
+    share = MIN_AGREEING_SHARE if any(m.along for m in tracks.members) else MIN_AGREEING_SHARE_NO_ODDS
+    return None if most < MIN_AGREEING or most < share * (same + swapped) else swapped > same
+
+
 def settle_teams(frame: TeamClassification, tracks: TeamClassification, track_of: Mapping[str, int],
                  frame_index: int) -> dict[str, TrackTeam]:
     """The team of each of the frame's people that their track settles, by
@@ -103,16 +121,9 @@ def settle_teams(frame: TeamClassification, tracks: TeamClassification, track_of
     each member is on. Empty when the two classifications cannot be matched."""
     seen = {m.key: m for m in tracks.members}
     along = {m.key: team_at(seen.get(str(track_of[m.key])), frame_index) for m in frame.members if m.key in track_of}
-    same = swapped = 0
-    for m in frame.members:
-        if m.team is not None and not m.uncertain and along.get(m.key) is not None:
-            same += along[m.key] == m.team
-            swapped += along[m.key] != m.team
-    most = max(same, swapped)
-    share = MIN_AGREEING_SHARE if any(m.along for m in tracks.members) else MIN_AGREEING_SHARE_NO_ODDS
-    if most < MIN_AGREEING or most < share * (same + swapped):
+    flip = numbered_otherwise(frame, tracks, track_of, frame_index)
+    if flip is None:
         return {}
-    flip = swapped > same
     out = {}
     for m in frame.members:
         team = along.get(m.key)
@@ -127,6 +138,6 @@ def settle_teams(frame: TeamClassification, tracks: TeamClassification, track_of
         if odds is None and m.team is None:
             continue
         by_hand = track.source == "corrected"
-        out[m.key] = TrackTeam(team, _sure(track, frame_index) and (open_ or by_hand),
+        out[m.key] = TrackTeam(team, sure_at(track, frame_index) and (open_ or by_hand),
                                None if odds is None or by_hand else chance_right(odds))
     return out

@@ -16,6 +16,10 @@ detections: detect again.
 by hand (player, goalkeeper, referee or other person); ``DELETE`` on the
 same path goes back to the automatic role (``detection_corrections``).
 
+A player merged into whoever they stand behind comes back when the tracks around
+the frame show both (``put_back``): here when there are tracks already, else when
+tracking ends.
+
 ``POST .../detection/by-hand`` is the way on when the detector cannot run
 here or fails: it saves that nobody was looked for, so that everyone and the
 ball can be placed by hand (``selection``). It never replaces what was found.
@@ -38,6 +42,7 @@ from .detection_service import DetectionService, DetectionUnavailable, pitch_fra
 from .gpu import bodies_aside
 from .incident_models import IncidentRecord
 from .incident_store import DETECTIONS_DEBUG_NAME, IncidentNotFoundError, IncidentStore, now_utc
+from .put_back import after_detecting, follow_on_tracks, take_over
 from . import verdict
 from .workspace import follow_people, new_keys
 
@@ -85,17 +90,30 @@ def detect_incident(incident_id: str, request: Request) -> DetectionRecord:
         # The stored PNG is lossless, so this means the file was changed.
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "The stored frame image does not match the incident's pixel hash.")
-    corrected_at = None
+    with store.people:
+        saved = _save_found(store, request, incident, calibration, result)
+    follow_on_tracks(store, incident_id)
+    return saved
+
+
+def _save_found(store: IncidentStore, request: Request, incident: IncidentRecord, calibration: CalibrationRecord | None,
+                result: FrameDetections) -> DetectionRecord:
+    """What was found, with what the user said about the people found before,
+    and the players the tracks bring back."""
+    incident_id, corrected_at = incident.id, None
     previous = _previous(store, incident_id, incident)
+    lost = 0
     if previous is not None:
         result, lost = carry_over(previous.result, result)
+    result, instead = after_detecting(store, incident_id, incident.timing.frame_index, result)
+    if previous is not None:
         if any(d.source == "corrected" for d in result.detections):
-            corrected_at = previous.corrected_at
+            corrected_at = previous.corrected_at or now_utc()
         if lost:
             note = (f"{lost} earlier role correction{'s' if lost > 1 else ''} could not be matched to the new "
                     f"detections and {'were' if lost > 1 else 'was'} dropped.")
             result = result.model_copy(update={"warnings": [*result.warnings, note]})
-        moved = new_keys(previous.result, result)
+        moved = {**new_keys(previous.result, result), **{p.key: d.id for p, d in instead}}
         request.app.state.answer_history.follow_people(incident_id, moved)
         verdict.follow_people(store, incident_id, moved)
         nameless = follow_people(store, incident_id, moved)
@@ -117,8 +135,9 @@ def detect_incident(incident_id: str, request: Request) -> DetectionRecord:
             previous, record.model_copy(update={"calibration_updated_at": previous.calibration_updated_at})):
         # The same people again keep their time, so that nothing made from them is taken for out of date.
         record = record.model_copy(update={"created_at": previous.created_at})
-    debug = png(read_frame(frame_path), result)
-    return store.save_detections(record, debug)
+    saved = store.save_detections(record, png(read_frame(store.frame_path(incident_id)), record.result))
+    take_over(store, incident_id, instead)
+    return saved
 
 
 @router.post("/api/incidents/{incident_id}/detection/by-hand")
@@ -170,20 +189,27 @@ def _previous(store: IncidentStore, incident_id: str, incident: IncidentRecord) 
 
 def _change_role(incident_id: str, detection_id: str, role, request: Request) -> DetectionRecord:
     store = _store(request)
-    try:
-        record = store.get_detections(incident_id)
-        frame_path = store.frame_path(incident_id)
-    except IncidentNotFoundError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No detections for this incident.") from None
-    try:
-        result = set_role(record.result, detection_id, role)
-    except KeyError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such detection.") from None
-    except CorrectionError as exc:
-        raise HTTPException(422, str(exc)) from None
-    corrected = any(d.source == "corrected" for d in result.detections)
-    record = record.model_copy(update={"result": result, "corrected_at": now_utc() if corrected else None})
-    return store.save_detections(record, png(read_frame(frame_path), result))
+    with store.people:
+        try:
+            record = store.get_detections(incident_id)
+            frame_path = store.frame_path(incident_id)
+        except IncidentNotFoundError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No detections for this incident.") from None
+        try:
+            result = set_role(record.result, detection_id, role)
+        except KeyError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such detection.") from None
+        except CorrectionError as exc:
+            raise HTTPException(422, str(exc)) from None
+        now, corrected = now_utc(), any(d.source == "corrected" for d in result.detections)
+        others = {d.id for d in result.detections} != {d.id for d in record.result.detections}
+        # Somebody more, or fewer: their feet and landmarks are still to be found.
+        saved = store.save_detections(record.model_copy(update={
+            "result": result, "corrected_at": now if corrected else None,
+            "created_at": now if others else record.created_at}), png(read_frame(frame_path), result))
+    if others:
+        follow_on_tracks(store, incident_id)
+    return saved
 
 
 @router.put("/api/incidents/{incident_id}/detection/detections/{detection_id}/role")

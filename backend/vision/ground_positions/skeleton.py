@@ -38,6 +38,9 @@ FOOT_POINTS: dict[Side, tuple[str, ...]] = {
     "left": ("L_Ankle", "l_ankle", "l_mankle", "l_calc", "l_5meta", "l_toe", "l_big_toe"),
     "right": ("R_Ankle", "r_ankle", "r_mankle", "r_calc", "r_5meta", "r_toe", "r_big_toe"),
 }
+#: Both feet: when one of someone behind another is the other's, the one left says
+#: too little of where they stand.
+BOTH_FEET: tuple[tuple[int, ...], ...] = (tuple(INDEX[n] for names in FOOT_POINTS.values() for n in names),)
 ANKLE_POINTS = frozenset({"L_Ankle", "R_Ankle", "l_ankle", "r_ankle", "l_mankle", "r_mankle"})
 
 #: Height of each foot point above the pitch with the foot flat on it, in

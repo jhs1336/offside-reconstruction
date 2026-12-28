@@ -70,6 +70,7 @@ from backend.vision.reconstruction.glb import write_glb
 from backend.vision.reconstruction.hybrid import HybridResult, HybridSettings
 from backend.vision.reconstruction.hybrid import Weights as HybridWeights
 from backend.vision.reconstruction.hybrid import reconstruct as reconstruct_hybrid
+from backend.vision.reconstruction.hybrid.hidden import Help, Known, known_from
 from backend.vision.reconstruction.hybrid.offsets import load as load_offsets
 from backend.vision.reconstruction.models import Approach
 from backend.vision.reconstruction.placement import GroundAnchor
@@ -93,6 +94,7 @@ from .body_windows import _LOOSE_SYNTHPOSE, PersonEntry, TrackSources, build_win
 from .calibration_models import CalibrationRecord
 from .gpu import release_others
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .jobs import JobCancelled
 from .pose_landmarks import is_current as landmarks_current
 from .stage_cache import NO_CACHE, StageCache
 
@@ -325,13 +327,15 @@ def reconstruct_bodies(
         offsets_model = landmark_model if measured is not None else None
 
         def run():
+            helps = _hidden_helps(request, store, incident_id, ctx, wanted, service.model(model), settings, appearance,
+                                  landmark_model, progress)
             if frames <= 0:
                 body_model = service.model(model)
                 fits = CachedFits(service.cache, body_model.key) if isinstance(body_model, CachedBodyModel) else None
                 return reconstruct_hybrid(image, camera, inputs, body_model, grounds, settings, appearance,
-                                          landmark_model, offsets_model, progress, fits)
+                                          landmark_model, offsets_model, progress, fits, helps)
             return _temporal(request, store, incident_id, image, camera, inputs, service.model(model), grounds,
-                             settings, appearance, landmark_model, offsets_model, frames, progress)
+                             settings, appearance, landmark_model, offsets_model, frames, progress, helps)
     else:
         def run():
             return reconstruct(image, camera, inputs, service.model(model), appearance, landmark_model, progress)
@@ -377,8 +381,62 @@ def _frame_people(ctx, landmark_record, landmarks: dict[str, np.ndarray] | None 
                         landmarks=landmarks.get(d.id)) for d in ctx.people]
 
 
+def _hidden_helps(request: Request, store: IncidentStore, incident_id: str, ctx, wanted: set[str], estimator, settings, appearance,
+                  landmark_model: str | None, progress: Progress | None = None) -> dict[str, Help]:
+    """For whoever was put back from behind another player (``put_back``), what other
+    frames show of them (``clear_frames``) and where they may be hidden. Empty, and
+    nothing done, when there is nobody like that. What is missing (tracks, the video) is
+    gone without."""
+    hidden = [d for d in ctx.people if d.put_back is not None and d.id in wanted]
+    if not hidden:
+        return {}
+    from backend.vision.pose.estimators import DEFAULT_MODEL
+
+    from .body_sequences import _reader
+    from .cached_models import key_of
+    from .clear_frames import clear_moments, pack_known, read_moments, unpack_known
+    from .stage_cache import source_version
+
+    known: dict[str, Known] = {}
+    try:
+        on = {key: track for track, key in selection_api.tracks_of_people(ctx).items()}
+        moments = clear_moments(store, incident_id, {d.id: on[d.id] for d in hidden if d.id in on}) if on else {}
+        reader = pose = None
+        for key, seen in moments.items():
+            def make(seen=seen) -> Known | None:
+                nonlocal reader, pose
+                if reader is None:
+                    pose = request.app.state.pose_landmarks.model(landmark_model or DEFAULT_MODEL)
+                    pose.load()
+                    reader = _reader(store, incident_id, getattr(request.app.state, "video_registry", None))
+                if reader is None:
+                    return None
+                return known_from(read_moments(seen, reader, pose), estimator, settings, appearance,
+                                  lambda n: progress("loading", n, len(seen)) if progress is not None else None)
+
+            asked = key_of("known", getattr(estimator, "key", None), ctx.incident_id, landmark_model, settings, appearance,
+                           [(m.frame_index, m.pts, m.detection.box.as_list(), m.ground.pitch_m, m.camera) for m in seen],
+                           source_version(*FITTING_CODE)) if isinstance(estimator, CachedBodyModel) else None
+            cache = request.app.state.bodies.cache
+            found = cache.read("fit", asked, unpack_known) if asked is not None and cache.on else None
+            if found is None and (found := make()) is not None and asked is not None and cache.on:
+                cache.write("fit", asked, found, pack_known)
+            if found is not None:
+                known[key] = found
+    except (GpuMemoryError, BodyModelUnavailable, JobCancelled):
+        raise
+    except Exception as exc:  # noqa: BLE001 - without them the frame itself is what there is
+        log.warning("The clear frames of %s could not be used: %s", [d.id for d in hidden], exc)
+    out = {}
+    for d in hidden:
+        masks = [decode(q.mask) for q in ctx.people if q.mask is not None and (q.id == d.id or q.box.y_max > d.box.y_max)]
+        out[d.id] = Help(known.get(d.id), np.logical_or.reduce(masks) if masks else None)
+    return out
+
+
 def _temporal(request: Request, store: IncidentStore, incident_id: str, image, camera, inputs, estimator, grounds,
-              settings, appearance, landmark_model, offsets_model, frames: int, progress: Progress | None = None):
+              settings, appearance, landmark_model, offsets_model, frames: int, progress: Progress | None = None,
+              helps: dict[str, Help] | None = None):
     """Approach C over each person's neighbouring frames (``body_sequences``)."""
     from backend.vision.pose.estimators import DEFAULT_MODEL
     from backend.vision.reconstruction.temporal import TemporalSettings
@@ -393,30 +451,32 @@ def _temporal(request: Request, store: IncidentStore, incident_id: str, image, c
 
     detection = getattr(request.app.state, "detection", None)
     detect = getattr(detection, "detect_image", None)
-    neighbours, info, fi, ti = neighbour_frames(store, incident_id, camera, inputs, frames, load_pose, detect,
+    # Those who are hidden here are hidden in the frames beside it too.
+    seen = [p for p in inputs if p.key not in (helps or {})]
+    neighbours, info, fi, ti = neighbour_frames(store, incident_id, camera, seen, frames, load_pose, detect,
                                                 getattr(request.app.state, "video_registry", None))
     if not neighbours:
         # The incident frame alone: approach C as usual, saying why.
         result = reconstruct_hybrid(image, camera, inputs, estimator, grounds, settings, appearance, landmark_model,
-                                    offsets_model, progress)
+                                    offsets_model, progress, helps=helps)
         return replace(result, bodies=result.bodies.model_copy(update={"sequence": info}))
     temporal = TemporalSettings(hybrid=replace(settings, uncertainty=False))
 
     def fit():
         return reconstruct_sequence(image, camera, inputs, estimator, grounds, fi, ti, neighbours, temporal, appearance,
-                                    landmark_model, offsets_model, info, progress=progress)
+                                    landmark_model, offsets_model, info, progress=progress, helps=helps)
 
     if not isinstance(estimator, CachedBodyModel):
         return fit()
     return cached_bodies(request.app.state.bodies.cache, (
         "temporal", estimator.key, image, camera, inputs, grounds, fi, ti, neighbours, temporal, appearance,
-        landmark_model, offsets_model, info), FITTING_CODE, HybridResult, fit)
+        landmark_model, offsets_model, info, helps or None), FITTING_CODE, HybridResult, fit)
 
 
 def _appearance_inputs(ctx, scene, wanted: set[str], landmark_record) -> list[PersonInput]:
     """What the body model is given for each wanted person (approaches A and C)."""
     landmarks = {p.id: p for p in landmark_record.result.people} if landmark_record else {}
-    ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
+    ground = selection_api.grounds_of(ctx)
     inputs: list[PersonInput] = []
     for d in ctx.people:
         if d.id not in wanted:
@@ -441,7 +501,7 @@ def _appearance_inputs(ctx, scene, wanted: set[str], landmark_record) -> list[Pe
 def _ground_evidence(ctx, scene, wanted: set[str]) -> dict:
     """Each wanted person's ground position with its spread (or the user's
     placement), as approaches B and C use it."""
-    ground = {g.id: g for g in ctx.ground.result.positions} if ctx.ground is not None else {}
+    ground = selection_api.grounds_of(ctx)
     out = {}
     for d in ctx.people:
         if d.id not in wanted:

@@ -97,6 +97,8 @@ A ball just played is a blur. The detector finds it but scores it 0.2 to 0.5, an
 - **the passer again:** nobody is suggested, and the app says that this may not be the moment of the pass;
 - **not seen:** everyone's chance. From 70% they are put first.
 
+Where that names nobody and the frame came from a suggested pass, the receiver of the scan is given instead, as a likely one and never put first. The two follow the ball and the people on their own and can differ: in the Leicester incident of [missed-players.md](missed-players.md#4-merged-into-whoever-is-in-front) the scan gives the receiver 54%, and the incident's own tracks 25% (64% for nobody in view). Someone added by hand is read along the track the frames around have them on.
+
 It changes nothing in the calculation. It only decides whose answer the Offside step opens on. The user's own choice (`PUT .../selection/receiver`) replaces it, and is kept for the same person when everyone is detected again.
 
 **On the saved incidents** (looked at by eye, no labels): the four at Leicester frames 734 to 738 all give the player who gets the ball, at 97%. The four at 756 to 758 say that the passer had it next. They are right to: the ball was played at 736, is still on its way there, and the "passer" is its receiver.

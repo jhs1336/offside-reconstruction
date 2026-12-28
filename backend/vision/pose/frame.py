@@ -8,12 +8,13 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from ..detection.behind import own_points
 from ..detection.classes import PERSON_CLASSES
 from ..detection.masks import decode
 from ..detection.models import Detection
 from .association import Person, associate
 from .estimators import PoseModel
-from .landmarks import to_landmarks
+from .landmarks import LEGS, to_landmarks
 from .models import FrameLandmarks, PersonLandmarks
 
 
@@ -30,7 +31,9 @@ def estimate_frame(image_rgb: np.ndarray, detections: Sequence[Detection], model
     boxes = np.array([d.box.as_list() for d in people], np.float64).reshape(-1, 4)
     points = model.estimate(image_rgb, boxes)
     landmarks, _ = to_landmarks(points, model.spec.keypoints)
-    checked = [Person(box=b, mask=decode(d.mask) if d.mask is not None else None) for d, b in zip(people, boxes)]
+    landmarks = own_points(landmarks, people, LEGS)
+    checked = [Person(box=b, mask=decode(d.mask) if d.mask is not None else None, partly=d.put_back is not None)
+               for d, b in zip(people, boxes)]
     threshold = model.spec.confidence_threshold
     links = associate(landmarks, checked, threshold)
     height, width = image_rgb.shape[:2]

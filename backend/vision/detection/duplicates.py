@@ -13,6 +13,12 @@ away: each class's score becomes the highest any of the merged queries
 gave it, and the class is the best of those. Two queries saying
 "player 0.45" and "goalkeeper 0.30" become one person whose role is
 still open between the two, for role resolution (``roles``) to decide.
+
+Two players one behind the other overlap as much as one player found twice, so
+some of what is merged is a real person. The frame alone cannot tell which:
+showing them all brings back as many doubles as players. ``merge_and_keep``
+therefore gives the merged boxes too, for the tracks to say
+(``tracking.missing.find_merged``, docs/experiments/missed-players.md).
 """
 
 from __future__ import annotations
@@ -38,8 +44,13 @@ def merge_duplicates(detections: list[Detection], iou: float = DUPLICATE_IOU) ->
     its ``class_scores`` take each class's highest score over the group, its
     class and confidence the best of those, and ``merged_duplicates``
     counts the detections folded into it."""
+    return merge_and_keep(detections, iou)[0]
+
+
+def merge_and_keep(detections: list[Detection], iou: float = DUPLICATE_IOU) -> tuple[list[Detection], list[Detection]]:
+    """``merge_duplicates``, and the detections folded into the others, as they were."""
     if len(detections) < 2:
-        return list(detections)
+        return list(detections), []
     order = sorted(range(len(detections)), key=lambda k: -detections[k].confidence)
     boxes = np.array([d.box.as_list() for d in detections])
     overlap = box_iou(boxes, boxes)
@@ -62,7 +73,7 @@ def merge_duplicates(detections: list[Detection], iou: float = DUPLICATE_IOU) ->
         if group:
             d = _fold(d, [detections[j] for j in group])
         out.append(d)
-    return out
+    return out, [detections[j] for i in order for j in absorbed.get(i, ())]
 
 
 def _fold(keep: Detection, others: list[Detection]) -> Detection:

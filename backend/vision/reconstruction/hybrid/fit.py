@@ -43,6 +43,13 @@ their spreads (as approach B's, ``geometric.problem``):
   estimate is the prior): what keeps the joints plausible and the body
   looking as the model made it.
 
+**Someone partly hidden** behind another person (``FitTarget.hidden``, made by
+``hidden``) has little of this evidence. Their height is then their own instead of
+the class's, their legs may move further from where they start (``loose_sigma_rad``),
+and a part without a 2D landmark must be where it is out of sight, or seen as
+theirs: ``hidden_sigma`` of the box height for how far outside it lies. Where they stand keeps
+pulling from far (``hidden_position_scale``): one slid 1.9 m along the ray without it.
+
 The fit is L-BFGS on all the people of a batch at once (their energies
 are independent). Then the Laplace spread of the stature and of the
 body's place, from a finite-difference Jacobian of the residuals.
@@ -147,6 +154,29 @@ class HybridSettings:
     #: keypoints (``offsets``: 26 values, box heights), taken off the 2D
     #: landmarks before the fit; ``None``: the landmarks as given.
     landmark_offsets: tuple[float, ...] | None = None
+    #: Of someone partly hidden: the spread of their legs' pose about the start
+    #: (radians), and of how far (shares of the box height) a part nobody sees may
+    #: lie from where it could be hidden. Choices; what the whole gives is measured
+    #: (docs/experiments/hidden-players.md).
+    loose_sigma_rad: float = 0.3
+    hidden_sigma: float = 0.03
+    #: ``position_scale`` for them: little else says how far away they are, and the place is
+    #: from their own track, without the feet of whoever is in front.
+    hidden_position_scale: float = 15.0
+
+
+@dataclass(frozen=True)
+class Hidden:
+    """What stands in for what is not seen of someone partly behind another."""
+
+    #: Their own height and its spread (m); ``None``: the class's.
+    stature: tuple[float, float] | None = None
+    #: The free pose parameters (positions in ``body.FREE_DOFS``) that are loose.
+    loose: tuple[int, ...] = ()
+    #: How far (px) each pixel is from where they may be: their own mask and those of
+    #: the people in front; and the pixel of its corner. ``None``: not known.
+    away: np.ndarray | None = None
+    corner: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen=True)
@@ -171,6 +201,7 @@ class FitTarget:
     landmarks: np.ndarray | None
     ground: GroundEvidence | None
     start: Start
+    hidden: Hidden | None = None
 
 
 @dataclass
@@ -222,7 +253,7 @@ def robust(r: torch.Tensor, c: float) -> torch.Tensor:
     return r * torch.sqrt(2.0 / (1.0 + q))
 
 
-def redescending(e: torch.Tensor, c: float) -> torch.Tensor:
+def redescending(e: torch.Tensor, c: float | torch.Tensor) -> torch.Tensor:
     """Geman-McClure on a vector's length, as a residual: the energy
     ``c² |e|² / (|e|² + c²)`` is quadratic near zero and levels off at ``c²``."""
     n2 = (e * e).sum(-1, keepdim=True)
@@ -293,8 +324,21 @@ class _Batch:
         # The start's world pivot: C + s0 R^T (pivot0 + t0) + shift.
         self.base = self.C + self.s0[:, None] * ((self.pivot0 + T(t0)) @ self.R) + T(shift)
         self.rest = T([t.start.rest_height_m for t in targets])
-        mu_sd = np.array([stature_prior(t.class_name) for t in targets])
+        mu_sd = np.array([t.hidden.stature if t.hidden is not None and t.hidden.stature is not None
+                          else stature_prior(t.class_name) for t in targets])
         self.mu, self.sd = T(mu_sd[:, 0]), T(mu_sd[:, 1])
+        self.hidden = [i for i, t in enumerate(targets) if t.hidden is not None]
+        self.position_scale: float | torch.Tensor = settings.position_scale
+        self.pose_sd: float | torch.Tensor = settings.pose_sigma_rad
+        if self.hidden:
+            spread = np.full((self.N, self.F), settings.pose_sigma_rad)
+            for i in self.hidden:
+                spread[i, list(targets[i].hidden.loose)] = settings.loose_sigma_rad
+            self.pose_sd = T(spread)
+            self.position_scale = T([[settings.position_scale if t.hidden is None else settings.hidden_position_scale] for t in targets])
+        self.away = {i: (T(targets[i].hidden.away), targets[i].hidden.corner,
+                         max(settings.hidden_sigma * (targets[i].box[3] - targets[i].box[1]), settings.min_pixel_sigma))
+                     for i in self.hidden if targets[i].hidden.away is not None}
         self.feet = torch.as_tensor(np.stack([foot_masks(v, k, settings.foot_radius_m) for v, k in zip(v0n, k0n)]),
                                     device=dev)
         self.has_foot = self.feet.any(-1)
@@ -379,6 +423,9 @@ class _Batch:
         fx, fy, cx, cy = self.K
         p = torch.stack([fx * q[..., 0] / z + cx, fy * q[..., 1] / z + cy], -1)
         rep = robust((p - self.uv) / self.sig[..., None], s.reprojection_robust) * self.valid[..., None]
+        rep = rep.reshape(self.N, -1)
+        if self.away:
+            rep = torch.cat([rep, self._out_of_place(p)], 1)
         # Ground.
         y = V[..., 1]
         inf = torch.full_like(y, float("inf"))
@@ -392,7 +439,7 @@ class _Batch:
         planted = torch.where(self.planted, feet / s.planted_sigma_m, torch.zeros_like(feet))
         pen = (torch.relu(-y.min(-1).values - s.penetration_tolerance_m) / s.penetration_sigma_m)[:, None]
         support = KP[:, list(SUPPORT)][..., [0, 2]].mean(1)
-        pos = redescending(torch.einsum("nij,nj->ni", self.g_white, support - self.g_target), s.position_scale)
+        pos = redescending(torch.einsum("nij,nj->ni", self.g_white, support - self.g_target), self.position_scale)
         pos = pos * self.has_ground[:, None] * math.sqrt(s.position_weight)
         ground = torch.cat([contact, planted, pen, pos], 1)
         # Stature, upright, pose.
@@ -400,10 +447,26 @@ class _Batch:
         up = KP[:, _NECK] - KP[:, list(_HIPS)].mean(1)
         up = up / up.norm(dim=-1, keepdim=True).clamp_min(1e-9)
         upright = up[:, [0, 2]] / s.lean_sigma
-        pose = torch.cat([delta / s.pose_sigma_rad, w / s.rotation_sigma_rad], 1)
-        r = {"reprojection": rep.reshape(self.N, -1), "ground": ground, "stature": stature, "upright": upright,
+        pose = torch.cat([delta / self.pose_sd, w / s.rotation_sigma_rad], 1)
+        r = {"reprojection": rep, "ground": ground, "stature": stature, "upright": upright,
              "pose": pose}
         return {k: self.w[k] * v for k, v in r.items()}
+
+    def _out_of_place(self, p: torch.Tensor) -> torch.Tensor:
+        """``(N, landmarks)``: how far the parts without a 2D landmark are from where
+        they may be hidden (``Hidden.away``), in spreads."""
+        rows = []
+        for i in range(self.N):
+            if i not in self.away:
+                rows.append(torch.zeros_like(p[i, :, 0]))
+                continue
+            away, (x0, y0), sigma = self.away[i]
+            h, w = away.shape
+            at = torch.stack([2 * (p[i, :, 0] - x0) / (w - 1) - 1, 2 * (p[i, :, 1] - y0) / (h - 1) - 1], -1)
+            far = torch.nn.functional.grid_sample(away[None, None], at[None, None], align_corners=True,
+                                                  padding_mode="border")[0, 0, 0]
+            rows.append(robust(far / sigma, self.s.reprojection_robust) * ~self.valid[i])
+        return torch.stack(rows)
 
     def energies(self, P: torch.Tensor) -> list[dict[str, float]]:
         with torch.no_grad():

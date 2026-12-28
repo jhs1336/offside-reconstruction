@@ -28,6 +28,9 @@ joined (docs/experiments/tracking-occlusion.md). Without the trained head
 (``models/reid/reid-head.npz``) the tracks are kept as the tracker made
 them, with a warning.
 
+The tracks also show who the incident's frame has besides those found in it: a
+player merged into whoever they stand behind is put back (``put_back``).
+
 Every tracked person's keypoints are estimated too
 (``backend.vision.ground_positions``, saved as ``player_track_poses.json``)
 and, when the incident has a camera track, their ground positions along
@@ -60,6 +63,7 @@ from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
 from .jobs import JobCancelled
 from .model_use import ModelUse
 from .model_versions import of_looks, of_people
+from .put_back import after_tracking
 from .player_tracking_models import (
     PlayerTrackProgress,
     PlayerTrackRecord,
@@ -81,10 +85,11 @@ TEAM_COLOUR_EVERY = 2
 
 def _detector_settings():
     """The app's detector without masks (tracking needs boxes only, and
-    masks would double the time per frame)."""
+    masks would double the time per frame) and without the closer look, which
+    would make it five times as long."""
     from backend.vision.detection import default_settings
 
-    return replace(default_settings(), masks=False)
+    return replace(default_settings(), masks=False, closer=None)
 
 
 def _default_detector() -> PlayerDetector:
@@ -259,12 +264,14 @@ class PlayerTrackingService:
                                   embed_every=APP_EMBED_EVERY, looked=colours.look)
             if refine_note:
                 result = result.model_copy(update={"warnings": [*result.warnings, refine_note]})
-            result, carried, tracker_ids, _ = carry_corrections(earlier, result)
-            record = store.save_player_tracks(PlayerTrackRecord(
-                incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
-                incident_frame_index=centre, cuts=cuts, result=result, corrections=carried,
-                corrected_at=now_utc() if carried else None, tracker_assignment=tracker_ids,
-                models=self._looks() if embed is not None else []))
+            with store.people:
+                result = after_tracking(store, incident.id, result, centre)
+                result, carried, tracker_ids, _ = carry_corrections(earlier, result)
+                record = store.save_player_tracks(PlayerTrackRecord(
+                    incident_id=incident.id, created_at=now_utc(), video_id=entry.id, request=body,
+                    incident_frame_index=centre, cuts=cuts, result=result, corrections=carried,
+                    corrected_at=now_utc() if carried else None, tracker_assignment=tracker_ids,
+                    models=self._looks() if embed is not None else []))
             try:
                 store.save_track_teams(_track_teams(store, incident.id, colours, result, record.created_at,
                                                     earlier, fps))

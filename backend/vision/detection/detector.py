@@ -10,7 +10,8 @@ candidate; candidates of the same kind whose boxes overlap by IoU 0.6 or
 more are merged into one detection (``duplicates``). With the role
 detector, the network's roles are then checked against the kits in the
 frame (``roles``): a group of people in one kit is not officials, and a
-kit neither team wears is not an outfield player. When the detection
+kit neither team wears is not an outfield player. With ``closer``, the frame's parts are then looked at larger, and whoever only
+they show is given apart from the others. When the detection
 network is itself a segmentation variant its own masks are used.
 Otherwise each person or ball box is given the mask of the segmentation
 network's detection of the same kind that overlaps it best (IoU at least
@@ -24,7 +25,7 @@ import hashlib
 import json
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
@@ -33,7 +34,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 
 from .classes import DETECTION_CLASSES, PERSON_CLASSES, ROLE_CLASSES, DetectionClass, class_map
-from .duplicates import DUPLICATE_IOU, merge_duplicates
+from .closer import CloserLook, only_closer, parts_of
+from .duplicates import DUPLICATE_IOU, merge_and_keep
 from .masks import encode, iou, match_greedy
 from .models import (
     BoundingBox,
@@ -48,6 +50,8 @@ from .roles import DEFAULT_KIT_CHECK, ROLES, KitCheckSettings, PitchFrame, check
 
 if TYPE_CHECKING:
     import supervision as sv
+
+    from .closer import Part
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MODELS_DIR = REPO_ROOT / "models" / "rf_detr"
@@ -131,6 +135,9 @@ class RFDetrSettings:
     #: Check the network's roles against the kits in the frame (``roles``);
     #: ``None`` leaves them as they are. Applies only to a model with roles.
     kit_check: KitCheckSettings | None = DEFAULT_KIT_CHECK
+    #: Look at the frame's parts again, larger, for the people missed; ``None``:
+    #: once, as a whole. Not for a segmentation variant.
+    closer: CloserLook | None = None
     mask_match_iou: float = 0.5
     #: False skips masks entirely (no segmentation network, no encoding),
     #: e.g. for benchmarking boxes.
@@ -175,6 +182,7 @@ def role_settings(checkpoint: Path | None = None, device: str | None = None,
         thresholds=record.get("thresholds"),
         role_limits=None if kit_check is not None else record.get("role_limits"),
         kit_check=kit_check,
+        closer=CloserLook(),
         trained_on=record.get("trained_on", "fine-tuned"),
         device=device,
     )
@@ -232,9 +240,17 @@ class _Loaded:
         return self.model.predict(image_rgb, **kwargs)
 
     def predict_queries(self, image_rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, list[str]]:
-        """One prediction per query: boxes ``(Q, 4)`` in source pixels, and
+        """``predict_parts`` of the whole image."""
+        height, width = image_rgb.shape[:2]
+        ((boxes, scores),), names = self.predict_parts(image_rgb, [(0, 0, width, height)])
+        return boxes, scores, names
+
+    def predict_parts(self, image_rgb: np.ndarray,
+                      parts: list[Part]) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[str]]:
+        """One prediction per query for each part of the image (all of one
+        size): boxes ``(Q, 4)`` in the whole image's pixels, and
         each query's score for every model label the project has a class
-        for, ``(Q, K)``, with those K labels.
+        for, ``(Q, K)``; and those K labels.
 
         RF-DETR's post-processing instead ranks (query, class) pairs, so one
         object can come out twice with two classes; here each object is one
@@ -250,23 +266,27 @@ class _Loaded:
         net = self.model.model.model
         net.eval()
         device = next(net.parameters()).device
-        height, width = image_rgb.shape[:2]
-        x = torch.from_numpy(image_rgb).to(device).permute(2, 0, 1)[None].float().div_(255)
+        whole = torch.from_numpy(image_rgb).to(device).permute(2, 0, 1)
+        x = torch.stack([whole[:, y0:y1, x0:x1] for x0, y0, x1, y1 in parts]).float().div_(255)
         x = F.interpolate(x, size=self.input_size, mode="bilinear", align_corners=False, antialias=False)
         mean = torch.tensor(context.means, device=device)[None, :, None, None]
         std = torch.tensor(context.stds, device=device)[None, :, None, None]
         x = (x - mean) / std
-        mask = torch.zeros((1, *self.input_size), dtype=torch.bool, device=device)
+        mask = torch.zeros((len(parts), *self.input_size), dtype=torch.bool, device=device)
         with torch.no_grad():
             out = net(NestedTensor(x, mask))
-        probabilities = out["pred_logits"][0].float().sigmoid().cpu().numpy()
-        cx, cy, w, h = out["pred_boxes"][0].float().cpu().numpy().T
-        boxes = np.stack([(cx - w / 2) * width, (cy - h / 2) * height, (cx + w / 2) * width,
-                          (cy + h / 2) * height], axis=1)
+        probabilities = out["pred_logits"].float().sigmoid().cpu().numpy()
+        found = out["pred_boxes"].float().cpu().numpy()
         mapping = class_map(list(context.class_id_to_name.values()))
         slots = [(slot, name) for slot, name in sorted(context.class_id_to_name.items()) if name in mapping]
-        scores = probabilities[:, [slot for slot, _ in slots]]
-        return boxes, scores, [name for _, name in slots]
+        columns, results = [slot for slot, _ in slots], []
+        for (x0, y0, x1, y1), centred, p in zip(parts, found, probabilities):
+            cx, cy, w, h = centred.T
+            width, height = x1 - x0, y1 - y0
+            boxes = np.stack([(cx - w / 2) * width + x0, (cy - h / 2) * height + y0, (cx + w / 2) * width + x0,
+                              (cy + h / 2) * height + y0], axis=1)
+            results.append((boxes, p[:, columns]))
+        return results, [name for _, name in slots]
 
 
 def _pretrained_name(cls: type) -> str:
@@ -319,6 +339,7 @@ class RFDetrDetector:
             name="rf-detr", package="rfdetr", package_version=version, device=self._device, models=models,
             keep_threshold=self.settings.keep_threshold, duplicate_iou=self.settings.duplicate_iou,
             thresholds=self.settings.thresholds, classes=produced,
+            closer_look=asdict(self.settings.closer) if self.settings.closer is not None else None,
         )
 
     def detect(self, image_rgb: np.ndarray, pitch: PitchFrame | None = None) -> FrameDetections:
@@ -339,8 +360,17 @@ class RFDetrDetector:
             else:
                 boxes, scores, labels = self._detection.predict_queries(image_rgb)
                 detections = query_detections(boxes, scores, labels, width, height, self.settings.keep_threshold)
+            merged: list[Detection] = []
             if self.settings.duplicate_iou is not None:
-                detections = merge_duplicates(detections, self.settings.duplicate_iou)
+                detections, merged = merge_and_keep(detections, self.settings.duplicate_iou)
+                merged = [d for d in merged if d.class_name in PERSON_CLASSES]
+            missed: list[Detection] = []
+            if self.settings.closer is not None and not self._detection.spec.is_segmentation:
+                parts = parts_of(width, height, self.settings.closer)
+                found_there, labels = self._detection.predict_parts(image_rgb, parts)
+                closer = [(part, query_detections(b, s, labels, width, height, self.settings.closer.score))
+                          for part, (b, s) in zip(parts, found_there)]
+                missed = only_closer(detections, closer, width, height, self.settings.closer, self.settings.thresholds)
             kit_info: KitCheckInfo | None = None
             has_roles = set(ROLES) <= set(class_map(self._detection.labels).values())
             if self.settings.kit_check is not None and has_roles:
@@ -349,9 +379,10 @@ class RFDetrDetector:
                 detections = apply_role_limits(detections, self.settings.role_limits)
             if self._segmentation is not None:
                 masks = self._segmentation.predict(image_rgb, self.settings.keep_threshold)
-                detections = attach_masks(detections, _to_detections(masks, self._segmentation.labels, width,
-                                                                     height, with_masks=True),
-                                          self.settings.mask_match_iou)
+                segmented = _to_detections(masks, self._segmentation.labels, width, height, with_masks=True)
+                everyone = attach_masks([*detections, *missed], segmented, self.settings.mask_match_iou)
+                detections, missed = everyone[:len(detections)], everyone[len(detections):]
+                merged = attach_visible(merged, everyone, segmented)
             elapsed = time.perf_counter() - start
             info = self._info()
         warnings = []
@@ -360,7 +391,8 @@ class RFDetrDetector:
         return FrameDetections(
             created_at=datetime.now(timezone.utc),
             image=ImageInfo(width=width, height=height, pixel_sha256=pixel_sha256(image_rgb)),
-            detector=info, detections=_numbered(detections), kit_check=kit_info, warnings=warnings,
+            detector=info, detections=_numbered(detections), closer=_numbered(missed, len(detections)),
+            merged=_numbered(merged, len(detections) + len(missed)), kit_check=kit_info, warnings=warnings,
             elapsed_s=round(elapsed, 4),
         )
 
@@ -481,7 +513,40 @@ def attach_masks(detections: list[Detection], segmented: list[Detection], minimu
     return out
 
 
-def _numbered(detections: list[Detection]) -> list[Detection]:
+#: Someone behind another person: a mask nobody has is theirs when at least this
+#: share of its box is in theirs, and it reaches this near their head (in heights
+#: of their box).
+VISIBLE_INSIDE, VISIBLE_HEAD = 0.8, 0.1
+#: Masks scoring below this are not given to anyone that way.
+SEGMENTED_FROM = 0.3
+
+
+def attach_visible(merged: list[Detection], shown: list[Detection], segmented: list[Detection]) -> list[Detection]:
+    """Give the people ``merged`` into others the masks those (``shown``) did not
+    take. Their box is of the whole person and the mask of what is seen of them,
+    from the head down, so the two overlap less than ``attach_masks`` asks for."""
+    given = {id(d.mask) for d in shown if d.mask is not None}
+    people = [s for s in segmented if s.mask is not None and s.class_name in PERSON_CLASSES]
+    taken = np.array([s.box.as_list() for s in people if id(s.mask) in given]).reshape(-1, 4)
+    # Someone shown may have been segmented twice: that is their mask again.
+    free = [s for s in people if id(s.mask) not in given and s.confidence >= SEGMENTED_FROM
+            and not (len(taken) and iou(np.array([s.box.as_list()]), taken).max() >= DUPLICATE_IOU)]
+    if not merged or not free:
+        return list(merged)
+    a, b = (np.array([d.box.as_list() for d in side]) for side in (merged, free))
+    wide = np.clip(np.minimum(a[:, None, 2], b[None, :, 2]) - np.maximum(a[:, None, 0], b[None, :, 0]), 0, None)
+    tall = np.clip(np.minimum(a[:, None, 3], b[None, :, 3]) - np.maximum(a[:, None, 1], b[None, :, 1]), 0, None)
+    inside = wide * tall / np.maximum((b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1]), 1e-9)
+    head = np.abs(a[:, None, 1] - b[None, :, 1]) <= VISIBLE_HEAD * (a[:, 3] - a[:, 1])[:, None]
+    overlap = np.where((inside >= VISIBLE_INSIDE) & head, iou(a, b), 0.0)
+    out = list(merged)
+    for r, c in match_greedy(overlap, 1e-6):
+        out[r] = out[r].model_copy(update={"mask": free[c].mask, "mask_source": "matched_segmentation",
+                                           "mask_match_iou": round(float(overlap[r, c]), 4)})
+    return out
+
+
+def _numbered(detections: list[Detection], first: int = 0) -> list[Detection]:
     ordered = sorted(detections, key=lambda d: -d.confidence)
-    width = max(3, len(str(len(ordered))))
-    return [d.model_copy(update={"id": f"det_{i:0{width}d}"}) for i, d in enumerate(ordered)]
+    width = max(3, len(str(first + len(ordered))))
+    return [d.model_copy(update={"id": f"det_{i:0{width}d}"}) for i, d in enumerate(ordered, start=first)]

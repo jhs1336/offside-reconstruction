@@ -189,6 +189,18 @@ cached detections and embeddings (see ``team_tracks_benchmark``).
 ``line-chance`` checks the predicted chance that the line is at the right
 person against annotated positions (see ``line_chance_benchmark``).
 
+    uv run python -m backend.vision.evaluation missed-people [--split valid|test] [--every N] [--iou X]
+
+``missed-people`` measures whom the detector misses, whether the offside line
+moves without them, and how many the tracks bring back (see
+``missed_people_benchmark``).
+
+    uv run python -m backend.vision.evaluation hidden-bodies [--each N] [--most N] [--report FILE]
+
+``hidden-bodies`` pastes a player in front of another in saved incidents and compares
+the body of the one behind with the one from the untouched frame (see
+``hidden_bodies_benchmark``).
+
     uv run python -m backend.vision.evaluation ground-positions [--split valid|test] [--clips NAMES]
         [--build [--frames N] [--mask-step N]] [--sweep] [--report FILE]
 
@@ -307,6 +319,14 @@ def main(argv: list[str] | None = None) -> int:
     from .line_chance_benchmark import add_arguments as _line_chance_arguments
 
     _line_chance_arguments(lch)
+    mis = sub.add_parser("missed-people", help="Whom the detector misses, and how many of them the tracks bring back.")
+    from .missed_people_benchmark import add_arguments as _missed_people_arguments
+
+    _missed_people_arguments(mis)
+    hid = sub.add_parser("hidden-bodies", help="How well players hidden behind another are rebuilt, on saved incidents.")
+    from .hidden_bodies_benchmark import add_arguments as _hidden_bodies_arguments
+
+    _hidden_bodies_arguments(hid)
     rid = sub.add_parser("reid-train", help="Train the re-identification head on SoccerNet GSR identities.")
     from .reid_train import add_arguments as _reid_arguments
 
@@ -409,6 +429,14 @@ def main(argv: list[str] | None = None) -> int:
         from .line_chance_benchmark import main as _line_chance
 
         return _line_chance(args)
+    if args.command == "missed-people":
+        from .missed_people_benchmark import main as _missed_people
+
+        return _missed_people(args)
+    if args.command == "hidden-bodies":
+        from .hidden_bodies_benchmark import main as _hidden_bodies
+
+        return _hidden_bodies(args)
     if args.command == "player-tracking":
         from .player_tracking_benchmark import main as _player_tracking
 

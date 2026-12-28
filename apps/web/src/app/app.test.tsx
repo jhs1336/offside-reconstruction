@@ -111,9 +111,13 @@ const everyone = () => ({
 });
 const selectionStatus = () =>
   have.calibration && have.detections
-    ? { state: 'ready', reason: null, corrected_at: null, lost: 0, confirmed: Object.fromEntries(['pitch', 'everyone'].filter((w) => confirmed.includes(w)).map((w) => [w, 'said'])), selection: selection(), inputs: { detections_created_at: 'd1', detections_corrected_at: null, teams_created_at: 't1', calibration_updated_at: pitchAt, placement: have.placement, ground_positions_created_at: null } }
+    ? { state: 'ready', reason: null, corrected_at: null, lost: 0, confirmed: Object.fromEntries(['pitch', 'everyone'].filter((w) => confirmed.includes(w)).map((w) => [w, 'said'])), selection: selection(), missing, inputs: { detections_created_at: peopleAt, detections_corrected_at: null, teams_created_at: 't1', calibration_updated_at: pitchAt, placement: have.placement, ground_positions_created_at: null } }
     : { state: 'unavailable', reason: 'Detect the people first.', corrected_at: null, lost: 0, selection: null, inputs: null };
 let role: { class_name: string; source: string };
+let missing: { id: string; detection_id: string | null }[] = [];
+/** When the people the selection is of were found. */
+let peopleAt = 'd1';
+const absent = (detection_id: string | null = null) => ({ id: 'miss_7', kind: detection_id === null ? 'hidden' : 'faint', detection_id, class_name: 'player', box: BOX, image: [865, 300], pitch_m: [86, 30], uncertainty_m: 0.2, team: 1, chance: 0.9, before_frames: 1, after_frames: 2 });
 const BOX = { x_min: 850, y_min: 250, x_max: 880, y_max: 300 };
 const detection = () => ({ incident_id: ID, created_at: 'd1', result: { detections: have.referee ? [{ id: 'det_003', confidence: 0.5, box: BOX, ...role }] : [], detector: {}, warnings: [] } });
 /** The corners and lines of the pitch, as far as these tests need them. */
@@ -183,6 +187,7 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
       confirmed.push(key === null ? what : `${what} ${key}`);
     }
     if (at.startsWith('~/selection/confirmed/')) confirmed = [];
+    if (at === '~/selection/missing/miss_7') missing = [];
     if (at === '~/ground-positions') have.placement = 'ground_positions';
     if (at.startsWith('^/')) return [202, job];
     if (at === '~/selection/receiver') receiver = method === 'DELETE' ? RECEIVER : { ...RECEIVER, key: (body as { key: string }).key, source: 'corrected' };
@@ -238,6 +243,8 @@ beforeEach(() => {
   pitchAt = 'c1';
   quality = null;
   confirmed = [];
+  missing = [];
+  peopleAt = 'd1';
   doubtful = { pitch: false, team: false };
   [receiver, scanned] = [null, null];
   [projects, deleted, replaced] = [[], [], []];
@@ -415,6 +422,42 @@ describe('when something does not work', () => {
     await asks().findByText(/^Every player you can see has a label/);
     await press(() => asked('The ball’s ring is on the ball.').getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(calls).toContain('PUT ~/selection/ball'));
+  });
+  it('someone the frames around show can be added, or said not to be there, over the pictures in Players', async () => {
+    missing = [absent()];
+    open(`#/incident/${ID}/players`);
+    await openAsks(3);
+    await press(() => asked(/hidden in the dashed box/).getByRole('button', { name: 'Add them' }));
+    await waitFor(() => expect(calls).toContain('POST ~/selection/missing/miss_7'));
+    await waitFor(() => expect(asks().queryByText(/dashed box/)).not.toBeInTheDocument());
+  });
+  it('whose team is not known is added to the one the user says', async () => {
+    missing = [{ ...absent(), team: null } as never];
+    open(`#/incident/${ID}/players`);
+    await openAsks(3);
+    expect(asked(/hidden in the dashed box/).queryByRole('button', { name: 'Add them' })).not.toBeInTheDocument();
+    await press(() => asked(/hidden in the dashed box/).getByRole('button', { name: 'Add to Red' }));
+    await waitFor(() => expect(calls).toContain('POST ~/selection/missing/miss_7'));
+  });
+  it('someone seen faintly in the frame itself is brought in with their outline', async () => {
+    [missing, have.referee] = [[absent('det_003')], true];
+    open(`#/incident/${ID}/players`);
+    await openAsks(3);
+    await press(() => asked(/with no label in the dashed box/).getByRole('button', { name: 'Add them' }));
+    await waitFor(() => expect(calls).toContain('PUT ~/detection/detections/det_003/role'));
+    expect(calls).not.toContain('POST ~/selection/missing/miss_7');
+  });
+  it('someone brought back by following the players is read with the people again', async () => {
+    peopleAt = 'd2';
+    open(`#/incident/${ID}/players`);
+    await waitFor(() => expect(calls.filter((c) => c === 'GET ~/detection').length).toBeGreaterThan(1));
+  });
+  it('a verdict that waits for someone who may be missing is settled beside it', async () => {
+    missing = [absent()];
+    have.offside = doubted(about('missing_person', 'The frames around this one show a player who has no label here.', { key: 'miss_7', withholds: 'beyond' }));
+    open(`#/incident/${ID}/offside`);
+    fireEvent.click(await within(right()).findByRole('button', { name: 'Nobody is there' }));
+    await waitFor(() => expect(calls).toContain('DELETE ~/selection/missing/miss_7'));
   });
   it('what there is to confirm makes way for a tool, comes back after it, and closes with Esc', async () => {
     open(`#/incident/${ID}/players`);

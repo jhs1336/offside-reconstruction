@@ -481,7 +481,7 @@ The app now prefers the retrained detector when installed (`ROLE_CHECKPOINTS`). 
 ## Remaining problems
 
 - **Duplicates.** Two detections of one person whose boxes overlap less than IoU 0.6 (often a partial box) still appear in 3% of `test` frames with the retrained detector. Merging more aggressively merges real neighbours (see Experiment 6).
-- **Missed people.** Recall for people under 5% of the frame height is about 60–68%. A missed defender breaks an offside decision as much as a wrong role does. The offside counts here do not include missed people; people recall is reported beside them.
+- **Missed people.** The app now suggests who is missing, from a closer look at the incident frame and from the tracks: [missed-players.md](missed-players.md). What follows is without them. Recall for people under 5% of the frame height is about 60–68%. A missed defender breaks an offside decision as much as a wrong role does. The offside counts here do not include missed people; people recall is reported beside them.
 - **Kits and leagues GSR does not have.** Six training matches is still few. On footage unlike GSR's, the first detector's failure (a whole team or a referee labelled by colour) may come back. The kit check can be turned on for any model: `RFDetrSettings(kit_check=DEFAULT_KIT_CHECK)`, or `role_settings(use_kit_check=True)`.
 - **People off the pitch.** Stewards and staff behind the boards are sometimes shown as players, at low scores. One click marks them "other person".
 

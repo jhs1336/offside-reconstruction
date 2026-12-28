@@ -4,7 +4,7 @@ import {
 } from '../../selection/selection-api';
 import { Button } from '../ui/controls';
 import { Icon } from '../ui/Icon';
-import { ballConfirmed, moveBall, openFor, unseenConfirmed } from './Doubts';
+import { ballConfirmed, lookCloser, moveBall, nobodyIsThere, openFor, unseenConfirmed, waysToAdd } from './Doubts';
 import type { Check } from './quality';
 import { stepIndex } from './steps';
 import type { Work, WorkProps } from './work';
@@ -73,6 +73,16 @@ function inPlayers(work: Work): readonly Check[] {
     ...(selection.ball?.source === 'automatic' ? [check('ball', 'The ball’s ring is on the ball.')] : []),
   ];
 }
+/** Whoever the frames around show and this one does not, in the dashed boxes. */
+const absent = (work: Work): readonly Ask[] => (work.people.status?.missing ?? []).slice(0, MOST).map((m) => ({
+  id: m.id,
+  text: m.kind === 'hidden' ? 'A player with no label seems to be hidden in the dashed box.' : 'There seems to be a player with no label in the dashed box.',
+  acts: [
+    ...waysToAdd(work, m),
+    { text: 'Nobody is there', does: () => nobodyIsThere(work, m), quiet: true },
+    { text: 'Look closer', does: () => lookCloser(work, m), quiet: true },
+  ],
+}));
 /** Whoever an answer hangs on, as the backend asks or as a verdict waits for. */
 function inTeams(work: Work): readonly Check[] {
   const { quality, byKey } = work;
@@ -143,7 +153,7 @@ export function asksOf(work: Work, goToFrame?: (frame: number) => void): Asked {
         }],
       };
     }
-    case 'players': return { open: asks(inPlayers(work)), said: saidIn(work) };
+    case 'players': return { open: [...absent(work), ...asks(inPlayers(work))], said: saidIn(work) };
     case 'teams': return { open: [...whoAttacks(work), ...asks(inTeams(work))], said: saidIn(work) };
     case 'offside': return { open: asks(inOffside(work)), said: saidIn(work) };
     // The pitch is confirmed beside what is said about its fit.

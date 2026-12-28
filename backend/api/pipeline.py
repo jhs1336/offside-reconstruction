@@ -294,6 +294,12 @@ def _bodies(store: IncidentStore, incident_id: str, ctx: selection_api.Context) 
     if record.landmarks_created_at is None:
         return out.model_copy(update={"state": "improvable", "reason":
                                       "The bodies were made before anyone's head, hands and feet were found."})
+    behind = {d.id for d in ctx.people if d.put_back is not None}
+    alike = [p.key for p in record.result.people if p.key in behind and getattr(p, "hidden", None) is None]
+    if approach == "hybrid" and alike:
+        return out.model_copy(update={"state": "improvable", "people": alike, "reason":
+                                      f"{_names(alike)} {'are' if len(alike) > 1 else 'is'} partly hidden behind another player, which the "
+                                      "bodies were made without allowing for."})
     skipped = {s.key for s in record.result.skipped}
     roles = {m.key for m in selection.members if m.role is not None}
     without = [p.key for p in selection.people

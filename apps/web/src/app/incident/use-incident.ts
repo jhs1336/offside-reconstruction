@@ -99,6 +99,16 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
   useEffect(() => {
     loadBodies().catch((err: unknown) => setError(messageOf(err)));
   }, [loadBodies, inputsKey]);
+  // Following the players can bring back someone who was taken for whoever they stand behind.
+  const peopleAt = inputs?.detections_created_at ?? null;
+  const readAt = detections?.created_at ?? null;
+  useEffect(() => {
+    if (peopleAt === null || readAt === null || peopleAt === readAt) return;
+    const controller = new AbortController();
+    getDetections(id, controller.signal).then(setDetections, () => undefined);
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read again when the people changed, not when they were read
+  }, [id, peopleAt]);
   // Before the change is painted, so that an old answer is never shown as the new one's.
   const seen = useRef(status);
   useLayoutEffect(() => {

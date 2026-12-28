@@ -34,6 +34,9 @@ Corrections (stored in ``selection.json``; each route returns the new
 - ``POST .../selection/people`` adds a person the detector missed where
   the user clicked their feet; ``PUT .../people/{key}/team`` and
   ``DELETE .../people/{key}``;
+- ``POST .../selection/missing/{id}`` adds someone the frames around show and
+  this one does not (``api.missing``), and ``DELETE`` on it says that nobody is
+  there; ``DELETE .../selection/not-there`` asks about those again;
 - ``DELETE .../selection`` drops every correction.
 
 The corrections of the offside calculation itself (the second-last
@@ -59,7 +62,7 @@ frames (``backend.vision.world.ball``).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import numpy as np
@@ -67,6 +70,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.vision.calibration.camera_tracking.models import camera_at
 from backend.vision.detection import Detection
+from backend.vision.detection.classes import PERSON_CLASSES
 from backend.vision.detection.masks import iou, match_greedy
 from backend.vision.ground_positions import GroundProjector
 from backend.vision.ground_positions.models import GroundPosition
@@ -81,7 +85,7 @@ from backend.vision.selection import (
     ScenePerson,
     compose,
 )
-from backend.vision.teams import TeamClassification, TrackTeam, settle_teams
+from backend.vision.teams import TeamClassification, TrackTeam, numbered_otherwise, settle_teams
 from backend.vision.world.ball import BallInputs, contact_from, observations_from_track, reconstruct_ball
 from backend.vision.world.models import BALL_RADIUS_M, BallReconstruction
 
@@ -89,6 +93,7 @@ from .ball_tracking_models import BallTrackRecord
 from .body_windows import CAMERA_AGREEMENT_PX, MATCH_IOU, camera_disagreement, mapping_disagreement, track_mismatch
 from .calibration_models import CalibrationRecord
 from .camera_tracking_models import CameraTrackRecord
+from .detection_corrections import is_shown
 from .detection_models import DetectionRecord
 from .ground_position_models import FrameGroundRecord, TrackGroundRecord, TrackPoseRecord
 from .ground_positions import projector_of
@@ -104,6 +109,8 @@ from .incident_store import (
     IncidentStore,
     now_utc,
 )
+from .missing import added_on_tracks, missing_people, sure_team
+from .put_back import suggested
 from .selection_models import (
     AddedPerson,
     AttackDirectionChange,
@@ -112,6 +119,9 @@ from .selection_models import (
     BallCorrection,
     Confirmation,
     HiddenOpponentsChange,
+    MissingChange,
+    MissingPerson,
+    NotThere,
     PersonInput,
     PersonTeamChange,
     PlacementChange,
@@ -125,7 +135,7 @@ from .selection_models import (
     SelectionStatus,
 )
 from .player_tracking_models import PlayerTrackRecord
-from .receivers import predict, suggestion
+from .receivers import PlacedPerson, from_the_scan, predict, suggestion
 from .team_models import FrameTeamRecord, TrackTeamRecord
 
 router = APIRouter(tags=["selection"])
@@ -133,8 +143,6 @@ router = APIRouter(tags=["selection"])
 #: People put in the scene. Referees stand on the pitch, so they are shown,
 #: but take no offside role; other people (staff, spectators) are left out.
 SCENE_CLASSES = ELIGIBLE_CLASSES | {"referee"}
-#: The display threshold of a class with no measured one (as the app's).
-DEFAULT_THRESHOLD = 0.5
 CARRY_OVER_IOU = 0.5
 MANUAL_PREFIX = "man_"
 #: The ball track's point at the incident frame within this (px) of the
@@ -145,6 +153,9 @@ BALL_MATCH_PX = 20.0
 #: that were all within 30 px of the ball, against 76% of all 25 faint ones
 #: (docs/experiments/pass-receiver.md).
 FAINT_BALL_SCORE = 0.2
+#: How often someone put back was on their own track where that was clear
+#: (34 of 39 on GSR, docs/experiments/missed-players.md).
+RIGHT_TRACK = 0.87
 
 
 def _store(request: Request) -> IncidentStore:
@@ -156,11 +167,6 @@ def _get(read, incident_id: str):
         return read(incident_id)
     except (IncidentNotFoundError, ValueError):
         return None
-
-
-def is_shown(d: Detection, thresholds: dict | None) -> bool:
-    """Shown in the app at the measured thresholds, or set by the user."""
-    return d.source == "corrected" or d.confidence >= (thresholds or {}).get(d.class_name, DEFAULT_THRESHOLD)
 
 
 def _teams_current(teams: FrameTeamRecord | None, detections: DetectionRecord) -> bool:
@@ -233,6 +239,13 @@ class Context:
     #: It needs no camera, so not that the tracks are of this shot's pitch.
     settled_teams: dict[str, TrackTeam] = field(default_factory=dict)
     track_teams: TrackTeamRecord | None = None
+    #: Those put back from behind someone whose shirt and track do not both say
+    #: the team they are in.
+    unsure_teams: set[str] = field(default_factory=set)
+    #: The tracks' teams whether or not they settled anyone's, and whether they
+    #: are numbered the other way round (``None``: it cannot be told).
+    teams_along: TeamClassification | None = None
+    teams_flipped: bool | None = None
     #: The player tracks, whatever pitch their camera is of, and their
     #: keypoints: whom the pass was for is read in the image.
     tracks: PlayerTrackRecord | None = None
@@ -406,6 +419,19 @@ def _settle_teams(store: IncidentStore, ctx: Context, tracks: PlayerTrackRecord)
     ctx.settled_teams = settle_teams(ctx.teams.result, result, track_of, tracks.incident_frame_index)
     if ctx.settled_teams:
         ctx.track_teams = record
+    ctx.teams_along, ctx.teams_flipped = result, numbered_otherwise(ctx.teams.result, result, track_of, tracks.incident_frame_index)
+    for d in ctx.people:
+        track, member = track_of.get(d.id), ctx.teams.result.member(d.id)
+        if d.put_back is None or (member is not None and member.source == "corrected"):
+            continue
+        # Little is seen of their shirt, and of two in much the same box it is a little less sure which is on
+        # which track. One of the two is not enough: both have to say the same team.
+        told = sure_team(track, tracks.incident_frame_index, result, ctx.teams_flipped) if track is not None else None
+        if told is not None and member is not None and member.team == told:
+            continue
+        ctx.unsure_teams.add(d.id)
+        if (settled := ctx.settled_teams.get(d.id)) is not None:
+            ctx.settled_teams[d.id] = replace(settled, sure=False, chance=min(settled.chance or 1.0, RIGHT_TRACK))
 
 
 def tracks_of_people(ctx: Context) -> dict[int, str]:
@@ -441,6 +467,15 @@ def _tracked_ground(ctx: Context) -> dict[str, GroundPosition]:
             if p.frame_index == fi and p.track_id in track_of}
 
 
+def grounds_of(ctx: Context) -> dict[str, GroundPosition]:
+    """Where each detection stands by the frame's feet. Of someone put back from
+    behind another (``api.put_back``) the frame shows little below the shoulders,
+    so where their track has them is taken, when there is one."""
+    out = {p.id: p for p in ctx.ground.result.positions} if ctx.ground is not None else {}
+    tracked = _tracked_ground(ctx) if any(d.put_back for d in ctx.people) else {}
+    return {**out, **{d.id: tracked[d.id] for d in ctx.people if d.put_back and d.id in tracked}}
+
+
 def _ready(store: IncidentStore, incident_id: str) -> Context:
     ctx = _context(store, incident_id)
     if isinstance(ctx, str):
@@ -450,7 +485,7 @@ def _ready(store: IncidentStore, incident_id: str) -> Context:
 
 def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
     warnings: list[str] = []
-    positions = {p.id: p for p in ctx.ground.result.positions} if ctx.ground is not None else {}
+    positions = grounds_of(ctx)
     tracked = _tracked_ground(ctx)
     members = {m.key: m for m in ctx.teams.result.members} if ctx.teams is not None else {}
     placed = {c.key: c for c in ctx.record.placements}
@@ -490,7 +525,7 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
         out.append(ScenePerson(
             key=d.id, origin="detection", class_name=d.class_name, score=d.confidence, box=d.box,
             team=team, team_source=m.source if m else "automatic", automatic_team=automatic_team,
-            team_uncertain=not settled.sure if settled is not None else bool(m and m.uncertain),
+            team_uncertain=not settled.sure if settled is not None else bool(m and (m.uncertain or d.id in ctx.unsure_teams)),
             team_from="tracks" if settled is not None else "frame",
             confirmed=said.how if said is not None and said.team == team and d.class_name in ELIGIBLE_CLASSES else None,
             image=tuple(image), pitch_m=pitch, method=method, placement_source=source,
@@ -502,9 +537,39 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
             warnings.append(f"{a.key} could not be put on the pitch; it is left out.")
             continue
         out.append(ScenePerson(key=a.key, origin="manual", class_name="player", team=a.team, team_source="corrected",
-                               automatic_team=None, image=a.image, pitch_m=pitch, method="clicked",
-                               placement_source="corrected"))
+                               automatic_team=None, image=a.image, pitch_m=pitch,
+                               method="clicked" if a.uncertainty_m is None else "temporal",
+                               placement_source="corrected", uncertainty_m=a.uncertainty_m))
     return out, warnings
+
+
+def missing_of(ctx: Context) -> list[MissingPerson]:
+    """Who seems to have no label in the frame (``api.missing``)."""
+    if any(c.what == "everyone" for c in ctx.record.confirmed):
+        return []
+    result = ctx.detections.result
+    people = [d for d in result.detections if d.class_name in PERSON_CLASSES]
+    return missing_people(
+        ctx.tracks, [d for d in people if is_shown(d, result.detector.thresholds)], people, ctx.projector,
+        ctx.calibration.dimensions, ctx.width, ctx.height,
+        ctx.track_positions.result.positions if ctx.track_positions is not None else (),
+        ctx.teams_along, ctx.teams_flipped, ctx.record.people, ctx.record.not_there,
+        {k: p.pitch_m for k, p in grounds_of(ctx).items()}, result.closer,
+        {t: f.person for f in suggested(result, ctx.tracks) for t in (f.merged.track_id, f.merged.other_id)
+         if t is not None} if ctx.tracks is not None and result.merged else {})
+
+
+def _added_people(ctx: Context) -> dict[str, PlacedPerson]:
+    """The people added by hand whom the tracks follow, by their key."""
+    result = ctx.detections.result
+    shown = [d for d in result.detections if d.class_name in PERSON_CLASSES and is_shown(d, result.detector.thresholds)]
+    found = added_on_tracks(
+        ctx.tracks, shown, ctx.record.people, ctx.projector, ctx.width, ctx.height,
+        ctx.track_positions.result.positions if ctx.track_positions is not None else (),
+        {k: p.pitch_m for k, p in grounds_of(ctx).items()})
+    return {key: PlacedPerson(m.track_id, m.box, *((m.rival.track_id, shown[m.rival.shown].id) if m.rival is not None
+                                                  and m.rival.shown < len(shown) else (None, None)))
+            for key, m in found.items()}
 
 
 _RECONSTRUCTIONS: dict[tuple, BallReconstruction] = {}
@@ -609,15 +674,20 @@ def _can_receive(selection: OffsideSelection, key: str) -> bool:
 
 def _receiver(ctx: Context, selection: OffsideSelection) -> ReceiverSuggestion | None:
     """Whom the pass was for: the user's choice while it still fits the
-    attack, beside what the play around the frame says."""
+    attack, beside what the play around the frame says, or, when that names
+    nobody, the scan the frame was suggested by."""
     chosen = ctx.record.receiver.key if ctx.record.receiver is not None else None
     if chosen is not None and not _can_receive(selection, chosen):
         chosen = None
     passer, found = next(iter(selection.keys("passer")), None), None
+    added = _added_people(ctx) if ctx.tracks is not None and ctx.record.people else {}
     if passer is not None and ctx.tracks is not None and ctx.ball_track is not None:
-        found = predict(selection, passer, ctx.tracks, _tracks_at(ctx.tracks, ctx.people), ctx.ball_track, ctx.track_poses)
+        found = predict(selection, passer, ctx.tracks, _tracks_at(ctx.tracks, ctx.people), ctx.ball_track, ctx.track_poses, added)
     fps = ctx.ball_track.result.fps if ctx.ball_track is not None else 25.0
-    return suggestion(selection, found, 1 / fps, chosen)
+    out = suggestion(selection, found, 1 / fps, chosen)
+    if passer is None or chosen is not None or ctx.candidate is None:
+        return out
+    return from_the_scan(ctx.candidate, selection, out, {k: p.box for k, p in added.items()}, lambda key: _can_receive(selection, key))
 
 
 def _status(ctx: Context) -> SelectionStatus:
@@ -660,7 +730,7 @@ def _status(ctx: Context) -> SelectionStatus:
         camera_track_created_at=ctx.camera_track.created_at if ctx.camera_track else None,
         track_teams_created_at=ctx.track_teams.created_at if ctx.track_teams else None)
     return SelectionStatus(state="ready", inputs=inputs, corrected_at=ctx.record.updated_at if ctx.stored else None,
-                           lost=ctx.lost, selection=selection,
+                           lost=ctx.lost, selection=selection, missing=missing_of(ctx),
                            confirmed={c.what: c.how for c in ctx.record.confirmed if c.what != "person"})
 
 
@@ -787,7 +857,8 @@ def set_placement(incident_id: str, key: str, change: PlacementChange, request: 
     person = _person(ctx, key)
     _in_frame(ctx, change.image)
     if isinstance(person, AddedPerson):
-        people = [p.model_copy(update={"image": change.image}) if p.key == key else p for p in ctx.record.people]
+        people = [p.model_copy(update={"image": change.image, "uncertainty_m": None}) if p.key == key else p
+                  for p in ctx.record.people]
         return _save(store, ctx, people=people)
     placements = [c for c in ctx.record.placements if c.key != key]
     placements.append(PlacementCorrection(key=key, box=person.box, image=change.image))
@@ -881,14 +952,52 @@ def reset_receiver(incident_id: str, request: Request) -> SelectionStatus:
     return _save(store, _ready(store, incident_id), receiver=None)
 
 
+def _next_key(ctx: Context) -> str:
+    used = {int(p.key[len(MANUAL_PREFIX):]) for p in ctx.record.people if p.key[len(MANUAL_PREFIX):].isdigit()}
+    return f"{MANUAL_PREFIX}{(max(used) + 1) if used else 0:03d}"
+
+
+def _missing(ctx: Context, missing_id: str) -> MissingPerson:
+    found = next((m for m in missing_of(ctx) if m.id == missing_id), None)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Nobody is missing as {missing_id}.")
+    return found
+
+
+@router.post("/api/incidents/{incident_id}/selection/missing/{missing_id}")
+def add_missing(incident_id: str, missing_id: str, request: Request, change: MissingChange | None = None) -> SelectionStatus:
+    """Add someone the frames around show, where they have them."""
+    store = _store(request)
+    ctx = _ready(store, incident_id)
+    m = _missing(ctx, missing_id)
+    if m.detection_id is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"They were found as {m.detection_id}: set their role instead.")
+    added = AddedPerson(key=_next_key(ctx), image=m.image, team=change.team if change is not None and change.team is not None else m.team,
+                        created_at=now_utc(), uncertainty_m=m.uncertainty_m)
+    return _save(store, ctx, people=[*ctx.record.people, added])
+
+
+@router.delete("/api/incidents/{incident_id}/selection/missing/{missing_id}")
+def nobody_there(incident_id: str, missing_id: str, request: Request) -> SelectionStatus:
+    """The user looked, and nobody is there."""
+    store = _store(request)
+    ctx = _ready(store, incident_id)
+    return _save(store, ctx, not_there=[*ctx.record.not_there, NotThere(box=_missing(ctx, missing_id).box)])
+
+
+@router.delete("/api/incidents/{incident_id}/selection/not-there")
+def ask_again(incident_id: str, request: Request) -> SelectionStatus:
+    store = _store(request)
+    return _save(store, _ready(store, incident_id), not_there=[])
+
+
 @router.post("/api/incidents/{incident_id}/selection/people")
 def add_person(incident_id: str, person: PersonInput, request: Request) -> SelectionStatus:
     """A person the detector missed, standing where the user clicked."""
     store = _store(request)
     ctx = _ready(store, incident_id)
     _in_frame(ctx, person.image)
-    used = {int(p.key[len(MANUAL_PREFIX):]) for p in ctx.record.people if p.key[len(MANUAL_PREFIX):].isdigit()}
-    key = f"{MANUAL_PREFIX}{(max(used) + 1) if used else 0:03d}"
+    key = _next_key(ctx)
     added = AddedPerson(key=key, image=person.image, team=person.team, created_at=now_utc())
     ctx.record = ctx.record.model_copy(update={"people": [*ctx.record.people, added]})
     roles = _with_role(ctx, key, person.role) if person.role is not None else ctx.record.roles

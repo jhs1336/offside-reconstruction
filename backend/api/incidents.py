@@ -28,6 +28,7 @@ from backend.vision.video import (
 
 from .incident_models import (
     AnnotationsInput,
+    CandidateReceiver,
     CandidateRecord,
     CreateIncidentRequest,
     FrameImageRecord,
@@ -106,7 +107,34 @@ def _candidate(request: Request, body: CreateIncidentRequest, position: int) -> 
                            stage1_frame_index=touch.stage1_frame_index,
                            candidate_frames=list(refined.candidates) if refined is not None else [],
                            chosen_probability=frame.probability if frame is not None else None,
-                           ball=frame.ball if seen else None, ball_source=frame.ball_source if seen else None)
+                           ball=frame.ball if seen else None, ball_source=frame.ball_source if seen else None,
+                           receiver=_receiver(chunks, touch.id))
+
+
+def _know_receiver(request: Request, record: IncidentRecord) -> None:
+    """An incident from before the scan's receiver was kept with it gets it from
+    the scan, while that is still there."""
+    c = record.candidate
+    if c is None or c.receiver is not None:
+        return
+    from .video_store import ScanNotFoundError
+
+    try:
+        told = _receiver(request.app.state.video_store.chunks(record.video.video_id, c.scan_id), c.touch_id)
+    except (ScanNotFoundError, OSError, ValueError):
+        return
+    if told is not None:
+        _store(request).keep_receiver(record.id, told)
+
+
+def _receiver(chunks, touch_id: str) -> CandidateReceiver | None:
+    """Whom the scan had the pass that starts with this touch for."""
+    played = next((p for c in chunks for p in c.passes or () if p.touch_id == touch_id), None)
+    if played is None or played.receiver is None or played.receiver.box is None or played.receiver_probability is None:
+        return None
+    told = next((o for o in played.options if o.person == played.receiver), None)
+    return CandidateReceiver(box=tuple(played.receiver.box), probability=played.receiver_probability,
+                             angle_deg=told.angle_deg if told is not None else 0.0, miss_m=told.miss_m if told is not None else 0.0)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -249,6 +277,7 @@ def open_incident_video(incident_id: str, request: Request) -> VideoSummary:
         if path is None:
             raise HTTPException(status.HTTP_409_CONFLICT, f"Source video unavailable: {exc}") from None
         _store(request).move_video(incident_id, path)
+    _know_receiver(request, record)
     try:
         return video_summary(_registry(request).register(path, "local_path"))
     except OSError as exc:

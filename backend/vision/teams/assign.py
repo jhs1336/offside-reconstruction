@@ -220,7 +220,7 @@ def frame_candidates(image_rgb: np.ndarray, detections: Sequence[Detection],
     masks = None
     if people.use_masks and any(d.mask is not None for d in persons):
         masks = [_mask(d, image_rgb.shape[:2]) for d in persons]
-    colours = describe(image_rgb, boxes, masks, colour_settings)
+    colours = describe(image_rgb, boxes, masks, colour_settings, partly=[d.put_back is not None for d in persons])
     covered = covered_share(boxes, np.array([d.confidence >= people.fit_confidence for d in persons]))
     return [Candidate(key=d.id, class_name=d.class_name, confidence=d.confidence,
                       feature=colours.features[i] if colours.valid[i] else None,

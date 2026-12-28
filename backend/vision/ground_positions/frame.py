@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
+from ..detection.behind import own_points
 from ..detection.classes import PERSON_CLASSES
 from ..detection.masks import decode
 from ..detection.models import Detection
@@ -16,6 +17,7 @@ from .models import FrameGroundPositions, PersonPose
 from .networks import contact_for
 from .pose import PoseEstimator
 from .projection import GroundProjector
+from .skeleton import BOTH_FEET
 
 
 def people_of(detections: Sequence[Detection]) -> list[Detection]:
@@ -37,10 +39,11 @@ def locate_frame(image_rgb: np.ndarray, detections: Sequence[Detection], project
     settings = settings or contact_for(estimator.info)
     people = people_of(detections)
     boxes = np.array([d.box.as_list() for d in people], np.float64).reshape(-1, 4)
-    points = estimator.estimate(image_rgb, boxes)
+    points = own_points(estimator.estimate(image_rgb, boxes), people, BOTH_FEET)
     positions, warnings = [], []
     for d, p, box in zip(people, points, boxes):
-        mask = decode(d.mask) if d.mask is not None else None
+        # Behind someone, their mask ends where the other begins, not at their feet.
+        mask = decode(d.mask) if d.mask is not None and d.put_back is None else None
         found = frame_position(d.id, p, box, projector, mask, settings)
         if found is None:
             warnings.append(f"{d.id} stands above the calibration's horizon; it has no ground position.")

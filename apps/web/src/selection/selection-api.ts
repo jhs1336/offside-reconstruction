@@ -202,6 +202,24 @@ export interface SelectionInputs {
   readonly ground_positions_created_at: string | null;
 }
 
+/** Someone who seems to have no label, by the frames around this one or a closer look at it: nobody until the user adds them. */
+export interface MissingPerson {
+  readonly id: string;
+  /** `closer`: found when this frame was looked at larger; `faint`: found in it, but not surely enough to be shown; `hidden`: only in the frames before and after, or taken for whoever they stand behind. */
+  readonly kind: 'closer' | 'faint' | 'hidden';
+  /** Whom a role brings in, with an outline and a body (null: only the frames around show them). */
+  readonly detection_id: string | null;
+  readonly class_name: DetectionClass;
+  readonly box: BoundingBox;
+  readonly image: Point2;
+  readonly pitch_m: Point2;
+  readonly uncertainty_m: number;
+  readonly team: TeamId | null;
+  readonly chance: number;
+  readonly before_frames: number;
+  readonly after_frames: number;
+}
+
 /** `unavailable`: `reason` says what is missing (detections, a calibration). */
 export interface SelectionStatus {
   readonly state: 'ready' | 'unavailable';
@@ -213,6 +231,8 @@ export interface SelectionStatus {
   readonly lost: number;
   /** What the user confirmed, besides people. */
   readonly confirmed?: Readonly<Partial<Record<'pitch' | 'everyone', ConfirmedHow>>>;
+  /** Who seems to be missing from the frame, the surest first. */
+  readonly missing?: readonly MissingPerson[];
   readonly selection: OffsideSelection | null;
 }
 
@@ -319,6 +339,16 @@ export function addPerson(
   person: { readonly image: Point2; readonly team: TeamId | null; readonly role?: OffsideRole | null },
 ): Promise<SelectionStatus> {
   return requestJson<SelectionStatus>(`${base(incidentId)}/people`, send('POST', person));
+}
+
+/** Add someone `hidden` where the frames around have them; `team`: when the user says which. */
+export function addMissing(incidentId: string, missingId: string, team: TeamId | null = null): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/missing/${encodeURIComponent(missingId)}`, send('POST', { team }));
+}
+
+/** The user looked: nobody is there. */
+export function nobodyThere(incidentId: string, missingId: string): Promise<SelectionStatus> {
+  return requestJson<SelectionStatus>(`${base(incidentId)}/missing/${encodeURIComponent(missingId)}`, remove);
 }
 
 export function setPersonTeam(incidentId: string, key: string, team: TeamId | null): Promise<SelectionStatus> {

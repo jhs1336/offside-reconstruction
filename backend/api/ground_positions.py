@@ -31,6 +31,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.vision.calibration.camera_model.models import camera_of
 from backend.vision.calibration.camera_tracking.models import CameraTrack, camera_at
+from backend.vision.detection.behind import borrowed
 from backend.vision.ground_positions import (
     GroundProjector,
     PoseEstimator,
@@ -45,6 +46,7 @@ from backend.vision.ground_positions import (
     to_models,
 )
 from backend.vision.ground_positions.models import ContactSettingsInfo
+from backend.vision.ground_positions.skeleton import BOTH_FEET
 
 from .automatic_calibration import read_frame
 from .cached_models import CachedKeypoints, keypoint_network_key
@@ -221,11 +223,39 @@ def ground_positions(incident_id: str, request: Request) -> FrameGroundStatus:
 # --- tracks ------------------------------------------------------------------
 
 
+def _own_feet(tracks: PlayerTrackRecord, points: dict[tuple[int, int], np.ndarray]) -> None:
+    """Take from whoever was put back from behind someone (``api.put_back``) the
+    keypoints that are of the one in front, in every frame: their feet would be
+    followed as the other's. Where none are left, the way they went is drawn across
+    (``temporal``), which was 0.17 m off for a gap like that of 0.4 s."""
+    back = {o.track_id for o in tracks.result.observations if o.detection.put_back is not None}
+    if not back:
+        return
+    by_frame: dict[int, list] = {}
+    for o in tracks.result.observations:
+        if (o.track_id, o.frame_index) in points:
+            by_frame.setdefault(o.frame_index, []).append(o)
+    for frame_index, seen in by_frame.items():
+        # As the network gave them: whoever is in front may have been put back too.
+        given = {o.track_id: points[(o.track_id, frame_index)] for o in seen}
+        for o in seen:
+            if o.track_id not in back:
+                continue
+            theirs = borrowed(given[o.track_id], o.detection.box.as_list(),
+                              [(given[q.track_id], q.detection.box.as_list()) for q in seen if q.track_id != o.track_id],
+                              BOTH_FEET)
+            if theirs.any():
+                own = given[o.track_id].copy()
+                own[theirs, 2] = 0.0
+                points[(o.track_id, frame_index)] = own
+
+
 def track_positions(tracks: PlayerTrackRecord, poses: TrackPoseRecord, camera: CameraTrack) -> TrackGroundPositions:
     """Ground positions of every tracked person with keypoints, through the
     camera of each frame of the camera track."""
     start = time.perf_counter()
     points = {(p.track_id, p.frame_index): np.array(p.points, np.float64) for p in poses.poses}
+    _own_feet(tracks, points)
     projectors: dict[int, GroundProjector | None] = {}
     for f in tracks.result.frames:
         frame = camera.frame(f.frame_index) if camera.status == "ok" else None

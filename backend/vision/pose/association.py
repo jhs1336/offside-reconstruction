@@ -13,7 +13,8 @@ behind, an arm across the box. That is checked, not assumed:
   separately (``on_others``): the clearest sign of a borrowed limb;
 - the seen landmarks span most of the box along its longer side (height
   for an upright player, width for a diving goalkeeper); a skeleton
-  squeezed into a part of it was probably fitted to someone else.
+  squeezed into a part of it was probably fitted to someone else. Of someone
+  known to be partly hidden (``Person.partly``) it need only span what is seen.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ BOX_GROW = 0.1
 class Person:
     box: np.ndarray  # x_min, y_min, x_max, y_max
     mask: np.ndarray | None = None  # bool, frame-sized
+    #: Partly behind someone: the mask is what is seen of them, their box all of them.
+    partly: bool = False
 
 
 def _grown_box(box: np.ndarray, grow: float) -> np.ndarray:
@@ -96,9 +99,14 @@ def associate(landmarks: np.ndarray, people: list[Person], threshold: float) -> 
             if j == i or len(off) == 0:
                 continue
             on_others |= _in_mask(off, grown[j]) if grown[j] is not None else _in_box(off, other.box)
-        share = float(on.mean()) if len(pts) else 0.0
+        # Of someone behind another, what is hidden is on the other. It is theirs all
+        # the same: what is not has been taken out before (``detection.behind``).
+        hidden = int(on_others.sum()) if person.partly else 0
+        share = (float(on.sum()) + hidden) / len(pts) if len(pts) else 0.0
         width = max(person.box[2] - person.box[0], 1.0)
         # Along the box's longer side: a diving goalkeeper is wide, not tall.
+        if person.partly and person.mask is not None and person.mask.any():
+            height = max(float(np.ptp(np.flatnonzero(person.mask.any(axis=1)))), 1.0)
         span = float(max(np.ptp(pts[:, 1]) / height, np.ptp(pts[:, 0]) / width)) if len(pts) >= 2 else 0.0
         if len(pts) < MIN_SEEN:
             status = "sparse"

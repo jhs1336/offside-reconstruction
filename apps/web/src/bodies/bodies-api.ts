@@ -335,6 +335,14 @@ export interface HybridCorrection {
   readonly pose_max_deg: number;
 }
 
+/** Someone partly hidden behind another player: their height and build are from frames in which they are in the clear. */
+export interface HiddenInfo {
+  /** Empty: there were none to use. */
+  readonly frames: readonly number[];
+  readonly stature_m: number | null;
+  readonly stature_sigma_m: number | null;
+}
+
 export interface PersonHybrid {
   readonly key: string;
   readonly class_name: string;
@@ -355,6 +363,7 @@ export interface PersonHybrid {
   readonly notes: readonly string[];
   /** Set when fitted over neighbouring frames. */
   readonly sequence?: PersonSequenceInfo | null;
+  readonly hidden?: HiddenInfo | null;
   readonly summary?: PersonSummary | null;
 }
 

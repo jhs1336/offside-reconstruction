@@ -93,6 +93,13 @@ class Detection(_Model):
     #: How many other network queries found this same object and were
     #: merged into it (``duplicates``); their scores are in ``class_scores``.
     merged_duplicates: int = 0
+    #: Missed at first, and found in a part of the frame looked at larger
+    #: (``closer``).
+    closer_look: bool = False
+    #: Merged into someone as if the two were one (``FrameDetections.merged``), and
+    #: brought back: as the frames around show both of them (``tracks``,
+    #: ``tracking.missing.find_merged``), or because the user said so (``user``).
+    put_back: Literal["tracks", "user"] | None = None
     #: The class the network gave, when the kit check (``roles``) changed
     #: it; ``None`` when it agreed.
     network_class: DetectionClass | None = None
@@ -146,6 +153,9 @@ class DetectorInfo(_Model):
     #: Boxes of the same kind overlapping by at least this IoU were merged
     #: into one detection (``duplicates``); ``None``: not merged.
     duplicate_iou: float | None = None
+    #: The settings of the closer look at the frame's parts (``closer``);
+    #: ``None``: the frame was looked at once, as a whole.
+    closer_look: dict | None = None
     #: Per-class thresholds measured by experiment, at which a detection is
     #: shown by default; ``None`` when none have been measured for this model.
     thresholds: dict[str, float] | None = None
@@ -188,6 +198,14 @@ class FrameDetections(_Model):
     image: ImageInfo
     detector: DetectorInfo
     detections: list[Detection]
+    #: People only a closer look at the frame's parts showed (``closer``), numbered
+    #: on from ``detections``. They are not among those until the user says who
+    #: they are.
+    closer: list[Detection] = []
+    #: People's boxes merged into another's (``duplicates``), numbered on from
+    #: ``closer``: the same person found twice, or someone behind them. They join
+    #: the detections when the tracks show two people there, or the user says so.
+    merged: list[Detection] = []
     #: What the kit check did; ``None`` when the network's own roles are
     #: used as they are.
     kit_check: KitCheckInfo | None = None

@@ -42,7 +42,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Request, status
 
 from backend.vision.detection.roles import covered_share
-from backend.vision.offside import AttackerMargin
+from backend.vision.offside import AttackerMargin, Unfound, moved_by
 from backend.vision.offside.uncertainty import (
     CALIBRATION_SCALE,
     CONFIRMED_SCALE,
@@ -561,7 +561,10 @@ def _of_the_line(f: _Found, given: list[AttackerMargin], matters: Callable[[floa
     d = found.get(second.key) if second is not None and second.key is not None else None
     if d is not None:
         tall = (d.box.y_max - d.box.y_min) / f.ctx.height
-        out.append(Risk("people", "missed", scores.looked(nobody_missed(scores.found(tall), hidden), f.everyone_marked), "Players near the line are small in the picture"))
+        # Someone the frames around show who has no label here, nearer the goal than the line.
+        absent = [m for m in selection_api.missing_of(f.ctx) if matters(moved_by(Unfound(m.id, m.pitch_m, m.team), inputs, result))]
+        right = scores.looked(nobody_missed(scores.found(tall), hidden), f.everyone_marked) * math.prod(1 - m.chance for m in absent)
+        out.append(Risk("people", "missed", right, "Someone near the line may have no label" if absent else "Players near the line are small in the picture"))
     if inputs.goal_side_in_view is not None and (inputs.hidden is None or inputs.hidden.source == "automatic"):
         out.append(Risk("people", "unseen", scores.none_unseen(inputs.goal_side_in_view),
                         f"Only {100 * inputs.goal_side_in_view:.0f}% of the pitch behind the line is in the picture"))
@@ -691,7 +694,7 @@ def _of_everything(f: _Found, bodies: list[Factor]) -> tuple[Combined | None, li
 
 #: The stage each open question belongs to.
 _STAGE_OF = {"no_ball_height": "ball", "no_ball": "ball", "faint_ball": "ball", "attack_guessed": "teams", "attack_contested": "teams",
-             "attack_passer": "teams", "attack_contradicted": "teams", "team": "teams", "unseen": "people",
+             "attack_passer": "teams", "attack_contradicted": "teams", "team": "teams", "unseen": "people", "missing_person": "people",
              "no_second_last": "people", "own_half": "answer"}
 _STAGE_OF_ERROR = {"pitch_calibration": "pitch", "camera_model": "pitch", "player_localization": "feet",
                    "pose_estimation": "bodies", "ball_localization": "ball", "contact_time": "moment"}

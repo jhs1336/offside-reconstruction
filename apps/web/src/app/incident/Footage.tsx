@@ -144,6 +144,24 @@ function People({ work, u }: WorkProps & { readonly u: number }) {
   );
 }
 
+/** Where someone seems to be missing: all of them in Players, in Offside whoever the answer waits for. */
+function Missing({ work, u }: WorkProps & { readonly u: number }) {
+  const waited = new Set((work.attacker?.doubts ?? []).map((d) => d.key));
+  return (
+    <g fill="none">
+      {(work.people.status?.missing ?? []).filter((m) => work.step.id === 'players' || waited.has(m.id)).map(({ id, box: b }) => {
+        const rect = { x: b.x_min, y: b.y_min, width: b.x_max - b.x_min, height: b.y_max - b.y_min, rx: 3 * u };
+        return (
+          <g key={id} data-missing={id}>
+            <rect {...rect} stroke="#000" strokeOpacity={0.45} strokeWidth={3.5 * u} />
+            <rect {...rect} stroke="#ffcf70" strokeWidth={1.75 * u} strokeDasharray={`${5 * u} ${3.5 * u}`} />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
 /** What the open step draws on the frame. `u`: one screen pixel in frame pixels. */
 export function Layers({ work, u, id, boxes = true }: WorkProps & { readonly u: number; readonly id: string; readonly boxes?: boolean }) {
   const { step, silhouettes, width, height, display } = work;
@@ -151,6 +169,7 @@ export function Layers({ work, u, id, boxes = true }: WorkProps & { readonly u: 
     case 'pitch':
       return <PitchLines work={work} u={u} />;
     case 'players':
+      return boxes ? <><People work={work} u={u} /><Missing work={work} u={u} /></> : null;
     case 'teams':
       return boxes ? <People work={work} u={u} /> : null;
     case 'bodies':
@@ -158,7 +177,7 @@ export function Layers({ work, u, id, boxes = true }: WorkProps & { readonly u: 
       if (display.overlay === 'skeletons') return <Skeletons work={work} u={u} />;
       return display.overlay === 'bodies' && silhouettes ? <image href={silhouettes.bodies} width={width} height={height} opacity={0.62} /> : null;
     case 'offside':
-      return <OffsidePicture work={work} u={u} id={id} />;
+      return <><OffsidePicture work={work} u={u} id={id} />{boxes ? <Missing work={work} u={u} /> : null}</>;
     default:
       return null;
   }

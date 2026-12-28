@@ -36,6 +36,8 @@ export interface Detection {
   readonly role_limited_from?: DetectionClass | null;
   /** Other network queries for the same object merged into this one. */
   readonly merged_duplicates?: number;
+  /** Taken for whoever they stand behind at first, and brought back: as the frames around show both, or by the user. */
+  readonly put_back?: 'tracks' | 'user' | null;
   /** The network's own class, when the kit check changed it. */
   readonly network_class?: DetectionClass | null;
   /** The kit-check rule that changed the class. */
@@ -104,6 +106,10 @@ export interface FrameDetections {
   };
   readonly detector: DetectorInfo;
   readonly detections: readonly Detection[];
+  /** People only a closer look at the frame showed: not among the detections until they are given a role. */
+  readonly closer?: readonly Detection[];
+  /** Boxes merged into another person's: the same person found twice, or someone behind them. Not among the detections either. */
+  readonly merged?: readonly Detection[];
   /** Set when the network's roles were checked against the kits in the frame. */
   readonly kit_check?: KitCheckInfo | null;
   readonly warnings: readonly string[];

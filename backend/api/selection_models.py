@@ -17,6 +17,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.vision.detection import BoundingBox
+from backend.vision.detection.classes import DetectionClass
 from backend.vision.offside import EligiblePart
 from backend.vision.reconstruction.models import Approach
 from backend.vision.selection import AttackDirection, ConfirmedHow, OffsideRole, OffsideSelection
@@ -54,6 +55,15 @@ class AddedPerson(_Model):
     image: ImagePoint
     team: TeamId | None = None
     created_at: datetime
+    #: One sigma (m) of a place worked out from the frames around
+    #: (``MissingPerson``); ``None``: clicked.
+    uncertainty_m: float | None = None
+
+
+class NotThere(_Model):
+    """The user looked where someone seemed to be missing: nobody is there."""
+
+    box: BoundingBox
 
 
 class BallCorrection(_Model):
@@ -152,6 +162,7 @@ class SelectionRecord(_Model):
     placements: list[PlacementCorrection] = []
     ball: BallCorrection | None = None
     people: list[AddedPerson] = []
+    not_there: list[NotThere] = []
     receiver: ReceiverCorrection | None = None
     #: Corrections of the offside calculation (``api.offside``).
     second_last: SecondLastCorrection | None = None
@@ -186,6 +197,35 @@ class SelectionInputs(_Model):
     track_teams_created_at: datetime | None = None
 
 
+class MissingPerson(_Model):
+    """Someone who seems to have no label: the frames around this one show them
+    (``backend.vision.tracking.missing``), or a closer look at this one did. They
+    count for nothing until the user adds them."""
+
+    #: ``miss_`` and their track, or their detection.
+    id: str
+    #: ``closer``: found in this frame, looked at larger (``detection.closer``);
+    #: ``faint``: found in it, with a score too low to be shown; ``hidden``: only
+    #: in the frames before and after, or taken for whoever they stand behind.
+    kind: Literal["closer", "faint", "hidden"]
+    #: Their detection (``None``: only the frames around show them): saying their
+    #: role brings them in.
+    detection_id: str | None = None
+    class_name: DetectionClass
+    box: BoundingBox
+    #: Where they stand, in the image and on the pitch, and its one-sigma error.
+    image: ImagePoint
+    pitch_m: ImagePoint
+    uncertainty_m: float
+    #: ``None``: their track is not sure of it, or they and an opponent share the
+    #: box that is shown, and it cannot be told whose it is.
+    team: TeamId | None = None
+    #: How often someone suggested like this was there.
+    chance: float
+    before_frames: int
+    after_frames: int
+
+
 class SelectionStatus(_Model):
     """``ready``: ``selection`` is the selection in effect. ``unavailable``:
     ``reason`` says what is missing (detections, a calibration)."""
@@ -200,6 +240,9 @@ class SelectionStatus(_Model):
     #: What the user confirmed besides people (theirs is with them): the pitch,
     #: also before anyone was found on it, and that nobody was missed.
     confirmed: dict[Literal["pitch", "everyone"], ConfirmedHow] = {}
+    #: Who seems to be missing from the frame, the surest first; none once the
+    #: user has said that everyone is there.
+    missing: list[MissingPerson] = []
     selection: OffsideSelection | None = None
 
 
@@ -249,6 +292,12 @@ class PersonInput(_Model):
     image: ImagePoint
     team: TeamId | None = None
     role: OffsideRole | None = None
+
+
+class MissingChange(_Model):
+    """Adding someone missing; ``team`` when the user says which."""
+
+    team: TeamId | None = None
 
 
 class PersonTeamChange(_Model):

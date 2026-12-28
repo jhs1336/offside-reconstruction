@@ -165,11 +165,14 @@ class ClothingColours:
 def describe(image_rgb: np.ndarray, boxes: Sequence[Sequence[float]],
              masks: Sequence[np.ndarray | None] | None = None,
              settings: ColourSettings = DEFAULT_COLOURS, hsv: np.ndarray | None = None,
-             grass: GrassColour | None = None) -> ClothingColours:
+             grass: GrassColour | None = None, partly: Sequence[bool] | None = None) -> ClothingColours:
     """Clothing colours of ``boxes`` (``x_min, y_min, x_max, y_max`` in the
     image's pixels). ``masks``, when given, holds one full-frame boolean
     mask (or ``None``) per box. ``hsv`` and ``grass`` (the frame's HSV
-    image and grass colour) can be passed when already known."""
+    image and grass colour) can be passed when already known. ``partly``: who is
+    known to be partly behind someone. Of them only their mask counts, since the
+    rest of their box is the other's shirt: without one, or with none of their
+    shirt in it, they have no colours. Shorts out of sight say nothing."""
     image_rgb = np.ascontiguousarray(image_rgb)
     if hsv is None:
         hsv = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2HSV)
@@ -182,7 +185,8 @@ def describe(image_rgb: np.ndarray, boxes: Sequence[Sequence[float]],
     masked = np.zeros(n, bool)
     for i, box in enumerate(boxes):
         mask = masks[i] if masks is not None else None
-        parts, swatch, used_mask = _person(image_rgb, hsv, box, mask, grass, settings)
+        parts, swatch, used_mask = _person(image_rgb, hsv, box, mask, grass, settings,
+                                           partly is not None and bool(partly[i]))
         if parts is None:
             continue
         out[i] = np.concatenate(parts)
@@ -198,17 +202,22 @@ def hex_colour(rgb: Sequence[float]) -> str:
 
 
 def _person(rgb: np.ndarray, hsv: np.ndarray, box: Sequence[float], mask: np.ndarray | None, grass: GrassColour,
-            s: ColourSettings) -> tuple[list[np.ndarray] | None, np.ndarray, bool]:
+            s: ColourSettings, partly: bool = False) -> tuple[list[np.ndarray] | None, np.ndarray, bool]:
     use_mask = mask is not None
-    for attempt in (True, False) if use_mask else (False,):
+    if partly and not use_mask:
+        return None, np.zeros(3), False
+    for attempt in (True,) if partly else (True, False) if use_mask else (False,):
         parts, swatch = [], np.zeros(3)
         for k, (top, bottom, weight) in enumerate(s.regions):
             pixels = _region(rgb, hsv, box, top, bottom, s.mask_columns if attempt else s.columns,
                              mask if attempt else None, s)
-            if pixels is None:
-                break
-            hsv_px, rgb_px = pixels
-            hist, keep, top_bin = _histogram(hsv_px, rgb_px, grass, s)
+            hist = None
+            if pixels is not None:
+                hsv_px, rgb_px = pixels
+                hist, keep, top_bin = _histogram(hsv_px, rgb_px, grass, s)
+            if hist is None and partly and k > 0:
+                parts.append(np.zeros_like(parts[0]))
+                continue
             if hist is None:
                 break
             if k == 0:

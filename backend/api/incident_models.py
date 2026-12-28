@@ -95,6 +95,17 @@ class Annotations(_Model):
     coordinate_frame: Literal["source_pixels_top_left"] = "source_pixels_top_left"
 
 
+class CandidateReceiver(_Model):
+    """Whom the scan thought the pass was for (``passes.linking``)."""
+
+    #: Their box in the suggested frame, or in one beside it when they were not
+    #: found in that very frame.
+    box: tuple[float, float, float, float]
+    probability: float
+    angle_deg: float = 0.0
+    miss_m: float = 0.0
+
+
 class CandidateRecord(_Model):
     """The touch an incident was made from (a pass scan's suggestion,
     ``backend.vision.passes``), as it was when the user confirmed it."""
@@ -120,6 +131,8 @@ class CandidateRecord(_Model):
     #: (``passes.models.RefinedFrame``; one it did not see is not kept).
     ball: tuple[float, float] | None = None
     ball_source: Literal["detected", "weak"] | None = None
+    #: ``None``: nobody in view, or from before this was kept.
+    receiver: CandidateReceiver | None = None
 
 
 class CandidateInput(_Model):

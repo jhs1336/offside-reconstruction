@@ -52,6 +52,7 @@ from backend.vision.offside import (
     ErrorInputs,
     MeasuredPart,
     OffsideCorrections,
+    Unfound,
     marked_point,
     offside_inputs,
     offside_result,
@@ -206,7 +207,8 @@ def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api
     errors = _errors(incident, ctx, selection, other_frame)
     result = offside_result(inputs, selection, scene, meshes, errors, corrections)
     if result is not None:
-        result = with_doubts(inputs, result, selection, scene, meshes, errors, corrections)
+        unfound = [Unfound(m.id, m.pitch_m, m.team) for m in selection_api.missing_of(ctx)]
+        result = with_doubts(inputs, result, selection, scene, meshes, errors, corrections, unfound)
     return OffsideEstimate(inputs=inputs, result=result)
 
 

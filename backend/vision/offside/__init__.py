@@ -24,7 +24,7 @@ from .attack import AttackFrame, resolve_attack
 from .body_parts import eligible_body, eligible_vertices
 from .boundary import offside_line
 from .corrections import MeasuredPart, OffsideCorrections, marked_point, on_the_body
-from .doubts import with_doubts
+from .doubts import Unfound, moved_by, with_doubts
 from .inputs import offside_inputs
 from .margins import offside_result
 from .models import (
@@ -49,6 +49,6 @@ __all__ = [
     "Attack", "AttackFrame", "AttackerMargin", "BallPosition", "ContactMoment", "Doubt", "EligiblePart", "ErrorInputs",
     "HiddenOpponents", "MeasuredPart", "OffsideCorrections", "OffsideInputs", "OffsideLine", "OffsideResult", "OpponentPosition", "SecondLastOpponent", "eligible_body",
     "eligible_vertices", "marked_point", "offside_inputs", "offside_line", "offside_result", "on_the_body", "rank_opponents",
-    "resolve_attack", "second_last_opponent", "speed_along", "why_opponent",
+    "resolve_attack", "second_last_opponent", "speed_along", "Unfound", "moved_by", "why_opponent",
     "with_doubts",
 ]

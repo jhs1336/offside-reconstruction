@@ -24,6 +24,7 @@ from .detector import (
     pretrained_settings,
     role_settings,
 )
+from .behind import own_points
 from .duplicates import DUPLICATE_IOU, merge_duplicates
 from .masks import decode as decode_mask
 from .masks import encode as encode_mask
@@ -69,6 +70,7 @@ __all__ = [
     "default_settings",
     "encode_mask",
     "merge_duplicates",
+    "own_points",
     "pretrained_settings",
     "role_settings",
 ]

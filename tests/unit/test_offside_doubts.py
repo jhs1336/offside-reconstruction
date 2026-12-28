@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from backend.vision.calibration.models import PitchKnowledge
-from backend.vision.offside import ErrorInputs, offside_inputs, offside_result, with_doubts
+from backend.vision.offside import ErrorInputs, Unfound, offside_inputs, offside_result, with_doubts
 from backend.vision.selection import compose
 from tests.unit.test_offside import KEEPER, MOMENT, ball_reading, build, person
 
@@ -206,3 +206,20 @@ def test_a_barely_seen_ball_withholds_every_verdict_only_when_the_line_is_at_it(
     assert said(at_line)["beyond"] == "indeterminate"
     # Once the user has said it is right, it is as good as any.
     assert not with_faint((95.0, 0.11, 60.0), "corrected").doubts
+
+
+def test_someone_the_frames_around_show_withholds_what_they_would_change() -> None:
+    def with_them(x: float, team: int | None = 1, people=PEOPLE, **options):
+        selection, scene = build(people, ball=(70.0, 0.11, 30.0), reading=GROUND, **options)
+        inputs = offside_inputs(selection, scene, MOMENT)
+        return with_doubts(inputs, offside_result(inputs, selection, scene), selection, scene,
+                           unfound=[Unfound("miss_7", (x, 30.0), team)])
+
+    # Nearer the goal than the line, and than "beyond": the line would be at them.
+    r = with_them(99)
+    assert said(r) == {"beyond": "indeterminate", "behind": "onside"}
+    assert [(d.code, d.key) for d in r.attackers[0].doubts] == [("missing_person", "miss_7")]
+    assert said(with_them(99, None))["beyond"] == "indeterminate"
+    # A team-mate, or someone who leaves "beyond" clearly beyond the line, changes nothing.
+    for r in (with_them(99, 0), with_them(60), with_them(92.5)):
+        assert said(r) == {"beyond": "offside", "behind": "onside"}

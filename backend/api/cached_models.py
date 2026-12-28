@@ -101,7 +101,7 @@ def people_detector_key(settings) -> str | None:
     d = "backend/vision/detection/"
     return key_of("rf-detr", _package("rfdetr"), replace(settings, device=None), str(MODELS_DIR),
                   weights(settings.detection), weights(settings.segmentation),
-                  source_version(*(d + n for n in ("detector.py", "duplicates.py", "masks.py", "classes.py", "roles.py",
+                  source_version(*(d + n for n in ("detector.py", "closer.py", "duplicates.py", "masks.py", "classes.py", "roles.py",
                                                    "kit.py", "models.py"))))
 
 
@@ -472,7 +472,7 @@ class CachedFits:
     def __init__(self, cache: StageCache, body_key: str) -> None:
         r = "backend/vision/reconstruction/"
         self._cache = cache
-        self._key = (body_key, source_version(r + "hybrid/fit.py", r + "hybrid/body.py", r + "geometric/problem.py",
+        self._key = (body_key, source_version(r + "hybrid/fit.py", r + "hybrid/hidden.py", r + "hybrid/body.py", r + "geometric/problem.py",
                                               r + "mhr.py", "backend/vision/calibration/camera_model/camera.py",
                                               "backend/vision/pose/landmarks.py"))
 

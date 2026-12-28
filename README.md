@@ -460,7 +460,7 @@ RF-DETR's own COCO weights download into `models/rf_detr/` on first use. Each de
 
 **After the network:**
 
-- **One detection per person.** Two network queries for the same person (often a goalkeeper as both "player" and "goalkeeper") are merged. The merged detection keeps both roles' scores.
+- **One detection per person.** Two network queries for the same person (often a goalkeeper as both "player" and "goalkeeper") are merged. The merged detection keeps both roles' scores. The boxes merged into it are kept too, as now and then one is another player ([Missed players](./docs/experiments/missed-players.md)).
 - **Kit check of roles** (on for the first role detector; its record's `kit_check` says so). Roles are checked against the kit colours of everyone in the frame:
   - **Team kit:** four or more people in one kit cannot be officials.
   - **Odd kit:** when both teams are in view and the network sees no referee, a "player" whose kit matches neither team becomes a referee or a goalkeeper. If the incident has a calibration of the frame, someone standing in a penalty area is a goalkeeper and anyone else a referee.
@@ -529,6 +529,8 @@ uv run --no-sync python -m backend.vision.evaluation roles --report data/reports
 The first role detector's commands (training on `train` only, the kit check, `--positions` for GSR's pitch positions in place of a calibration) are in the experiment doc.
 
 Design, results and known failures are in [`docs/experiments/player-detection.md`](./docs/experiments/player-detection.md).
+
+**Missed players.** The app suggests players who seem to have no label: those a second look at the incident frame, in four larger parts, shows and the first did not, and those the frames before and after show and this one does not. The user adds them or says that nobody is there, and an offside position they would change waits for that. A player the detector found and took for whoever they stand behind comes back without asking when the frames around show both of them ([`put_back.py`](./backend/api/put_back.py)), and is rebuilt in 3D from what is seen of them and from frames in which they are in the clear ([`hidden.py`](./backend/vision/reconstruction/hybrid/hidden.py), [`docs/experiments/hidden-players.md`](./docs/experiments/hidden-players.md); `evaluation hidden-bodies` measures it). Nobody else is looked at twice. What each step gains is in [`docs/experiments/missed-players.md`](./docs/experiments/missed-players.md); `evaluation missed-people [--closer]` measures it.
 
 ## Player tracking
 

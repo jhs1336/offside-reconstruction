@@ -8,6 +8,7 @@ reads it."""
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import time
@@ -135,6 +136,21 @@ def test_scan_finds_the_kick_and_makes_an_incident(client: TestClient) -> None:
     assert incident["candidate"]["chosen_probability"] == by_frame.get(chosen)
     where = {f["frame_index"]: f["ball"] for f in refined["frames"]}
     assert incident["candidate"]["ball"] == where.get(chosen) and incident["candidate"]["ball_source"] == "detected"
+    # Nobody looked for the players here. Had they, the incident would know whom the pass was for,
+    # and one from before that was kept learns it when it is opened.
+    assert incident["candidate"]["receiver"] is None
+    player = {"box": [10, 20, 30, 80], "last_box": [12, 20, 32, 80], "last_frame_index": KICK + 9}
+    for path in client.app.state.video_store.root.glob(f"**/{scan_id}/chunks/*.json"):
+        chunk = json.loads(path.read_text(encoding="utf-8"))
+        if any(t["id"] == kick["id"] for t in chunk["touches"]):
+            chunk["passes"] = [{"id": "p1", "touch_id": kick["id"], "frame_index": kick["frame_index"], "end_frame_index": KICK + 9,
+                                "outcome": "unseen", "confidence": 0.9, "shown": True, "passer": player, "receiver": player,
+                                "receiver_probability": 0.6, "options": [{"person": player, "probability": 0.6, "angle_deg": 4, "miss_m": 1.5, "now_m": 2}]}]
+            path.write_text(json.dumps(chunk), encoding="utf-8")
+    assert client.post(f"/api/incidents/{incident['id']}/open").status_code == 200
+    told = client.get(f"/api/incidents/{incident['id']}").json()["candidate"]["receiver"]
+    assert told == {"box": [10, 20, 30, 80], "probability": 0.6, "angle_deg": 4, "miss_m": 1.5}
+
     bad = client.post("/api/incidents", json={"video_id": video_id, "pts": pts[5],
                                               "candidate": {"scan_id": scan_id, "touch_id": "t999"}})
     assert bad.status_code == 422

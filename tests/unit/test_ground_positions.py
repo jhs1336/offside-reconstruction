@@ -244,7 +244,7 @@ def test_track_positions_through_a_camera_track():
                                    tilt_deg=0.0, roll_deg=0.0))
         h = GRAVITY / 2 * (t - t0) * (t1 - t) if t0 < t < t1 else 0.0
         points, box = person_points(cam, np.array([45.0 + 3.0 * t, 40.0]), {"left": h, "right": h})
-        det = SimpleNamespace(id=f"det_{i:03d}", box=BoundingBox(x_min=box[0], y_min=box[1], x_max=box[2],
+        det = SimpleNamespace(id=f"det_{i:03d}", put_back=None, box=BoundingBox(x_min=box[0], y_min=box[1], x_max=box[2],
                                                                  y_max=box[3]))
         observations.append(SimpleNamespace(track_id=7, frame_index=100 + i, time_s=float(t), detection=det))
         poses.append(SimpleNamespace(track_id=7, frame_index=100 + i, points=points.tolist()))

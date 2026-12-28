@@ -126,7 +126,7 @@ function Summary({ of: s }: { readonly of: PersonSummary }) {
 }
 
 function Fitted({ of: p }: { readonly of: PersonHybrid }) {
-  const { start: s, placement: f, correction: c, sequence: q } = p;
+  const { start: s, placement: f, correction: c, sequence: q, hidden: h } = p;
   const rows: readonly (readonly [string, string, string])[] = [
     ['Height', m(s.stature_m), `${m(f.stature_m)}${within(f.stature_sigma_m)}`], ['From the feet', m(s.ground_offset_m), m(f.ground_offset_m)], ['Lowest point', m(s.lowest_m), m(f.lowest_m)], ['Trunk leans', num(s.trunk_lean_deg, 0, '°'), num(f.trunk_lean_deg, 0, '°')],
     ['Off the landmarks', px(s.reprojection_median_px), px(p.reprojection.median_px)], ['Over the mask', num(s.silhouette_iou), num(p.silhouette_iou)],
@@ -139,6 +139,7 @@ function Fitted({ of: p }: { readonly of: PersonHybrid }) {
       <Facts rows={[
         ['Moved', `${m(c.moved_m)}, ${m(c.along_ray_m)} of it away from the camera`], ['Size', `×${c.scale.toFixed(3)}`], ['Turned', `${c.rotation_deg.toFixed(0)}°, facing ${c.facing_deg.toFixed(0)}°, leaning ${c.tilt_deg.toFixed(0)}°`], ['Pose', `${m(c.pose_median_m)}, most the ${words(c.pose_max_landmark)} by ${m(c.pose_max_m)}`], ['Joints', `${c.pose_rms_deg.toFixed(1)}° RMS, ${c.pose_max_deg.toFixed(0)}° at most`],
         ['Along the ray', `±${m(f.depth_sigma_m)}`], ['On the pitch', `±${m(f.position_sigma_m)}`], ['Landmarks given', p.clicks.map(words).join(', ') || (p.prompt_note ?? 'none')],
+        h ? ['Partly hidden', h.frames.length === 0 ? 'no clear frames to go by' : `${m(h.stature_m)}${within(h.stature_sigma_m)} by ${h.frames.length} clear frames`] : null,
         q ? ['Frames', `${q.frames.length}, one height of ${m(q.stature_m)} where each alone gave ${m(q.per_frame_stature_m)}${within(q.per_frame_stature_sd_m)}`] : null, q ? ['Jitter of the pose', change(q.pose_accel_start, q.pose_accel, 0, ' m/s²')] : null, q ? ['Jitter of the body', change(q.root_accel_start, q.root_accel, 0, ' m/s²')] : null,
       ]} />
     </Section>

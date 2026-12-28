@@ -34,7 +34,7 @@ from backend.vision.teams import TeamId, corrections_of, refit
 from .automatic_calibration import read_frame
 from .cached_models import same_but_for_time
 from .calibration_models import CalibrationRecord
-from .detection_corrections import CARRY_OVER_IOU, CORRECTABLE, corrected, uncorrected
+from .detection_corrections import CARRY_OVER_IOU, CORRECTABLE, as_found, set_role
 from .incident_store import (
     CALIBRATION_NAME,
     DEBUG_IMAGE_NAME,
@@ -120,7 +120,7 @@ def _of_selection(record: SelectionRecord | None) -> list:
     return [record.attack_team, record.attack_direction, record.opponents_out_of_view, record.ball, record.bodies,
             None if line is None else (round(line.x_m, 3), line.direction),
             *(_plain([one] if one is not None else []) for one in (record.second_last, record.receiver)),
-            *(_plain(items) for items in (record.roles, record.placements, record.people, record.parts, record.counted))]
+            *(_plain(items) for items in (record.roles, record.placements, record.people, record.parts, record.counted, record.not_there))]
 
 
 def _same_pitch(a: CalibrationRecord | None, b: CalibrationRecord | None) -> bool:
@@ -183,15 +183,16 @@ def _put_kinds(store: IncidentStore, incident_id: str, then: Sequence[KindSet]) 
     record = _get(store.get_detections, incident_id)
     if record is None:
         return len(then)
-    detections = [uncorrected(d) for d in record.result.detections]
-    people = [i for i, d in enumerate(detections) if d.class_name in PERSON_CLASSES]
-    pairs = _found(then, [detections[i] for i in people])
+    result = as_found(record.result)
+    people = [d for d in (*result.detections, *result.closer, *result.merged) if d.class_name in PERSON_CLASSES]
+    pairs = _found(then, people)
     for r, c in pairs:
-        detections[people[c]] = corrected(detections[people[c]], then[r].class_name)
-    result = record.result.model_copy(update={"detections": detections})
-    any_left = any(d.source == "corrected" for d in detections)
-    store.save_detections(record.model_copy(update={"result": result, "corrected_at": now_utc() if any_left else None}),
-                          png(read_frame(store.frame_path(incident_id)), result))
+        result = set_role(result, people[c].id, then[r].class_name)
+    any_left = any(d.source == "corrected" for d in result.detections)
+    others = {d.id for d in result.detections} != {d.id for d in record.result.detections}
+    store.save_detections(record.model_copy(update={
+        "result": result, "corrected_at": now_utc() if any_left else None,
+        "created_at": now_utc() if others else record.created_at}), png(read_frame(store.frame_path(incident_id)), result))
     return len(then) - len(pairs)
 
 
