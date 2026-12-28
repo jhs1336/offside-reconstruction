@@ -97,8 +97,8 @@ export function BallTrackPanel({
   } else if (result === null) {
     body = (
       <p className="frame-panel__note">
-        The ball detector finds ball candidates in each frame; the tracker follows the ball from frame to frame, and
-        where the ball is not seen it keeps a predicted position, marked as such.
+        The ball detector finds ball candidates in each frame; the tracker chooses the ball’s path through them, and
+        where the ball is not seen for a few frames it bridges the gap, marked as such.
       </p>
     );
   } else {

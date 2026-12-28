@@ -735,7 +735,7 @@ def contact_hypothesis(camera: Camera, image, contact: BallContact) -> BallHypot
     sigma = abs(heights[1] - heights[2]) / 2
     p = _on_ray(camera, image, h)
     return BallHypothesis(kind="contact", height_m=round(h, 3), sigma_m=round(sigma, 3),
-                          position_m=_v3(p) if p is not None else None,
+                          position_m=_v3(p) if p is not None else None, key=contact.key,
                           detail=f"On {contact.key} at the incident frame: its ray passes over them {heights[0]:.2f} m up.")
 
 

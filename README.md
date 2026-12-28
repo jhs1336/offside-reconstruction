@@ -910,16 +910,14 @@ The rules, choices and results are in [`docs/experiments/offside-analysis.md`](.
 
 [`backend/vision/ball`](./backend/vision/ball) finds the ball in each frame and follows it through the frames around an incident.
 
-**Detection.** The ball has its own detector: a small network (ResNet-18 with a CenterNet heatmap head) that looks for nothing but the ball, at the frame's full resolution. It also looks at the frames before and after, which helps with blurred, fast balls. Each detection is the ball's centre, its size, a confidence and the frame's timestamp. Several candidates per frame are kept, for the tracker to choose from. On three unseen SoccerNet GSR matches it finds the ball among its candidates in 90% of frames (AP 74.7), against 77% (AP 65.6) for the role detector's ball class and 67% (AP 41.2) for COCO RF-DETR. Its weights are `models/ball/ball-heatmap.pt` (trained with `backend.vision.ball.train`); without them the app falls back to the role detector's ball class, with a warning.
+**Detection.** The ball has its own detector: a small network (ResNet-18 with a CenterNet heatmap head) that looks for nothing but the ball, at the frame's full resolution. It also looks at the frames before and after, which helps with blurred, fast balls. Each detection is the ball's centre, its size, a confidence and the frame's timestamp. Several candidates per frame are kept, for the tracker to choose from. On three unseen SoccerNet GSR matches it finds the ball among its candidates in 90% of frames (AP 74.7), against 77% (AP 65.6) for the role detector's ball class and 67% (AP 41.2) for COCO RF-DETR. Its weights are `models/ball/ball-heatmap.pt` (trained with `backend.vision.ball.train`); without them the app falls back to the role detector's ball class, with a warning. Where the ball is not clearly seen at the incident, the role detector looks for it too in the 25 frames around it, on overlapping tiles, as it finds more of the balls at someone's feet (about 10 s, then cached).
 
-**Tracking.** A Kalman filter follows the ball in the image with the camera's pan and zoom taken out. Each frame it associates the most likely candidate near the prediction, allows for kicks, and follows the ball by optical flow for a frame or two when it is missed. Otherwise it coasts on the prediction; at the end each segment is smoothed. Every point says how it was obtained:
+**Tracking.** Many possible paths through the candidates are followed at once, with a Kalman filter and the camera's pan and zoom taken out, and the best one over the whole clip is chosen at the end: what comes after a kick decides what happened at it. A weak candidate counts where it goes on with the ball's motion, so the ball is kept when it is only faintly visible after a kick or a header. Every point says how it was obtained:
 
 - **detected:** the ball was found in that frame;
-- **flow:** followed from the frame before;
-- **interpolated:** bridged between two detections;
-- **predicted:** extrapolated after the last detection.
+- **interpolated:** bridged between two detections.
 
-Each point carries an uncertainty in pixels and a reliability measured on validation clips. A predicted point is never as reliable as a detection: at best 0.54, against 0.73–0.99.
+Each point carries an uncertainty in pixels and a reliability measured on validation clips. On three unseen matches the track is right in 83% of the frames with a ball, at 89% precision. Older tracks can also have points *followed* by optical flow or *predicted* after the last detection, which were far less reliable.
 
 Tracking runs in the background and is saved as `ball_track.json`.
 

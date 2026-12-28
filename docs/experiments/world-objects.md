@@ -126,7 +126,37 @@ Pooled over the balls with a sigma, 93% are within 2σ (seed 0: 95%). Seed 0 gav
 
 **Without the sizes** (`--no-size`, seed 1): headers are called airborne 62% of the time with a 1.13 m median error, and mid-flight balls 85% with 0.36 m. The apparent size carries much of the depth. Its bias matters: in a first run the synthetic sizes had no bias while the fit corrected for one of 2.4%, and the heights came out 0.1-0.35 m high (median by kind).
 
-**Volleys are mostly missed.** A ball 0.4-1 m up has a height sigma of about 0.35 m, so the 2σ rule calls it on the pitch, and a bounce right after the kick breaks the one-arc model. A miss is not small on the pitch: on the ground, a ball really 0.7 m up lands about `Δh · d / H` beyond the pitch point under it, which is 1-2 m with the camera 15-20 m up and 50-60 m away. Set such a ball's height by hand.
+**Volleys are mostly missed when nobody is on the ball.** (With a player on it, as at a pass, 90% are recognised: [below](#how-wrong-on-the-pitch-can-be-2026-12-28).) A ball 0.4-1 m up has a height sigma of about 0.35 m, so the 2σ rule calls it on the pitch, and a bounce right after the kick breaks the one-arc model. A miss is not small on the pitch: on the ground, a ball really 0.7 m up lands about `Δh · d / H` beyond the pitch point under it, which is 1-2 m with the camera 15-20 m up and 50-60 m away. Set such a ball's height by hand.
+
+### How wrong "on the pitch" can be (2026-12-28)
+
+A ball called on the pitch has no error from its reading, and the ± of a margin took its height as 0.15 m off (one sigma), whatever the call rested on. With a low camera that is most of the ± where the ball sets the line. Measured on 720 more synthetic balls (ground passes, lofted passes and volleys in equal parts, seeds 10 to 17), half of them with a player on the ball (`--contact`: their ground position off by their reach and its own error):
+
+- **The contact settles volleys:** 90% are called airborne with a player on the ball, 15% without.
+- **What the call rests on says how wrong it can be:**
+
+| Called on the pitch because | Balls | Really above it (RMS) | Now taken as |
+|---|---|---|---|
+| the path rolls (BIC better than any flight by 6) | 244 | 0.07 m | 0.07 m |
+| not that, but a player is on the ball | 114 | 0.14 m | 0.15 m |
+| neither | 201 | 0.44 m | 0.45 m |
+
+One ball in three being a volley is far more than in play, so these are on the careful side; the detections are simulated, with less that goes wrong than in real ones.
+
+**The foot** ([`offside/ball_height.py`](../../backend/vision/offside/ball_height.py)). At the moment it is played the ball touches the player. Where the camera's ray to the ball passes a foot of the passer's reconstructed body (within the ball's and the foot's radius and the pose's error across the view), the foot gives a second reading of the height, as good as the foot's own place. With a low camera a metre along the ray is only centimetres of height, so it is the better one there. The two are weighed by their errors; what they disagree by is added as doubt. The ball itself is not moved. The foot's error along the view is assumed (twice that across), as for every body part.
+
+**On the saved incidents:**
+
+| | Its height, one sigma | ± of the first attacker | Why |
+|---|---|---|---|
+| fd6d | 0.15 → 0.07 m | 246 → 172 cm | it rolls |
+| 6548 | 0.15 → 0.07 m | 121 → 79 cm | it rolls |
+| 5e27 | 0.15 → 0.45 m | 45 → 178 cm | its path looks like a flight, and nobody is on it |
+| 54a4, 39bc, afe4, bba5, 89e5, 64ab, 057e | 0.15 → 0.05 to 0.14 m | unchanged: the ball does not set the line | at the passer's foot |
+
+- **Neither fd6d nor 6548 has the ball at a foot.** In the pictures it rolls about a metre from the player, so a tie to the foot would have been wrong there; the foot is rightly not used. Their gain is the path's, and it takes the new [ball track](ball-tracking.md#the-path-over-the-whole-clip-2026-12-28): with the old one neither path was clear.
+- No incident yet has a ball at a foot that also sets the line, so what the foot is worth in a margin has not been seen.
+- No verdict changed.
 
 ### On the saved incidents
 
@@ -177,6 +207,8 @@ The 3D scene draws the ball's fitted path and the line down to the pitch under i
 A ball path takes 10-230 ms to fit (six to ten small least-squares problems) and is cached per input. The tracking records are megabytes, so the selection API parses each one once per version of its file. A repeated selection or world request then takes about 5 ms; the first one takes 0.2-0.5 s.
 
 ## Limits and next steps
+
+- `evaluation ball-height synthetic --contact --trials 18 --seed 10` (to 17) gives the table of how wrong "on the pitch" can be.
 
 - **No ball-height truth.** The synthetic test uses real cameras but simulated detections. Hand-marking a few airborne balls (the pitch point under them, as the UI now allows) on real clips would give a check.
 - The contact trusts the incident frame to be the moment of play, and the box to be the toucher's. A ball passing in front of a player's body at another moment would be put at that player's depth. A false ball detection on a player (inc_da30) is lifted to where it is on them.

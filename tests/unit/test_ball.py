@@ -16,11 +16,12 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.vision.ball.detector import merge, tile_grid
+from backend.vision.ball.detector import RFDetrBallDetector, RFDetrBallSettings, fuse, merge, tile_grid
 from backend.vision.ball.flow import follow
 from backend.vision.ball.kalman import BallKalman, smooth, transition
 from backend.vision.ball.metrics import BallGuess, BallTally, BallTruth, truths_from_boxes
-from backend.vision.ball.pipeline import reliability, track_ball
+from backend.vision.ball.path import PathSettings, PathTracker
+from backend.vision.ball.pipeline import SecondLook, reliability, track_ball
 from backend.vision.ball.tracker import BallTracker, BallTrackerSettings
 from backend.vision.tracking.models import FrameTime
 
@@ -66,6 +67,26 @@ def test_truths_know_the_balls_speed_and_whether_it_is_at_a_person() -> None:
 def test_candidates_close_together_are_merged_keeping_the_best() -> None:
     merged = merge(np.array([_ball(100, 100, 0.5), _ball(103, 100, 0.8), _ball(300, 100, 0.4)]))
     assert merged[:, 4].tolist() == [0.8, 0.4]
+
+
+def test_the_frame_and_its_tiles_are_looked_at_together(monkeypatch) -> None:
+    detector, asked = RFDetrBallDetector(RFDetrBallSettings(tiles=(2, 2))), []
+
+    def queries(image, parts):
+        asked.append(parts)
+        found = [np.zeros((0, 5)) for _ in parts]
+        found[0] = np.array([_ball(300, 100, 0.4)])
+        right = parts[2][0]  # the second tile's left edge
+        found[2] = np.array([_ball(right + 3, 100, 0.9), _ball(right + 300, 200, 0.6)])
+        found[1] = np.array([_ball(301, 100, 0.7), _ball(4, 100, 0.5)])
+        return found
+
+    monkeypatch.setattr(detector, "_ball_queries", queries)
+    found = detector.detect(np.zeros((1080, 1920, 3), np.uint8))
+    assert len(asked) == 1 and len(asked[0]) == 5 and asked[0][0] == (0, 0, 1920, 1080)
+    # The one cut by its tile's inner edge is dropped, not the one at the
+    # picture's own edge; the one seen twice counts once.
+    assert found[:, 4].tolist() == [0.7, 0.6, 0.5]
 
 
 def test_tiles_cover_the_frame_and_overlap() -> None:
@@ -227,3 +248,128 @@ def test_the_pipeline_labels_every_frame_and_keeps_timestamps() -> None:
     assert result.at(104).uncertainty_px > detected.uncertainty_px
     assert result.segments[0].detected == 8 and result.segments[0].interpolated == 2
     assert result.detector.threshold == 0.4
+
+
+# --- the path over the whole clip ------------------------------------------------
+
+def _path(frames, warps=None, cuts=(), **settings):
+    tracker = PathTracker(PathSettings(**settings))
+    for k, candidates in enumerate(frames):
+        tracker.step(np.array(candidates, float).reshape(-1, 5), warps[k] if warps else None, k in cuts)
+    return tracker.finish()
+
+
+def test_what_comes_after_a_kick_decides_what_happened_at_it() -> None:
+    # Rolling right, then kicked upwards; a stronger sock lies where the ball would have rolled on to.
+    frames = [[_ball(300 + 6 * k, 500, 0.8)] for k in range(10)]
+    frames.append([_ball(360, 460, 0.4), _ball(361, 500, 0.55)])
+    frames += [[_ball(360, 460 - 40 * k, 0.8), _ball(361, 500, 0.3)] for k in range(1, 8)]
+    points = {p.k: p for p in _path(frames)}
+    assert len(points) == 18 and points[10].candidate[1] == 460 and points[10].kick
+    assert not any(points[k].kick for k in range(1, 9))
+    greedy = {p.k: p for p in _run(frames)}
+    assert greedy[10].candidate[1] == 500  # decided as it came, and wrong
+
+
+def test_a_weak_candidate_on_the_path_is_taken_and_one_off_it_is_not() -> None:
+    frames = [[_ball(100 + 8 * k, 500, 0.8)] for k in range(20)]
+    frames[8] = [_ball(164, 501, 0.25), _ball(700, 300, 0.45)]
+    frames[12] = [_ball(700, 300, 0.45)]
+    points = {p.k: p for p in _path(frames)}
+    assert points[8].source == "detected" and points[8].confidence == 0.25
+    assert points[12].source == "interpolated" and points[12].gap_distance == 1
+    assert points[12].state.position[0] == pytest.approx(196, abs=2)
+
+
+def test_the_path_ends_with_its_last_detection_and_at_a_cut() -> None:
+    frames = [[_ball(100 + 8 * k, 500, 0.8)] for k in range(10)] + [[] for _ in range(10)]
+    assert [p.k for p in _path(frames)] == list(range(10))
+    frames = [[_ball(100 + 8 * k, 500, 0.8)] for k in range(24)]
+    points = _path(frames, cuts=(12,))
+    assert [p.segment for p in points] == [0] * 12 + [1] * 12
+    assert _path([[] for _ in range(5)]) == [] and _path([]) == []
+
+
+def test_clutter_alone_is_no_path() -> None:
+    rng = np.random.default_rng(0)
+    frames = [[_ball(*rng.uniform(0, 1000, 2), 0.3) for _ in range(6)] + [_ball(500, 400, 0.2)] for _ in range(40)]
+    assert _path(frames) == []
+
+
+def test_the_path_follows_the_ball_under_a_panning_camera() -> None:
+    pan = np.array([[1.0, 0.0, -15.0], [0.0, 1.0, 0.0]])
+    frames = [[_ball(900 - 15 * k, 400, 0.8)] for k in range(15)]  # still on the pitch
+    frames[7] = []
+    points = {p.k: p for p in _path(frames, warps=[pan] * 15)}
+    assert points[7].source == "interpolated" and points[7].state.position[0] == pytest.approx(795, abs=2)
+    assert not any(p.kick for p in points.values())
+
+
+# --- two detectors ------------------------------------------------------------------
+
+def test_a_second_detector_backs_doubts_and_adds_candidates() -> None:
+    first = np.array([_ball(100, 100, 0.4), _ball(300, 100, 0.4)])
+    second = np.array([_ball(103, 100, 0.6), _ball(500, 100, 0.3), _ball(700, 100, 0.06)])
+    both = {round(c[0]): c[4] for c in fuse(first, second)}
+    assert both[100] > 0.4 > both[300]  # both have it; only the first does
+    assert 0.2 < both[500] < 0.4 and 700 not in both  # only the second, and too faint
+    assert first[0, 4] == 0.4  # the input is left as it was
+    assert len(fuse(np.zeros((0, 5)), np.zeros((0, 5)))) == 0
+    assert [c[0] for c in fuse(np.zeros((0, 5)), second)] == [103, 500]
+
+
+class _Fixed:
+    """Sees a ball at the same place in every frame, as sure as it is told."""
+
+    temporal = False
+
+    def __init__(self, x: float, score=lambda call: 0.8) -> None:
+        self.x, self.score, self.calls = x, score, 0
+
+    def detect(self, image_rgb, previous=None, following=None) -> np.ndarray:
+        self.calls += 1
+        return np.array([_ball(self.x, 60, self.score(self.calls - 1))])
+
+    def info(self) -> dict:
+        return {"name": "fixed", "keep_threshold": 0.05}
+
+
+def _second_look(first: _Fixed, incident: int = 15):
+    image, second, loads, reports = np.zeros((120, 160, 3), np.uint8), _Fixed(52), [], []
+
+    def load():
+        loads.append(1)
+        return second
+
+    frames = [(FrameTime(frame_index=k, pts=k, time_s=k / 25), image) for k in range(10, 30)]
+    result = track_ball(iter(frames), first, total=20, progress=lambda done, total: reports.append((done, total)),
+                        second=SecondLook(load, incident, lambda k: image, frames=3))
+    return result, second, loads, reports
+
+
+def test_a_ball_seen_clearly_at_the_incident_is_not_looked_for_again() -> None:
+    # Unsure further off, which does not matter.
+    result, second, loads, reports = _second_look(_Fixed(50, lambda k: 0.3 if k == 9 else 0.8))
+    assert second.calls == 0 and not loads  # not even loaded
+    assert result.detector.settings["second_look_frames"] == 0
+    assert reports[-1] == (20, 27)
+
+
+def test_one_that_is_not_clear_there_is_looked_for_again_around_it() -> None:
+    result, second, loads, reports = _second_look(_Fixed(50, lambda k: 0.3 if k == 6 else 0.8))  # frame 16
+    assert second.calls == 7 and len(loads) == 1
+    assert result.detector.settings["second_look_frames"] == 7
+    scores = {f.frame_index: f.detections[0].confidence for f in result.frames}
+    assert scores[11] == scores[19] == 0.8 and scores[12] > 0.8 and scores[16] > 0.3
+    assert result.at(16).detection.confidence == scores[16]  # the path was chosen again
+    assert reports[-1] == (27, 27) and [d for d, _ in reports] == sorted(d for d, _ in reports)
+
+
+def test_a_second_look_at_the_start_of_a_clip_and_without_a_detector() -> None:
+    first = _Fixed(50, lambda k: 0.45)
+    result, second, *_ = _second_look(first, incident=10)
+    assert second.calls == 4  # only the frames there are
+    image = np.zeros((120, 160, 3), np.uint8)
+    frames = [(FrameTime(frame_index=k, pts=k, time_s=k / 25), image) for k in range(8)]
+    none = track_ball(iter(frames), _Fixed(50, lambda k: 0.45), second=SecondLook(lambda: None, 3, lambda k: image))
+    assert none.detector.settings["second_look_frames"] == 0 and len(none.frames) == 8

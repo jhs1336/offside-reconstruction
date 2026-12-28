@@ -349,6 +349,8 @@ class BallHypothesis(_Model):
     sigma_m: float | None = None
     #: Where it puts the ball's centre, on the incident frame's ray.
     position_m: Vector3 | None = None
+    #: ``contact``: whom it is on.
+    key: str | None = None
     detail: str
 
 

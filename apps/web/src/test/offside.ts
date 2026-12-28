@@ -31,7 +31,7 @@ export function offsideInputs(count: number, corrected: boolean): OffsideInputs 
       sigma_m: 0.2, close: [], reason: 'why',
     },
     ball: {
-      world_m: [61, 1.92, 30], height_m: 1.92, height_sigma_m: 0.2, radius_m: 0.11, state: 'airborne', method: 'trajectory',
+      world_m: [61, 1.92, 30], height_m: 1.92, height_sigma_m: 0.2, height_doubt_m: null, at_foot_of: null, radius_m: 0.11, state: 'airborne', method: 'trajectory',
       source: 'automatic', centre_attack_x_m: 61, attack_x_m: 61.11, sigma_m: 0.2, goal_distance_m: 43.89,
       on_ground_attack_x_m: 64.8, ahead_of_second_last_m: 61.11 - (105 - distance), notes: ['In the air, 1.92 m up.'],
     },

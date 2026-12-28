@@ -75,7 +75,7 @@ Each source of error is a set of one-sigma shifts of the people and the ball alo
 | Camera model | the same covariance, for how high the points are | measured (below) |
 | Where people stand | the ground position's own covariance along the pitch, or the body's distance from it when larger | measured (`ground-positions.md`) |
 | Body reconstruction | 2.3, 3.6 or 5.0% of the stature for high, medium or low confidence; twice that along the view; 8 cm for the surface around a joint | hand labels across the view (`body-confidence.md`); the depth and the 8 cm are assumed |
-| Ball | 1.6 px at 1080 lines, or the ball track's own error where that is larger and the user has not placed or confirmed the ball, and the height's own sigma, or 0.15 m on the ground, 0.3 m set by hand, 0.5 m unknown | pixels measured (`ball-tracking.md`), heights without a reading assumed |
+| Ball | 1.6 px at 1080 lines, or the ball track's own error where that is larger and the user has not placed or confirmed the ball, and the height's own sigma; called on the ground, 0.07, 0.15 or 0.45 m by what says so, narrowed by the foot that plays it ([world-objects.md](world-objects.md#how-wrong-on-the-pitch-can-be-2026-12-28)); 0.3 m set by hand, 0.5 m unknown | pixels measured (`ball-tracking.md`), heights on the ground on simulated balls, by hand and unknown assumed |
 | Moment of the pass | 0.58 frames for a frame chosen by hand, 0.73 for the pass detector's, more where the ball seems to be touched at another frame and the user has not said that theirs is right, times the players' tracked speeds (2 m/s without tracks, 8 m/s for a ball) | the detector measured (`pass-detection.md`), a person's choice and the ball's speed assumed; the 2 m/s from 152 tracked people at 11 incidents (1.9) |
 
 A manual calibration's covariance counts only the noise of the clicks, so the typical error of an automatic one is added to it.
@@ -195,7 +195,7 @@ The margins of the chosen attackers, or of the most forward one where none is ch
 - With bodies, an opponent setting the boundary and feet and body agreeing, the range for the leading attackers is ± 41 to 64 cm (± 31 cm at best for anyone). A tight call, under about 40 cm, comes out indeterminate. Without bodies nothing under 1.4 m can be called.
 - 9af1 and c454 are the same pass one frame apart (757 and 758), reconstructed separately: +112 and +129 cm. The players' tracked speeds predict 14 cm a frame. This is repeatability, not accuracy.
 - edbf's margins stand on a goalkeeper assumed out of view, which its ± does not count.
-- With a low camera (fd6d, 4 m up) a ball that sets the boundary is poorly placed: 15 cm of its height moves it 1.4 m along the pitch.
+- With a low camera (fd6d, 4 m up) a ball that sets the boundary is poorly placed: 15 cm of its height moves it 1.4 m along the pitch. Since 2026-12-28 its height error comes from its path (7 cm there, as it rolls): ± 246 to 172 cm in fd6d, and ± 121 to 79 cm in 6548.
 
 What the boundary is worked out from:
 

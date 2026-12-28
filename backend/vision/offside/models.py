@@ -156,6 +156,11 @@ class BallPosition(_Model):
     world_m: Vector3
     height_m: float
     height_sigma_m: float | None
+    #: Called on the pitch, which has no error of its own: how far its height
+    #: may still be off, one sigma, by what the call rests on (``ball_height``).
+    height_doubt_m: float | None = None
+    #: Whose foot it was tied to for that.
+    at_foot_of: str | None = None
     radius_m: float
     #: On the ground, in the air, or not known; ``None``: no 3D reading.
     state: BallState | None

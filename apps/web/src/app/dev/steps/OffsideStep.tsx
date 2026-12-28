@@ -88,7 +88,7 @@ export function OffsideStep({ work }: StepProps) {
           ) : null}
         </Section>
         <Section title="The ball">
-          {ball !== null ? <Facts rows={[['At', at(ball.world_m, 2)], ['Height', `${m(ball.height_m)}${within(ball.height_sigma_m)}`], ['Read as', `${ball.state ?? '–'}, by ${words(ball.method ?? '–')}`], ['Off by', ball.sigma_m === null ? '–' : `±${cm(ball.sigma_m)} along the pitch`], ['If it were on the ground', m(ball.on_ground_attack_x_m, 3)], ['Ahead of the second-last', cm(ball.ahead_of_second_last_m)]]} /> : <p className="note">Not used.</p>}
+          {ball !== null ? <Facts rows={[['At', at(ball.world_m, 2)], ['Height', `${m(ball.height_m)}${within(ball.height_sigma_m ?? ball.height_doubt_m)}`], ['Height checked against', ball.at_foot_of === null ? '–' : `${work.say(ball.at_foot_of)}’s foot`], ['Read as', `${ball.state ?? '–'}, by ${words(ball.method ?? '–')}`], ['Off by', ball.sigma_m === null ? '–' : `±${cm(ball.sigma_m)} along the pitch`], ['If it were on the ground', m(ball.on_ground_attack_x_m, 3)], ['Ahead of the second-last', cm(ball.ahead_of_second_last_m)]]} /> : <p className="note">Not used.</p>}
           {read !== null ? (
             <>
               <h3>Every reading of its height</h3>

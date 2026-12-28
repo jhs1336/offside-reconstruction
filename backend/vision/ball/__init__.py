@@ -4,10 +4,11 @@
   ball detector; ``train``: its training;
 - ``detector``: the ``BallDetector`` interface, and an RF-DETR network's
   ball class (``RFDetrBallDetector``), optionally on tiles;
-- ``kalman``, ``flow``, ``tracker``: following the ball from frame to frame
-  (motion filter with the camera's motion taken out, optical flow,
-  association, smoothing), labelling every point detected, flow,
-  interpolated or predicted;
+- ``path``: the app's tracker, the best path through the candidates over the
+  whole clip (with ``kalman``, a motion filter with the camera's motion taken
+  out), labelling every point detected or interpolated;
+- ``tracker``, ``flow``: the frame-by-frame tracker it replaced, with optical
+  flow, kept to compare with;
 - ``pipeline``: detector and tracker over video frames, giving a
   ``BallTrack`` (``models``);
 - ``metrics``: scoring by centre distance.

@@ -77,6 +77,10 @@ def test_a_ball_two_opponents_go_for_is_played_by_the_side_that_attacks() -> Non
     # Clearly nearer: no doubt, whoever stands where.
     clear = [person("d_up", 23.7, z=11.4, team=0), person("a_up", 24.7, z=11.4, team=1), *header[2:]]
     assert suggest(clear, ball, L).passer == "d_up" and suggest(clear, ball, L).contested == ()
+    # The same ball in the air: its place depends on its height, so that is not clear (inc_f633).
+    assert suggest(clear, ball, L, ball_sigma_m=0.2).contested == ()
+    in_the_air = suggest(clear, ball, L, ball_sigma_m=0.4)
+    assert in_the_air.passer == "a_up" and in_the_air.contested == ("a_up", "d_up")
     # The teams stand level: the nearer one, and still worth a look.
     level = [person("p", 60.5, team=0), person("q", 61.6, team=1), person("r", 80.0, team=0), person("s", 79.5, team=1)]
     assert suggest(level, BALL, L).passer == "p" and suggest(level, BALL, L).contested == ("p", "q")

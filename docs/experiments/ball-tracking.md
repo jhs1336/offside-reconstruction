@@ -1,19 +1,20 @@
 # Ball tracking: following the ball, and saying when it was not seen
 
-**Date:** 2026-12-02
+**Date:** 2026-12-02; the path over the whole clip: 2026-12-28
 **Scope:** follow the ball from frame to frame through the frames around an incident, from the ball detector's candidates ([ball-detection.md](ball-detection.md)). Where the ball is not detected, keep an estimated position, but mark it as such and never present it as reliable as a detection.
 **Code:**
 - [`backend/vision/ball`](../../backend/vision/ball):
   - `kalman.py`: the motion filter (constant velocity, camera motion taken out) and the RTS smoother;
   - `flow.py`: following the ball by optical flow;
-  - `tracker.py`: association, kicks, flow, coasting, segments and the labels;
+  - `path.py`: **the app's tracker since 2026-12-28**: the best path over the whole clip ([below](#the-path-over-the-whole-clip-2026-12-28));
+  - `tracker.py`: the frame-by-frame tracker it replaced, kept for comparison: association, kicks, flow, coasting, segments and the labels;
   - `pipeline.py`: detector, camera motion and tracker over video frames, giving a `BallTrack`; the measured reliability and uncertainty;
   - `models.py`: `BallTrackPoint`, `BallTrack`.
 - [`backend/vision/evaluation/ball_tracking_benchmark.py`](../../backend/vision/evaluation/ball_tracking_benchmark.py): the `evaluation ball-tracking` command.
 - API: [`backend/api/ball_tracking.py`](../../backend/api/ball_tracking.py), `ball_tracking_models.py`; saved as `ball_track.json` beside the incident.
 - UI: `apps/web/src/video/BallTrackPanel.tsx`, `BallTrackOverlay.tsx`, in the **Frame sequence** view.
 
-**Status:** implemented and tested.
+**Status:** implemented and tested. The app now chooses the ball's path over the whole clip instead of frame by frame. On `test` its F1 is 86.0 against 82.0, 84.5 against 80.0 around touches and 78.2 against 73.9 with the ball at a person. It uses no optical flow and gives no *predicted* points. The bullets and sections up to [Reproducing](#reproducing) describe the frame-by-frame tracker.
 
 - **Tracking finds more of the ball than the detector alone.** On three unseen GSR matches (`test`, scored once) the track has the ball right in 80.6% of the frames that have one, against 75.0% for the detector's best candidate alone, at a precision of 83.5% against 86.4% (F1 82.0 against 80.3). Its detected points alone are more precise than the detector alone (87.9%), because the tracker rejects candidates that do not fit the ball's path.
 - **Every point says how it was obtained:** *detected* (a detection was associated in that frame), *flow* (followed by optical flow from the frame before), *interpolated* (bridged between two detections by the smoother) or *predicted* (extrapolated after the last detection). On the held-out `valid` clips they were within 10 px of the ball 91%, 76%, 74% and 33% of the time; on `test` 88%, 53%, 59% and 25%. Each point carries the `valid` share as its `reliability` (which overstates flow and interpolated points on unseen matches), and an uncertainty calibrated on the same clips.
@@ -149,13 +150,87 @@ Interpolated points are given 0.74 whatever the gap (it hardly changes); predict
 - **Predicted points after the ball is lost** are right only a third of the time; they are kept (marked, with large uncertainty) because they say where the ball probably went, but nothing downstream should treat them as positions.
 - **Tuning used `valid` clips from the ball detector's training matches.** The `test` figures above are the honest ones.
 
+## The path over the whole clip (2026-12-28)
+
+The first two remaining problems above, and optical flow, looked at again.
+
+### How it works (`path.py`)
+
+Many paths are followed at once, each with the same motion filter, and the best is taken when every frame has been seen. A path's score adds up over its frames:
+
+| In a frame | Adds |
+|---|---|
+| A candidate | 3 × the logit of its score + 7, plus the log-likelihood of its place given the path so far |
+| The same, as a kick (the velocity may change by 50 px a frame) | 1 less; the better of the two readings counts |
+| The candidate moves | up to 4 more, in full from one ball size a frame |
+| No candidate | −0.7, for at most 8 frames in a row |
+| A path starts | −16 |
+
+Of the paths ending on one candidate the best 3 go on, and of all of them the best 20. A path ends at its last detection.
+
+- **The bonus for moving** is what makes this work around kicks and headers. There the detector sees the ball only faintly (0.15 to 0.4) for ten or more frames in a row, on a smooth, fast path. What looks like a ball and is not stays still or goes at a run.
+- **Marked kicks** (`BallTrackPoint.kick`) follow a stricter rule than the path's own: the ball went where no ordinary change of its motion takes it. The touches and the ball's path in 3D read this mark as "played here". With the path's own, cheap kicks marked, the 3D path of inc_aea8 was cut two frames after the pass and lost the pass's flight.
+
+### Results
+
+`valid` (15 held-out clips, used for choosing) and `test` (49 clips, scored once; F1, with precision / recall for every frame):
+
+| | `valid` frame by frame | `valid` path | `test` frame by frame | `test` path |
+|---|---|---|---|---|
+| Every frame | 84.3 | 85.6 | 82.0 (83.5 / 80.6) | **86.0** (88.8 / 83.4) |
+| Within 3 frames of a touch | 83.9 | 85.5 | 80.0 | **84.5** |
+| Ball inside a person's box | 78.2 | 81.3 | 73.9 | **78.2** |
+
+| Source on `test` | Frame by frame | Path |
+|---|---|---|
+| detected | 15,135, 88% right | 15,674, 90% right |
+| flow | 499, 53% right | none |
+| interpolated | 683, 59% right | 669, 74% right |
+| predicted | 506, 25% right | none |
+| within 2 × the reported uncertainty | 85%, 62%, 71%, 79% | 86%, 86% |
+
+- **It gains more on unseen matches than where it was tuned**, and the reported uncertainty holds there.
+- **Optical flow:** switched off in the frame-by-frame tracker, it cost 1.2 points of recall on `valid`, most of them at a person, so it could not just be dropped. The path finds more than flow did, without it.
+- **Weak detections on the path are good ones:** those scoring 0.1 to 0.4 are right about 80% of the time on `valid`.
+- **Reliability and uncertainty** (`pipeline`) were measured again for this tracker. They still overstate a little: 0.78 for interpolated points, 0.74 on `test`.
+
+### The saved incidents decided between settings
+
+Settings within a point of each other on `valid` differed on the saved incidents, whose candidates were run through both trackers:
+
+- The first choice (start −30, no bonus for moving) had the best F1 so far on `valid` and **lost the ball completely in the three header incidents**. GSR has few such balls. This is what led to the bonus.
+- A later one, 0.5 better on `valid`, had the ball 690 px off in inc_8322.
+- In ten incidents the user had marked the ball by hand. At that frame the chosen settings are within 10 px in 6 (5e86, 64ab, 8322, 89e5, c454, fd6d), the frame-by-frame tracker in 5, one of them a *predicted* point. It was 1,030 px off in 8322 and 49 px off in 5e86. Two of the marks (64ab, 89e5) had been taken from its own point.
+- Not found by either: 4cb6 (both follow something else) and aea8 (15 px off). In 54a4 the path has no point at the frame; the old one's was a prediction 8 px off.
+
+Two attacks changed with the ball. In inc_4832 the old point was on empty grass, which made the wrong team attack; the ball is at the other team's player now. In inc_f633, a header with two players up for it, the old point was near nobody and the app asked who attacks; the new one was nearest the wrong player, and gave a verdict for the wrong team. The rule for two opponents as near the ball now also allows for how far a ball in the air may be off through its height (`selection/suggest.py`), so it asks again there, with the right player first. No other incident changed by that.
+
+These incidents are too few to be a score, and the bonus for moving was made after seeing three of them.
+
+### Passes
+
+Pass detection reads the tracker's points. On the three labelled `valid` clips it finds the same 28 of 32 contacts, with one more false one (4 against 3), and has the exact frame in 71% against 68%. The touch model was fitted on the old tracker's points and was not fitted again.
+
+The passes a scan finds in the 15 clips (`evaluation pass-receiver --pipeline`) are as good as before: the receiver is right in 25 and wrong in 2 with either tracker, and 13 of the 20 labelled passes are found against 14.
+
+### A second detector near the incident
+
+Where the ball is not clearly seen at the incident, the tiled role detector's candidates in the 25 frames around it are put together with the ball network's, which takes the F1 there from 83.5 to 85.2 on `test`, and from 73.3 to 78.1 with the ball at a person ([ball-detection.md](ball-detection.md#both-together-near-the-incident-2026-12-28)). The results above are without it.
+
+### Not done
+
+- **Existing incidents** keep the track they have until the ball is followed again.
+- `tracker.py` and the `flow` and `predicted` labels stay: stored tracks have them.
+
 ## Reproducing
 
 ```powershell
 # Cache the ball network's candidates on every frame of the held-out valid clips, then tune
 uv run --no-sync python -m backend.vision.evaluation ball-tracking --split valid --weights models/ball/ball-heatmap-f3.pt --ball-cache data/reports/ball/cache-f3 --build --threshold 0.4149
-uv run --no-sync python -m backend.vision.evaluation ball-tracking --ball-cache data/reports/ball/cache-f3 --threshold 0.4149 --settings use_flow=false,restart_threshold=0.6 --sweep "associate_threshold=0.2,0.3,0.4;kick_radius_px=0,80;acceleration_px=6,10;start_threshold=0.5,0.6"
-uv run --no-sync python -m backend.vision.evaluation ball-tracking --ball-cache data/reports/ball/cache-f3 --threshold 0.4149 --report data/reports/ball/tracking-f3-valid.json
+uv run --no-sync python -m backend.vision.evaluation ball-tracking --ball-cache data/reports/ball/cache-f3 --threshold 0.4149 --tracker frames --settings use_flow=false,restart_threshold=0.6 --sweep "associate_threshold=0.2,0.3,0.4;kick_radius_px=0,80;acceleration_px=6,10;start_threshold=0.5,0.6"
+uv run --no-sync python -m backend.vision.evaluation ball-tracking --ball-cache data/reports/ball/cache-f3 --threshold 0.4149 --tracker frames --report data/reports/ball/tracking-f3-valid.json
+# The app's tracker is the default; the frame-by-frame one:
+uv run --no-sync python -m backend.vision.evaluation ball-tracking --tracker frames --ball-cache data/reports/ball/cache-f3 --threshold 0.4149
 # test, once
-uv run --no-sync python -m backend.vision.evaluation ball-tracking --split test --weights models/ball/ball-heatmap-f3.pt --ball-cache data/reports/ball/cache-f3 --build --threshold 0.4173 --report data/reports/ball/tracking-f3-test.json
+uv run --no-sync python -m backend.vision.evaluation ball-tracking --split test --weights models/ball/ball-heatmap-f3.pt --ball-cache data/reports/ball/cache-f3 --build --threshold 0.4173 --tracker frames --report data/reports/ball/tracking-f3-test.json
 ```

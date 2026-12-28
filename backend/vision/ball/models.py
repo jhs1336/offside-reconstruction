@@ -20,6 +20,9 @@ how it knows. ``source`` is one of:
 - **predicted**: neither, after the segment's last detection: the motion
   model's extrapolation, which grows less certain every frame.
 
+The app's tracker (``path``) gives detected and interpolated points only; the
+other two are in older tracks and from the frame-by-frame ``tracker``.
+
 Only a detected point is the ball seen in that frame; the others must
 never be used as if they were. ``uncertainty_px`` is the standard
 deviation of the position the filter gives it, and ``reliability`` a 0-1

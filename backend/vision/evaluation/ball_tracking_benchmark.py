@@ -10,8 +10,9 @@ candidates of every frame come from either
 - ``--candidates v2``: the role detector's ball detections in the
   player-tracking cache (best class "ball", score at least 0.15).
 
-Optical flow reads the clip's images from the GSR folder when it needs
-them.
+``--tracker path`` (the app's) chooses the path over the whole clip,
+``frames`` decides frame by frame, with optical flow, which reads the clip's
+images from the GSR folder when it needs them.
 
 **Scores.** A point is right when its centre is within 10 px of the
 annotated ball's (as ``ball.metrics``). Per source (detected, flow,
@@ -23,6 +24,9 @@ annotated balls the track has right (recall) and the share of points that
 are right (precision), counting only detected points and counting every
 point. Beside them, the detector alone: each frame's best candidate when
 it reaches the display threshold, as a user would see without tracking.
+``at_touches`` counts only the frames within 3 of the ball coming to or
+leaving someone's feet (read from the annotations, as ``receiver_benchmark``
+does), ``at_person`` those with the ball inside a person's box.
 """
 
 from __future__ import annotations
@@ -31,14 +35,15 @@ import itertools
 import json
 import sys
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
 from ..ball.metrics import RADIUS_1080
-from ..ball.pipeline import uncertainty
-from ..ball.tracker import BallTracker, BallTrackerSettings
+from ..ball.path import PathSettings
+from ..ball.pipeline import make_tracker, uncertainty
+from ..ball.tracker import BallTrackerSettings
 from ..detection.classes import DETECTION_CLASSES, PERSON_CLASSES
 from .soccernet_gsr import DEFAULT_GSR
 from .tracking_cache import DEFAULT_CACHE, CachedClip, load_split
@@ -47,6 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 BALL_CACHE = REPO_ROOT / "data" / "reports" / "ball" / "cache"
 BALL = DETECTION_CLASSES.index("ball")
 SOURCES = ("detected", "flow", "interpolated", "predicted")
+TOUCH_FRAMES = 3
 GAP_BANDS = ((1, 2), (3, 5), (6, 12), (13, 10 ** 6))
 
 
@@ -111,7 +117,38 @@ def truths_for(clip: CachedClip) -> list[np.ndarray | None]:
     return out
 
 
-def track_clip(clip: CachedClip, candidates: list[np.ndarray], settings: BallTrackerSettings, split: str,
+@dataclass(frozen=True)
+class _Annotated:
+    """A person as ``receiver_benchmark`` reads them."""
+
+    box: list[float]
+    track_id: int
+
+    def as_list(self) -> list[float]:
+        return self.box
+
+
+def conditions_for(clip: CachedClip) -> dict[str, np.ndarray]:
+    """The frames of each hard case (see the module doc)."""
+    from .receiver_benchmark import _possession, _runs
+
+    n = len(clip.frames)
+    ball = np.array([(np.nan, np.nan) if t is None else t for t in truths_for(clip)], float).reshape(n, 2)
+    persons = {DETECTION_CLASSES.index(c) for c in PERSON_CLASSES}
+    people: list[list[_Annotated]] = [[] for _ in range(n)]
+    for f, box, track, kind in zip(clip.gt_frame, clip.gt_box, clip.gt_track, clip.gt_class):
+        if kind in persons:
+            people[f].append(_Annotated([float(v) for v in box], int(track)))
+    touches = np.zeros(n, bool)
+    for _, first, last in _runs(_possession(people, ball)):
+        for k in (first, last):
+            touches[max(0, k - TOUCH_FRAMES):k + TOUCH_FRAMES + 1] = True
+    at_person = np.array([any(p.box[0] <= x <= p.box[2] and p.box[1] <= y <= p.box[3] for p in here)
+                          for (x, y), here in zip(ball, people)], bool)
+    return {"at_touches": touches, "at_person": at_person}
+
+
+def track_clip(clip: CachedClip, candidates: list[np.ndarray], settings: BallTrackerSettings | PathSettings, split: str,
                root: Path = DEFAULT_GSR, size: tuple[int, int] = (1920, 1080)):
     from .ball_benchmark import read_rgb
 
@@ -127,23 +164,34 @@ def track_clip(clip: CachedClip, candidates: list[np.ndarray], settings: BallTra
             return memo[i]
         return get
 
-    tracker = BallTracker(settings, size)
+    tracker = make_tracker(settings, size)
+    flow = getattr(settings, "use_flow", False)
     for i in range(len(clip.frames)):
         warp = clip.gmc[i] if i > 0 and clip.gmc_ok[i] else None
-        tracker.step(candidates[i], warp, False, image_fn(i) if settings.use_flow else None)
+        tracker.step(candidates[i], warp, False, image_fn(i) if flow else None)
     return tracker.finish()
 
 
 class TrackTally:
-    def __init__(self) -> None:
+    def __init__(self, settings: BallTrackerSettings | PathSettings) -> None:
+        self.settings = settings
         self.gt_frames = 0
+        self.conditions = {c: {"balls": 0, "shown": 0, "right": 0} for c in ("at_touches", "at_person")}
         self.frames = 0
         self.by_source = {s: {"points": 0, "with_ball": 0, "right": 0, "within_2sd": 0, "errors": []} for s in SOURCES}
         self.by_gap = {s: {b: [0, 0] for b in GAP_BANDS} for s in SOURCES}
         self.baseline = {"shown": 0, "right": 0}
 
-    def add(self, points, truths: list[np.ndarray | None], candidates: list[np.ndarray], threshold: float) -> None:
+    def add(self, points, truths: list[np.ndarray | None], candidates: list[np.ndarray], threshold: float,
+            conditions: dict[str, np.ndarray]) -> None:
         radius = RADIUS_1080
+        for name, there in conditions.items():
+            row = self.conditions[name]
+            row["balls"] += sum(t is not None and bool(c) for t, c in zip(truths, there))
+            here = [p for p in points if there[p.k]]
+            row["shown"] += len(here)
+            row["right"] += sum(truths[p.k] is not None and float(np.hypot(*(p.state.position - truths[p.k]))) <= radius
+                                for p in here)
         self.frames += len(truths)
         self.gt_frames += sum(t is not None for t in truths)
         for p in points:
@@ -157,7 +205,7 @@ class TrackTally:
             right = error <= radius
             row["right"] += right
             row["errors"].append(error)
-            row["within_2sd"] += error <= 2 * max(uncertainty(p), 1e-6)  # as the app reports it
+            row["within_2sd"] += error <= 2 * max(uncertainty(p, self.settings), 1e-6)  # as the app reports it
             gap = p.frames_since_detection if p.source in ("predicted", "flow") else p.gap_distance
             if p.source != "detected":
                 for band in GAP_BANDS:
@@ -171,9 +219,9 @@ class TrackTally:
                 self.baseline["right"] += truth is not None and float(np.hypot(*(top[:2] - truth))) <= radius
 
     def summary(self) -> dict:
-        def pr(right: int, shown: int) -> dict:
+        def pr(right: int, shown: int, balls: int = self.gt_frames) -> dict:
             p = right / shown if shown else None
-            r = right / self.gt_frames if self.gt_frames else None
+            r = right / balls if balls else None
             f1 = 2 * p * r / (p + r) if p and r else 0.0
             return {"right": right, "shown": shown, "precision": _r(p), "recall": _r(r), "f1": _r(f1)}
 
@@ -195,6 +243,7 @@ class TrackTally:
             "frames": self.frames, "balls": self.gt_frames,
             "detected_only": pr(det["right"], det["points"]),
             "all_points": pr(right_all, shown_all),
+            **{name: pr(row["right"], row["shown"], row["balls"]) for name, row in self.conditions.items()},
             "detector_top1": pr(self.baseline["right"], self.baseline["shown"]),
             "sources": sources,
         }
@@ -204,12 +253,12 @@ def _r(v, digits: int = 4):
     return None if v is None else round(float(v), digits)
 
 
-def evaluate(clips: list[CachedClip], candidates: dict[str, list[np.ndarray]], settings: BallTrackerSettings,
+def evaluate(clips: list[CachedClip], candidates: dict[str, list[np.ndarray]], settings: BallTrackerSettings | PathSettings,
              split: str, threshold: float) -> dict:
-    tally = TrackTally()
+    tally = TrackTally(settings)
     for clip in clips:
         points = track_clip(clip, candidates[clip.name], settings, split)
-        tally.add(points, truths_for(clip), candidates[clip.name], threshold)
+        tally.add(points, truths_for(clip), candidates[clip.name], threshold, conditions_for(clip))
     return tally.summary()
 
 
@@ -222,7 +271,7 @@ def _value(text: str):
         return float(text)
 
 
-def parse_settings(text: str | None, base: BallTrackerSettings) -> BallTrackerSettings:
+def parse_settings(text: str | None, base: BallTrackerSettings | PathSettings) -> BallTrackerSettings | PathSettings:
     if not text:
         return base
     changes = {}
@@ -236,6 +285,8 @@ def add_arguments(parser) -> None:
     parser.add_argument("--split", choices=["valid", "test"], default="valid")
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE, help="The player-tracking cache.")
     parser.add_argument("--candidates", choices=["heatmap", "v2"], default="heatmap")
+    parser.add_argument("--tracker", choices=["path", "frames"], default="path",
+                        help="The path over the whole clip (the app's), or frame by frame with optical flow.")
     parser.add_argument("--build", action="store_true", help="Run the ball detector over the clips first.")
     parser.add_argument("--ball-cache", type=Path, default=BALL_CACHE,
                         help="Where the ball detector's candidates are cached (one folder per detector).")
@@ -243,7 +294,7 @@ def add_arguments(parser) -> None:
     parser.add_argument("--device", default=None)
     parser.add_argument("--threshold", type=float, default=None,
                         help="Display threshold for the detector-alone baseline (default: the detector's record).")
-    parser.add_argument("--settings", default=None, help='Tracker overrides, e.g. "acceleration_px=3,use_flow=false".')
+    parser.add_argument("--settings", default=None, help='Tracker overrides, e.g. "acceleration_px=3,max_gap_frames=5".')
     parser.add_argument("--sweep", default=None,
                         help='Grid, e.g. "acceleration_px=2,4,8;start_threshold=0.3,0.5" (semicolon between keys).')
     parser.add_argument("--clips", type=int, default=None, help="Only the first N clips.")
@@ -267,8 +318,8 @@ def main(args) -> int:
     elif threshold is None:
         threshold = 0.3162  # the v2 role detector's ball threshold (its record)
     candidates = {c.name: candidates_for(c, args.candidates, args.split, args.ball_cache) for c in clips}
-    base = parse_settings(args.settings, BallTrackerSettings())
-    report: dict = {"split": args.split, "candidates": args.candidates, "threshold": threshold,
+    base = parse_settings(args.settings, PathSettings() if args.tracker == "path" else BallTrackerSettings())
+    report: dict = {"split": args.split, "candidates": args.candidates, "tracker": args.tracker, "threshold": threshold,
                     "clips": [c.name for c in clips]}
     if args.sweep:
         grid = []

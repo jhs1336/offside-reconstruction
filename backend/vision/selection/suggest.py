@@ -6,7 +6,8 @@ Order, each step taking what the user fixed as given (``Fixed``):
    ``passer_radius_m``. The incident frame is the moment the ball is
    played, so the passer's foot is at the ball; ground positions are the
    midpoint of the feet, so a reach of a metre or so is normal. When an
-   opponent is as near as can be told (``passer_tie_m``: a header or a
+   opponent is as near as can be told (``passer_tie_m``, and for a ball in
+   the air what its height leaves open of its place: a header or a
    tackle both go for), a few centimetres must not decide who attacks: the
    one whose team stands farther from the attacked goal is taken, and both
    are reported (``contested``).
@@ -165,7 +166,9 @@ def _attacker_of(nearest: ScenePerson, rival: ScenePerson, eligible: Sequence[Sc
 
 
 def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, fixed: Fixed = Fixed(),
-            settings: SelectionSettings = SelectionSettings(), pitch: PitchKnowledge | None = None) -> Suggestion:
+            settings: SelectionSettings = SelectionSettings(), pitch: PitchKnowledge | None = None,
+            ball_sigma_m: float = 0.0) -> Suggestion:
+    """``ball_sigma_m``: one sigma of the ball's place on the pitch from its height."""
     eligible = [p for p in people if p.class_name in ELIGIBLE_CLASSES]
     by_key = {p.key: p for p in people}
     warnings: list[str] = []
@@ -189,7 +192,7 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
                 passer, passer_reason = nearest.key, f"nearest player to the ball ({d:.1f} m)"
                 rival = min((p for p in candidates if p.team != nearest.team),
                             key=lambda p: _distance(p.pitch_m, ball), default=None)
-                reach = min(settings.passer_radius_m, d + settings.passer_tie_m)
+                reach = min(settings.passer_radius_m, d + settings.passer_tie_m + ball_sigma_m)
                 if rival is not None and _distance(rival.pitch_m, ball) <= reach:
                     taken = _attacker_of(nearest, rival, eligible, keeper, length, fixed)
                     other = rival if taken is nearest else nearest

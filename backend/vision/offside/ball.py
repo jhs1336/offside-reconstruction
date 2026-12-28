@@ -18,6 +18,7 @@ import math
 from ..selection.models import OffsideSelection
 from ..world.models import BALL_RADIUS_M, WorldScene
 from .attack import AttackFrame
+from .ball_height import called_on_the_pitch
 from .models import BallPosition, SecondLastOpponent
 
 
@@ -47,12 +48,17 @@ def ball_position(selection: OffsideSelection, scene: WorldScene, frame: AttackF
     elif reading.state == "airborne" and on_ground is not None:
         notes.append(f"In the air, {y:.2f} m up: taken to be on the ground it would be "
                      f"{abs(on_ground - centre):.2f} m {'nearer' if on_ground > centre else 'further from'} the goal line.")
+    doubt = foot = None
+    if reading is not None and reading.state == "ground" and reading.method == "ground_plane":
+        doubt, foot = called_on_the_pitch(selection, scene, reading, placed.position_m)
     ahead = None
     if second_last is not None and second_last.attack_x_m is not None:
         ahead = round(edge - second_last.attack_x_m, 4)
     return BallPosition(
         world_m=placed.position_m, height_m=placed.height_m,
-        height_sigma_m=reading.sigma_m if reading is not None else None, radius_m=BALL_RADIUS_M,
+        height_sigma_m=reading.sigma_m if reading is not None else None,
+        height_doubt_m=None if doubt is None else round(doubt, 4), at_foot_of=foot.key if foot is not None else None,
+        radius_m=BALL_RADIUS_M,
         state=reading.state if reading is not None else None, method=reading.method if reading is not None else None,
         source=selection.ball.source, centre_attack_x_m=round(centre, 4), attack_x_m=round(edge, 4),
         sigma_m=None if sigma is None or not math.isfinite(sigma) else round(sigma, 4),

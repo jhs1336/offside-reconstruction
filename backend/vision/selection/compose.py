@@ -9,6 +9,7 @@ person whose role the user set keeps it, whatever the suggestion says.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -43,6 +44,16 @@ class Corrections:
 ROLE_NAMES: dict[OffsideRole, str] = {"attacker": "an attacker", "defender": "a defender", "passer": "the passer"}
 
 
+def _place_sigma(ball: SceneBall | None, camera: SceneCamera | None) -> float:
+    """How far (m, one sigma) the error of a ball's height moves it along the
+    camera's ray, over the pitch."""
+    if ball is None or camera is None or ball.reconstruction is None or ball.reconstruction.sigma_m is None:
+        return 0.0
+    x, y, z = ball.world_m
+    cx, cy, cz = camera.position_m
+    return ball.reconstruction.sigma_m * math.hypot(x - cx, z - cz) / (cy - y) if cy - y > 1e-6 else 0.0
+
+
 def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball: SceneBall | None = None,
             automatic_ball: SceneBall | None = None, camera: SceneCamera | None = None,
             kits: Sequence[TeamKit] = (), corrections: Corrections = Corrections(),
@@ -53,15 +64,16 @@ def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball:
     passer = next((k for k, r in roles.items() if r == "passer"), None)
     not_passer = frozenset(k for k, r in roles.items() if r != "passer")
     ball_at = ball.pitch_m if ball is not None else None
+    ball_sigma = _place_sigma(ball, camera)
     length = dimensions.length
 
     final = suggest(people, ball_at, length, Fixed(corrections.team, corrections.direction, passer, not_passer),
-                    settings, pitch)
+                    settings, pitch, ball_sigma)
     # What the system says of the attack, and of each corrected person's
     # role, without that correction.
-    free = suggest(people, ball_at, length, Fixed(None, None, passer, not_passer), settings, pitch)
+    free = suggest(people, ball_at, length, Fixed(None, None, passer, not_passer), settings, pitch, ball_sigma)
     base = final if passer is None else suggest(
-        people, ball_at, length, Fixed(corrections.team, corrections.direction, None, not_passer), settings, pitch)
+        people, ball_at, length, Fixed(corrections.team, corrections.direction, None, not_passer), settings, pitch, ball_sigma)
 
     members = []
     for p in people:

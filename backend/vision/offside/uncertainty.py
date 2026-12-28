@@ -136,8 +136,8 @@ SURFACE_SIGMA_M = 0.08
 #: held-out detections (ball-tracking.md), over 1.18.
 BALL_SIGMA_PX = 1.6
 #: The ball's height (m) when its reading has no error of its own: called on
-#: the pitch (below 0.15 m it is not called airborne), set by hand, or not
-#: known at all. Assumed.
+#: the pitch, where nothing says more (``ball_height`` does), set by hand, or
+#: not known at all. Assumed.
 BALL_HEIGHT_SIGMA_M = {"ground": 0.15, "manual": 0.3, "unknown": 0.5}
 
 #: The moment of contact, in frames. It falls anywhere between two frames
@@ -309,6 +309,8 @@ def ball_errors(ball: BallPosition, image: Point2 | None, errors: ErrorInputs) -
         x, y, _ = ball.world_m
         kind = "manual" if ball.method in ("manual", "manual_point_under") else ball.state or "unknown"
         sigma = BALL_HEIGHT_SIGMA_M.get(kind, BALL_HEIGHT_SIGMA_M["unknown"])
+        if ball.height_doubt_m is not None:
+            sigma = ball.height_doubt_m
         if cy - y > 1e-6:
             out.append(abs((x - cx) / (cy - y)) * sigma)
     if projector is not None and image is not None:

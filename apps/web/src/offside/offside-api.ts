@@ -79,6 +79,10 @@ export interface OffsideBall {
   readonly world_m: Vector3;
   readonly height_m: number;
   readonly height_sigma_m: number | null;
+  /** Called on the ground, which has no error of its own: how far its height may still be off (one sigma). */
+  readonly height_doubt_m: number | null;
+  /** Whose foot its height was checked against. */
+  readonly at_foot_of: string | null;
   readonly radius_m: number;
   readonly state: 'ground' | 'airborne' | 'unknown' | null;
   readonly method: string | null;

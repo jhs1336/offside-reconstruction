@@ -14,8 +14,12 @@ query's ball score (not only the queries whose best class is the ball: a
 ball at a player's feet often scores higher as a "player"). With
 ``tiles``, the frame is also cut into overlapping tiles that are run at
 the network's input size, so a distant ball is seen at close to its full
-resolution (as in SAHI); the candidates of the whole frame and the tiles
-are pooled and the near-duplicates merged (``merge``).
+resolution (as in SAHI), all in one batch; the candidates of the whole frame
+and the tiles are pooled and the near-duplicates merged (``merge``).
+
+The two find different balls, the second more of those at someone's feet:
+``fuse`` puts their candidates together, near the incident, where its time is
+worth spending.
 
 The choice between them is measured in docs/experiments/ball-detection.md.
 """
@@ -54,6 +58,52 @@ def merge(candidates: np.ndarray, distance_px: float = 6.0) -> np.ndarray:
             continue
         kept.append(c)
     return np.array(kept)
+
+
+@dataclass(frozen=True)
+class FuseSettings:
+    """How a second detector's candidates are put together with the first's
+    (``fuse``); chosen on ``valid`` around touches (docs/experiments/ball-detection.md)."""
+
+    #: The second detector's log-odds count this much, about a candidate it
+    #: scores at ``neutral``.
+    weight: float = 0.25
+    neutral: float = 0.1
+    #: What a candidate it does not have counts as scored by it.
+    unseen: float = 0.03
+    #: What one only it has counts as scored by the first, from ``min_alone`` on.
+    alone: float = 0.25
+    min_alone: float = 0.1
+    #: Centres this near (pixels, or half the ball's size if more) are one candidate.
+    distance_px: float = 8.0
+
+
+def fuse(first: np.ndarray, second: np.ndarray, settings: FuseSettings = FuseSettings()) -> np.ndarray:
+    """``first``'s candidates, surer where ``second`` has them too and less
+    sure where it does not, and those only ``second`` has. Sorted by score."""
+    s = settings
+    a, b = np.asarray(first, float).reshape(-1, 5).copy(), np.asarray(second, float).reshape(-1, 5)
+
+    def logit(p):
+        p = np.clip(p, 1e-3, 1 - 1e-3)
+        return np.log(p / (1 - p))
+
+    def score(base, other):
+        return 1 / (1 + np.exp(-(logit(base) + s.weight * (logit(other) - logit(s.neutral)))))
+
+    used = np.zeros(len(b), bool)
+    for c in a:
+        near = np.flatnonzero(~used & (np.hypot(b[:, 0] - c[0], b[:, 1] - c[1]) <= max(s.distance_px, (c[2] + c[3]) / 4)))
+        other = s.unseen
+        if len(near):
+            best = near[np.argmax(b[near, 4])]
+            used[best] = True
+            other = max(float(b[best, 4]), s.unseen)
+        c[4] = score(c[4], other)
+    alone = b[~used & (b[:, 4] >= s.min_alone)].copy()
+    alone[:, 4] = score(s.alone, alone[:, 4])
+    out = np.concatenate([a, alone])
+    return out[np.argsort(-out[:, 4], kind="stable")]
 
 
 def tile_grid(width: int, height: int, columns: int, rows: int, overlap: float) -> list[tuple[int, int, int, int]]:
@@ -104,43 +154,68 @@ class RFDetrBallDetector:
         return {"name": "rf-detr-ball", "weights": loaded.weights.name, "variant": s.variant,
                 "tiles": s.tiles, "overlap": s.overlap, "keep_threshold": s.keep_threshold}
 
-    def _ball_queries(self, image: np.ndarray) -> np.ndarray:
-        loaded = self.load()
-        boxes, scores, labels = loaded.predict_queries(np.ascontiguousarray(image))
+    def _ball_queries(self, image: np.ndarray, parts: list[tuple[int, int, int, int]]) -> list[np.ndarray]:
+        """Each part's candidates, in the whole image's pixels.
+
+        The parts may differ in size: each is resized to the network's input,
+        prepared as ``_Loaded.predict_parts`` prepares it, and all are run as
+        one batch, at half precision on a GPU. That takes a third of the time
+        of one after another at full precision and finds the ball as well
+        (docs/experiments/ball-detection.md)."""
+        import torch
+        import torch.nn.functional as F
+        from rfdetr.utilities.tensors import NestedTensor
+
         from ..detection.classes import class_map
 
-        mapping = class_map(labels)
-        cols = [k for k, name in enumerate(labels) if mapping.get(name) == "ball"]
-        if not cols:
-            return np.zeros((0, 5))
-        score = scores[:, cols].max(axis=1)
-        keep = score >= self.settings.keep_threshold
-        b = boxes[keep]
-        return np.stack([(b[:, 0] + b[:, 2]) / 2, (b[:, 1] + b[:, 3]) / 2, b[:, 2] - b[:, 0], b[:, 3] - b[:, 1],
-                         score[keep]], axis=1) if keep.any() else np.zeros((0, 5))
+        loaded = self.load()
+        context = loaded.model._prediction_context()
+        names = context.class_id_to_name
+        mapping = class_map(list(names.values()))
+        columns = [slot for slot, name in sorted(names.items()) if mapping.get(name) == "ball"]
+        if not columns:
+            return [np.zeros((0, 5)) for _ in parts]
+        net = loaded.model.model.model
+        net.eval()
+        device = next(net.parameters()).device
+        size = loaded.input_size
+        with self._lock, torch.no_grad():
+            whole = torch.from_numpy(np.ascontiguousarray(image)).to(device).permute(2, 0, 1)
+            x = torch.cat([F.interpolate(whole[None, :, y0:y1, x0:x1].float().div_(255), size=size, mode="bilinear",
+                                         align_corners=False, antialias=False) for x0, y0, x1, y1 in parts])
+            x = ((x - torch.tensor(context.means, device=device)[None, :, None, None])
+                 / torch.tensor(context.stds, device=device)[None, :, None, None])
+            mask = torch.zeros((len(parts), *size), dtype=torch.bool, device=device)
+            with torch.autocast(device.type, dtype=torch.float16, enabled=device.type != "cpu"):
+                out = net(NestedTensor(x, mask))
+            scores = out["pred_logits"].float().sigmoid()[..., columns].amax(-1).cpu().numpy()
+            boxes = out["pred_boxes"].float().cpu().numpy()
+        found = []
+        for (x0, y0, x1, y1), box, score in zip(parts, boxes, scores):
+            keep = score >= self.settings.keep_threshold
+            cx, cy, w, h = box[keep].T
+            width, height = x1 - x0, y1 - y0
+            found.append(np.stack([cx * width + x0, cy * height + y0, w * width, h * height, score[keep]], axis=1))
+        return found
 
     def detect(self, image_rgb: np.ndarray, previous: np.ndarray | None = None,
                following: np.ndarray | None = None) -> np.ndarray:
         height, width = image_rgb.shape[:2]
-        found = [self._ball_queries(image_rgb)]
+        parts = [(0, 0, width, height)]
         if self.settings.tiles is not None:
-            for x0, y0, x1, y1 in tile_grid(width, height, *self.settings.tiles, self.settings.overlap):
-                c = self._ball_queries(image_rgb[y0:y1, x0:x1])
-                if len(c):
-                    # Drop candidates cut by the tile's inner edges.
-                    inner = np.ones(len(c), bool)
-                    margin = 2.0
-                    if x0 > 0:
-                        inner &= c[:, 0] - c[:, 2] / 2 > margin
-                    if y0 > 0:
-                        inner &= c[:, 1] - c[:, 3] / 2 > margin
-                    if x1 < width:
-                        inner &= c[:, 0] + c[:, 2] / 2 < (x1 - x0) - margin
-                    if y1 < height:
-                        inner &= c[:, 1] + c[:, 3] / 2 < (y1 - y0) - margin
-                    c = c[inner]
-                    c[:, 0] += x0
-                    c[:, 1] += y0
-                    found.append(c)
-        pooled = np.concatenate([f for f in found if len(f)], axis=0) if any(len(f) for f in found) else np.zeros((0, 5))
-        return merge(pooled)
+            parts += tile_grid(width, height, *self.settings.tiles, self.settings.overlap)
+        found = []
+        for (x0, y0, x1, y1), c in zip(parts, self._ball_queries(image_rgb, parts)):
+            # Drop candidates cut by a tile's inner edges.
+            inner = np.ones(len(c), bool)
+            margin = 2.0
+            if x0 > 0:
+                inner &= c[:, 0] - c[:, 2] / 2 > x0 + margin
+            if y0 > 0:
+                inner &= c[:, 1] - c[:, 3] / 2 > y0 + margin
+            if x1 < width:
+                inner &= c[:, 0] + c[:, 2] / 2 < x1 - margin
+            if y1 < height:
+                inner &= c[:, 1] + c[:, 3] / 2 < y1 - margin
+            found.append(c[inner])
+        return merge(np.concatenate(found))

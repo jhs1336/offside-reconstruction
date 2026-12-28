@@ -74,6 +74,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..ball.path import PathSettings
 from ..ball.tracker import BallTrackerSettings
 from ..passes.interaction import InteractionSettings, PersonPose
 from ..passes.labels import (
@@ -131,13 +132,13 @@ def _warps(clip: CachedClip) -> np.ndarray:
 
 
 def tracker_observations(clip: CachedClip, candidates: list[np.ndarray], split: str,
-                         settings: BallTrackerSettings | None = None) -> BallObservations:
+                         settings: BallTrackerSettings | PathSettings | None = None) -> BallObservations:
     """The ball tracker's detected points (the associated detections'
     own centres, not the smoothed track) and its kicks."""
     n = len(clip.frames)
     out = BallObservations.empty(n, clip.fps)
     out.warps = _warps(clip)
-    for p in track_clip(clip, candidates, settings or BallTrackerSettings(), split):
+    for p in track_clip(clip, candidates, settings or PathSettings(), split):
         if p.source != "detected" or p.candidate is None:
             continue
         out.positions[p.k] = p.candidate[:2]

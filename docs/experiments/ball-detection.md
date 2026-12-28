@@ -12,11 +12,11 @@
 - [`backend/vision/evaluation/ball_benchmark.py`](../../backend/vision/evaluation/ball_benchmark.py): the `evaluation ball` command.
 - Weights: `models/ball/ball-heatmap.pt` (the 3-frame network; git-ignored), its record `ball-heatmap.json`.
 
-**Status:** implemented; the ball-only network is the app's ball detector.
+**Status:** implemented; the ball-only network is the app's ball detector. Since 2026-12-28 the tiled role detector looks as well in the 25 frames around the incident ([both together](#both-together-near-the-incident-2026-12-28)).
 
 - **A separate ball detector is used.** The ball-only network with the frames before and after reaches AP 74.7 on three unseen GSR matches (`test`, scored once), against 65.6 for the role detector's ball class, 71.4 for the role detector on tiles and 41.2 for COCO RF-DETR. Its top-1 F1 (76.2) ties the tiled role detector's (75.9) at under a third of the time per frame (0.22 s against 0.77 s on an Arc 130V, reading the frames included).
 - **The neighbouring frames help with fast balls.** The same network on one frame finds 27% of fast balls on `test`, with three frames 38% (`valid`: 24% and 45%); AP 68.2 against 74.7.
-- **Still hard:** balls at a player's feet (54% found), small distant balls (47%) and fast ones (38%). The tiled role detector finds more small balls (64%) and balls at players (64%); combining the two was not tried.
+- **Still hard:** balls at a player's feet (54% found), small distant balls (47%) and fast ones (38%). The tiled role detector finds more small balls (64%) and balls at players (64%); combining the two was tried later ([below](#both-together-near-the-incident-2026-12-28)).
 
 ## The problem
 
@@ -104,9 +104,61 @@ Balls by condition on `test`: 181 fast, 368 at a person, 89 small, of 1,356. The
 - **Tiles.** Running the role detector on tiles mostly finds small balls and balls at players; it ties the ball network's top-1 F1 but takes 3.5× as long and produces more candidates in frames without a ball (46 of 114, against 20).
 - **`valid` was optimistic** for the ball network (AP 80.7 against 74.7 on `test`), more than for the role detector (67.1 against 65.6): its epoch and threshold were chosen there.
 
+## Both together, near the incident (2026-12-28)
+
+The two networks miss different balls. `detector.fuse` puts their candidates together: the role detector's log-odds count a quarter, raising a candidate it has too and lowering one it does not have, and what only it has joins as a middling candidate. It takes about 0.2 s a frame more ([faster than it was](#making-it-faster)), so the app does this only for the incident's frame and 12 either side, about 10 s with starting up, then cached; and only [when the ball is not clear there](#only-when-the-ball-is-not-clear).
+
+Judged after the tracker ([ball-tracking.md](ball-tracking.md#the-path-over-the-whole-clip-2026-12-28)), which can already pick a weak candidate, in windows of 25 frames around a touch, scored inside the windows only (F1):
+
+| | Every frame | Within 3 frames of a touch | Ball at a person | Balls at a person |
+|---|---|---|---|---|
+| `valid`, ball network alone | 91.6 | 89.6 | 90.4 | 312 |
+| `valid`, both | 92.4 | 90.8 | 92.1 | |
+| `test`, ball network alone | 83.5 | 83.5 | 73.3 | 402 |
+| `test`, both | **85.2** | **85.6** | **78.1** | |
+
+- **27 settings were compared on `valid`** (12 clips, up to 3 windows each). The gain there was small, so the rule was fixed before `test`: that one setting, once, kept only with 2 points more at a person. It gained 4.8 (recall 67.9 to 74.4%, precision 79.6 to 82.1%) on 48 clips, one window each.
+- **Without a tracker** the gain is small: on the held-out `valid` frames the best candidate's F1 goes from 81.1 to 82.5, and 60 to 65% of the balls at a person are found.
+- The true ball was already among the ball network's candidates in 93% of those frames. What both together improve is mostly which one is believed.
+
+### Only when the ball is not clear
+
+Where the ball network is sure, the second detector changes next to nothing. So the ball is followed once without it, and it looks (`pipeline.SecondLook`) unless the ball was detected with a score of 0.5 or more in the incident's frame and the two on either side. The same windows as above (`valid` with all 15 clips now), F1 with the ball at a person / near a touch, and how many windows it was used in:
+
+| Used when | `valid` | `test` | Saved incidents |
+|---|---|---|---|
+| never | 90.4 / 88.4 | 73.3 / 83.5 | 0 of 27 |
+| always | 91.5 / 88.9 | 78.1 / 85.6 | 27 |
+| **not all 5 frames ≥ 0.5** | 91.8 / 89.1, 23 of 43 | 78.1 / 85.6, 26 of 48 | 24 |
+| fewer than 3 of the 5 ≥ 0.5 | 91.7 / 89.2, 12 of 43 | 78.1 / 85.4, 16 of 48 | 20 |
+| fewer than 4 of the 5 ≥ 0.4 | 91.7 / 89.2, 14 of 43 | 74.3 / 83.8, 13 of 48 | 19 |
+
+- **On real incidents it is nearly always used:** 24 of the 27 saved ones, 12 of the 14 different moments. The benchmark's touches (54% used) are read from annotations that need the ball in view at the feet; a pass someone chose to analyse has it hidden or blurred by the kick far more often.
+- **Looking only at the unclear frames** instead of all 25 did worse on `valid` than not looking (89.1 against 90.4).
+- `test` had been used for the setting itself, so this is not a second held-out result.
+
+### Making it faster
+
+At first the frame and its four tiles went through the network one after another. Two ways to save time, on the same windows (`test` had been used before; all windows searched, F1 with the ball at a person / near a touch):
+
+| Search | `valid` | `test` | 25 frames, from a cold start |
+|---|---|---|---|
+| none | 90.4 / 88.4 | 73.3 / 83.5 | |
+| frame and tiles, one by one | 91.5 / 88.9 | 78.1 / 85.6 | 20.5 s |
+| **frame and tiles in one batch, half precision** | 91.5 / 88.9 | 78.5 / 85.9 | **6.8 s** |
+| one tile-sized crop around the ball's path | 91.2 / 88.8 | 77.9 / 86.4 | 4.9 s |
+| the same, 2/3 of a tile | 90.9 / 88.8 | 73.1 / 83.8 | |
+| the same, half a tile | 90.2 / 88.1 | 72.6 / 83.0 | |
+
+The time is on an Arc 130V, with the graphics card's preparation for the first frame (about 2.5 s) and without loading the network (1.4 s, and some 6 s more if nothing has used RF-DETR since the backend started). Through the app, with nothing loaded or cached, following the ball in incident 4832 (75 frames) went from 55 to 35 s, with the same ball.
+
+- **The batch is used.** On the 22 saved incidents whose video was at hand, the path is the same as with the slow search in every frame around the pass.
+- **The crop is not**, although it ties on the annotated clips. It can only confirm the path already found, and the second look is there for when that path is wrong. In the saved incidents 39 frames came out differently, and in one with a header (aea8, marked by hand) the ball was lost at the pass, which the whole search puts 8 px from the mark. It would save 2 to 3 s more.
+- **Batch sizes matter at the start:** the card prepares itself again for each new one, so the frame alone and then four tiles took 11.5 s.
+
 ## Remaining problems
 
-- **Balls at a player's feet** (54% found) and **small distant balls** (47%) are missed most. The tiled role detector finds more of both; running both and merging the candidates was not tried.
+- **Balls at a player's feet** (54% found) and **small distant balls** (47%) are missed most. The tiled role detector finds more of both; both are run near the incident ([above](#both-together-near-the-incident-2026-12-28)).
 - **Fast balls** (38%) are blurred and, in GSR, often annotated imprecisely: their annotated centre jumps about along a smooth path the detections follow (see [ball-tracking.md](ball-tracking.md)), so part of this figure is the annotation.
 - **Six training matches** of a few European leagues in wide broadcast views. Close-ups, other balls, night games and other broadcasters are not measured.
 - **Licences.** The ResNet-18 ImageNet weights are BSD (torchvision); the trained weights are derived from GSR (GPL-3.0), as the role detector's are. They are not committed.

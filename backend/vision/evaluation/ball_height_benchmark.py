@@ -15,9 +15,13 @@ so two checks:
     pass may be a frame off the incident frame. The detections get the
     scatter and size bias measured on the saved incidents (1.1 px; sizes
     1.75% small, ±9.7% in log), 10% are missed and 3% are wild (15 px
-    off). ``--no-size`` drops the sizes: gravity alone. Scores per kind: how often it
+    off). ``--no-size`` drops the sizes: gravity alone. ``--contact`` puts a
+    player on the ball, as at a pass: their ground position is off by their reach
+    and its own error. Scores per kind: how often it
     is called airborne, the height error at the incident frame, and how
-    often the truth is within two sigmas.
+    often the truth is within two sigmas. And for every ball called on the
+    pitch, by what the call rests on (``offside.ball_height``): how far up
+    it really was.
 ``incidents``
     The saved incidents with a ball track and a camera track: which path
     each gets and what it says at the incident frame, and the apparent
@@ -38,7 +42,10 @@ import numpy as np
 
 from backend.vision.ball.models import BallTrack
 from backend.vision.calibration.camera_tracking.models import CameraTrack, camera_at
+from backend.vision.offside.ball_height import GROUND_SIGMA_M, ground_sigma
 from backend.vision.world.ball import (
+    CONTACT_REACH_M,
+    BallContact,
     BallInputs,
     BallObservation,
     fit_trajectory,
@@ -57,6 +64,8 @@ SIZE_BIAS = 1.0175
 SIZE_NOISE = 0.097
 MISS = 0.1
 WILD = 0.03
+#: One sigma of a player's ground position (m), with ``--contact``.
+PLAYER_SIGMA = 0.08
 FRAMES = 20
 
 
@@ -146,7 +155,7 @@ def _scenario(kind: str, rng: np.random.Generator, centre: np.ndarray):
     return at, float(at(0.0)[1])
 
 
-def synthetic(trials: int, seed: int, sizes: bool = True) -> dict:
+def synthetic(trials: int, seed: int, sizes: bool = True, contact: bool = False) -> dict:
     rng = np.random.default_rng(seed)
     sources = _sources()
     rows = {k: [] for k in KINDS}
@@ -196,9 +205,14 @@ def synthetic(trials: int, seed: int, sizes: bool = True) -> dict:
             if incident is None:
                 continue
             cam, image, size = incident
-            got = reconstruct_ball(BallInputs(image=image, camera=cam, size_px=size, observations=tuple(obs)))
+            on = None
+            if contact and kind != "mid-flight":
+                stands = at(0.0)[[0, 2]] + rng.normal(0, math.hypot(CONTACT_REACH_M, PLAYER_SIGMA), 2)
+                on = BallContact(key="player", pitch_m=(float(stands[0]), float(stands[1])), sigma_m=PLAYER_SIGMA)
+            got = reconstruct_ball(BallInputs(image=image, camera=cam, size_px=size, observations=tuple(obs), contact=on))
             rows[kind].append({"incident": name, "truth": truth, "height": got.automatic_height_m,
                                "sigma": got.automatic_sigma_m, "state": got.automatic_state,
+                               "ground_sigma": ground_sigma(got) if got.automatic_state == "ground" else None,
                                "path": got.trajectory.pieces if got.trajectory else None})
     summary = {}
     for kind, r in rows.items():
@@ -214,7 +228,13 @@ def synthetic(trials: int, seed: int, sizes: bool = True) -> dict:
             "abs_error_p90_m": round(float(np.percentile(np.abs(err), 90)), 3),
             "within_2_sigma": round(float(np.mean(covered)), 3) if covered else None,
         }
-    return {"summary": summary, "rows": rows}
+    called = {}
+    for basis, sigma in GROUND_SIGMA_M.items():
+        up = [x["truth"] - BALL_RADIUS_M for kind, r in rows.items() if kind != "mid-flight" for x in r
+              if x["ground_sigma"] == sigma]
+        if up:
+            called[basis] = {"n": len(up), "assumed_m": sigma, "rms_m": round(float(np.sqrt(np.mean(np.square(up)))), 3)}
+    return {"summary": summary, "called_on_the_pitch": called, "rows": rows}
 
 
 # --- the saved incidents --------------------------------------------------------
@@ -248,12 +268,14 @@ def incidents() -> dict:
 
 def main(args) -> int:
     if args.action == "synthetic":
-        result = synthetic(args.trials, args.seed, sizes=not args.no_size)
+        result = synthetic(args.trials, args.seed, sizes=not args.no_size, contact=args.contact)
         print(f"{'kind':12s} {'n':>4s} {'airborne':>9s} {'truth h':>8s} {'|err| med':>10s} {'p90':>7s} {'in 2sd':>6s}")
         for kind, s in result["summary"].items():
             print(f"{kind:12s} {s['n']:4d} {s['airborne_share']:9.2f} {s['truth_median_m']:8.2f} "
                   f"{s['abs_error_median_m']:10.3f} {s['abs_error_p90_m']:7.3f} "
                   f"{s['within_2_sigma'] if s['within_2_sigma'] is not None else '-':>6}")
+        for basis, s in result["called_on_the_pitch"].items():
+            print(f"called on the pitch, {basis}: {s['n']} balls, really {s['rms_m']} m up (RMS), assumed {s['assumed_m']}")
     else:
         result = incidents()
         for name, r in result["incidents"].items():
@@ -276,5 +298,6 @@ def add_parser(sub) -> None:
     p.add_argument("--trials", type=int, default=40, help="Synthetic balls per kind of play.")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-size", action="store_true", help="Synthetic detections without their sizes.")
+    p.add_argument("--contact", action="store_true", help="Synthetic balls with a player on them, as at a pass.")
     p.add_argument("--report", help="Write the results as JSON.")
     p.set_defaults(func=main)
