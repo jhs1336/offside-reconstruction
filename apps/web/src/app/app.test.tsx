@@ -46,6 +46,8 @@ let have: {
   fails: Record<string, [number, unknown]>;
   /** Nobody was found, and no camera was worked out from the pitch. */
   nobody: boolean; flat: boolean;
+  /** Something outside the app asked for quick bodies. */
+  quick: boolean;
   suggested: { scan_id: string; touch_id: string; frame_index: number; offset: number; confidence: number } | null;
 };
 let calls: string[];
@@ -128,7 +130,7 @@ const TEMPLATE = {
 };
 const scene = () => ({
   incident: { id: ID, video_file_name: 'match.mkv', frame_index: 312, time_s: 12.48, frame_width: 1280, frame_height: 720, selection_method: 'manual_frame_selection' },
-  frame_url: '', selection: selection(), reprojection: null, components: [], checks: [], bodies: null, offside: have.offside,
+  frame_url: '', selection: selection(), reprojection: null, components: [], checks: [], bodies: have.quick ? { approach: 'appearance', created_at: 'p1', mesh_url: '/preview.glb', count: 4, preview: true } : null, offside: have.offside,
   world: { dimensions: DIMENSIONS, camera: have.camera ? CAMERA : null, goals: [], approach: null, objects: [], warnings: [] },
 });
 
@@ -158,6 +160,10 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
     projects = [{ id: 'prj_1', name: name ?? 'match.mkv, 12.48 s', named: name !== null, moment: { incident_id: ID } }];
     return [200, projects[0]];
   }
+  if (at === '^/preview' && method === 'DELETE') {
+    have.quick = false;
+    return [200, {}];
+  }
   if (at === '^' && method === 'DELETE') {
     deleted = [{ id: 'gone_1', incident_id: ID, name: 'match.mkv, 0:12.48', size_bytes: 35_000_000, deleted_at: '2026-12-20T10:00:00Z' }];
     return [200, deleted[0]];
@@ -176,7 +182,7 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
     if (at === '/api/videos/vid_1/pass-scans') make('moment');
     if (at === '/api/videos/vid_1/pass-scans') return [202, scan('done')];
     if (at === '/api/projects') return [200, { id: 'prj_1' }];
-    if (at === '^/reconstruction') have = { ...have, bodies: 'current', built: have.built + 1, stages: {} };
+    if (at === '^/reconstruction') have = { ...have, quick: false, bodies: 'current', built: have.built + 1, stages: {} };
     if (at === '^/detection') have.detections = true;
     if (at === '~/detection/by-hand') {
       have = { ...have, detections: true, nobody: true };
@@ -226,14 +232,29 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
     case '~/detection': return have.detections ? [200, detection()] : [404, { detail: 'none' }];
     case '~/selection': return [200, selectionStatus()];
     case '~/teams': return [200, { state: 'current', record: null }];
-    case '~/bodies': return [200, url.includes('hybrid') ? { state: have.bodies, approach: 'hybrid', record: have.bodies === 'none' ? null : { created_at: `bodies ${have.built}`, people: 'all', landmarks_created_at: 'l1', result: { approach: 'hybrid', people: [] } }, reason: have.bodies === 'stale' ? 'The calibration changed since the bodies were made.' : null } : { state: 'none', approach: 'x', record: null, reason: null }];
+    case '~/bodies': return [200, url.includes('appearance') && have.quick ? { state: 'current', approach: 'appearance', record: { created_at: 'p1', people: 'all', landmarks_created_at: 'l1', preview: true, result: { approach: 'appearance', people: [] } }, reason: null } : url.includes('hybrid') ? { state: have.bodies, approach: 'hybrid', record: have.bodies === 'none' ? null : { created_at: `bodies ${have.built}`, people: 'all', landmarks_created_at: 'l1', result: { approach: 'hybrid', people: [] } }, reason: have.bodies === 'stale' ? 'The calibration changed since the bodies were made.' : null } : { state: 'none', approach: 'x', record: null, reason: null }];
     case '~/scene': return [200, { state: 'ready', reason: null, requested: 'auto', scene: scene(), stored_at: null, stored_current: null }];
     default: return [404, { detail: 'not found' }];
   }
 }
 
+/** The camera is never done, so that what comes after it stays lined up. */
+function neverFollowed() {
+  const real = fetch;
+  vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (init?.method === 'POST' && String(input).endsWith('/tracking') ? new Promise(() => undefined) : real(input, init))));
+}
+/** The pictures have a size, so that they are drawn. */
+function seePictures() {
+  vi.stubGlobal('ResizeObserver', class {
+    tell: (entries: object[]) => void;
+    constructor(tell: (entries: object[]) => void) { this.tell = tell; }
+    observe() { this.tell([{ contentRect: { width: 1000, height: 700 } }]); }
+    disconnect() {}
+  });
+}
+
 beforeEach(() => {
-  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, camera: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, fails: {}, nobody: false, flat: false, suggested: null, referee: false };
+  have = { calibration: true, detections: true, placement: 'ground_positions', bodies: 'current', built: 1, offside: offsideStatus(), video: false, camera: false, made: ['moment', 'camera', 'tracks', 'places', 'ball'], stages: {}, fails: {}, nobody: false, flat: false, quick: false, suggested: null, referee: false };
   role = { class_name: 'player', source: 'automatic' };
   calls = [];
   workspace = null;
@@ -693,16 +714,71 @@ describe('the steps', () => {
 });
 
 describe('everything we can find out', () => {
-  const started = () => calls.filter((c) => c.startsWith('POST ')).map((c) => c.slice(5)).filter((c) => /track|pass-scans|reconstruction/.test(c));
+  const started = () => calls.filter((c) => c.startsWith('POST ')).map((c) => c.slice(5)).filter((c) => /track|pass-scans|preparation|reconstruction/.test(c));
   it('is found by itself, each part after what helps it, and the bodies wait for it', async () => {
     have = { ...have, bodies: 'none', video: true, made: [] };
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/bodies`);
-    // Asked for at once, while nobody has been followed yet.
-    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
     await screen.findByRole('button', { name: 'Continue to Offside' });
     await waitFor(() => expect(have.bodies).toBe('current'));
-    expect(started()).toEqual(['/api/videos/vid_1/pass-scans', '^/tracking camera', '^/tracking tracks', '^/tracking places', '^/tracking ball', '^/reconstruction']);
+    // Its work begins beside the ball, when it is known who is in the air.
+    expect(started()).toEqual(['/api/videos/vid_1/pass-scans', '^/tracking camera', '^/tracking tracks', '^/tracking places', '^/tracking ball', '^/preparation', '^/reconstruction']);
+  });
+  it('does the first rebuild ahead while the user is at Teams, and shows nothing of it', async () => {
+    have = { ...have, bodies: 'none', video: true, camera: true };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 3 }));
+    open(`#/incident/${ID}/teams`);
+    await waitFor(() => expect(started()).toEqual(['^/preparation']));
+    expect(screen.queryByLabelText('3D reconstruction')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Offside' })).toBeDisabled();
+    for (const name of ['Both', '3D']) expect(screen.getByRole('button', { name })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to Bodies' }));
+    act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+    await screen.findByRole('button', { name: 'Continue to Offside' });
+    expect(started()).toEqual(['^/preparation', '^/reconstruction']);
+  });
+  it('goes on without that where it cannot be done, and says nothing of it', async () => {
+    have = { ...have, bodies: 'none', video: true, made: ['moment'], fails: { 'POST ^/preparation': [409, { detail: 'This takes a graphics card.' }] } };
+    open(`#/incident/${ID}/players`);
+    await waitFor(() => expect(started()).toContain('^/preparation'));
+    await waitFor(() => expect(have.made).toContain('ball'));
+    expect(started().filter((c) => c === '^/preparation')).toHaveLength(1);
+    expect(document.body).not.toHaveTextContent('graphics card');
+  });
+  it('does nothing ahead for a finished answer, nor once the user has stopped everything', async () => {
+    have = { ...have, video: true };
+    const page = open(`#/incident/${ID}/players`);
+    await screen.findByRole('button', { name: /Player 4/ });
+    page.unmount();
+    have = { ...have, bodies: 'none', made: ['moment'] };
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    workspace = { names: {}, confirmed: 4, skipped_bodies: false, moment_kept: false, referees: [], flights: [], held: true };
+    open(`#/incident/${ID}/bodies`);
+    expect(await screen.findByRole('button', { name: 'Rebuild in 3D' })).toBeEnabled();
+    expect(started()).toEqual([]);
+  });
+  it('neither shows nor counts quick bodies that something else made, and removes them when going on without any', async () => {
+    seePictures();
+    localStorage.setItem('offside.layout', JSON.stringify({ show: 'both' }));
+    have = { ...have, bodies: 'none', video: true, made: ['moment'], quick: true };
+    neverFollowed();
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/bodies`);
+    const without = await screen.findByRole('button', { name: 'Go on without them' });
+    expect(screen.queryByLabelText('3D reconstruction')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Offside' })).toBeDisabled();
+    fireEvent.click(without);
+    await waitFor(() => expect(calls).toContain('DELETE ^/preview'));
+  });
+  it('does not start a rebuild again that the user called off', async () => {
+    have = { ...have, bodies: 'none', video: true, made: ['moment'] };
+    neverFollowed();
+    localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
+    open(`#/incident/${ID}/bodies`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Do not rebuild' }));
+    expect(await screen.findByRole('button', { name: 'Rebuild in 3D' })).toBeEnabled();
+    expect(started()).not.toContain('^/reconstruction');
+    expect(screen.queryByRole('button', { name: 'Do not rebuild' })).not.toBeInTheDocument();
   });
   it('goes on with what does not need a part that did not work, and says why it did not', async () => {
     have = { ...have, bodies: 'none', video: true, made: ['moment'] };
@@ -855,7 +931,8 @@ describe('the flight from the footage into the 3D', () => {
   const flying = () => screen.queryByRole('region', { name: 'Flying into the 3D' });
   const flights = (are: string[]) => waitFor(() => expect(workspace?.flights).toEqual(are));
   it('comes by itself for the first line, and once skipped does not come again', async () => {
-    have = { ...have, bodies: 'none', camera: true };
+    have = { ...have, bodies: 'none', camera: true, video: true, made: ['moment'] };
+    neverFollowed();
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/bodies`);
     fireEvent.click(await screen.findByRole('button', { name: 'Go on without them' }));
@@ -870,17 +947,11 @@ describe('the flight from the footage into the 3D', () => {
     have = { ...have, bodies: 'none', camera: true, video: true };
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/bodies`);
-    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
     await waitFor(() => expect(have.bodies).toBe('current'));
     await flights(['bodies', 'offside']);
   });
   it('can be asked for with only the footage on screen, and then shows the 3D it lands in', async () => {
-    vi.stubGlobal('ResizeObserver', class {
-      tell: (entries: object[]) => void;
-      constructor(tell: (entries: object[]) => void) { this.tell = tell; }
-      observe() { this.tell([{ contentRect: { width: 1000, height: 700 } }]); }
-      disconnect() {}
-    });
+    seePictures();
     have = { ...have, camera: true };
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 5, skippedBodies: true }));
     open(`#/incident/${ID}/offside`);
@@ -918,11 +989,10 @@ describe('referees', () => {
     await waitFor(() => expect(calls.filter((c) => c === 'GET ~/teams').length).toBeGreaterThan(1));
     expect(calls.filter((c) => c.startsWith('PUT') && c.endsWith('/role'))).toHaveLength(1);
   });
-  it('are marked before the bodies are made, however early those were asked for', async () => {
+  it('are marked before the bodies are made', async () => {
     have = { ...have, bodies: 'none', video: true, made: ['moment'], referee: true };
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/bodies`);
-    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild in 3D' }));
     await waitFor(() => expect(have.bodies).toBe('current'));
     const order = ['POST ^/tracking tracks', 'PUT ~/detection/detections/det_003/role', 'POST ^/reconstruction'];
     expect(calls.filter((c) => order.includes(c))).toEqual(order);
@@ -1021,9 +1091,7 @@ describe('the pitch', () => {
 describe('what is running', () => {
   it('opens into everything that runs and follows, and says whether to wait', async () => {
     have = { ...have, bodies: 'none', video: true, made: ['moment'] };
-    // The camera is never done, so that what comes after it stays lined up.
-    const real = fetch;
-    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (init?.method === 'POST' && String(input).endsWith('/tracking') ? new Promise(() => undefined) : real(input, init))));
+    neverFollowed();
     localStorage.setItem(`offside.progress.${ID}`, JSON.stringify({ confirmed: 4 }));
     open(`#/incident/${ID}/players`);
     const bar = await screen.findByRole('region', { name: 'What is running' });

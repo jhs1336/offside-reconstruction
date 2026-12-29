@@ -60,6 +60,9 @@ Each doubt ``withholds``
 ``too_coarse``         all        Either side is possible, and the ± is a metre or
                                   more: not a close call, but a measurement that
                                   cannot tell. It says what to better first
+``preview``            all        The bodies were made quickly from this frame alone,
+                                  to look at: nobody is known to be in the air, or
+                                  to be missing
 =====================  =========  ==============================================
 
 The measurements are in docs/experiments/offside-analysis.md and
@@ -114,6 +117,9 @@ _PITCH = {
         "The frames around this one place the pitch a little differently. Check that the drawn lines sit on the painted "
         "ones, also near the edges.")),
 }
+
+_PREVIEW = Doubt(code="preview", withholds="all", text=(
+    "These bodies are a quick preview. Rebuild in 3D to measure on them."))
 
 
 def _of_the_pitch(errors: ErrorInputs) -> list[Doubt]:
@@ -302,11 +308,13 @@ def _of_the_missing(a: AttackerMargin, unfound: Sequence[Unfound], inputs: Offsi
 
 def with_doubts(inputs: OffsideInputs, result: OffsideResult, selection: OffsideSelection, scene: WorldScene,
                 meshes: Mapping[str, np.ndarray] | None = None, errors: ErrorInputs = ErrorInputs(),
-                corrections: OffsideCorrections = OffsideCorrections(), unfound: Sequence[Unfound] = ()) -> OffsideResult:
+                corrections: OffsideCorrections = OffsideCorrections(), unfound: Sequence[Unfound] = (),
+                preview: bool = False) -> OffsideResult:
     """The result (``margins.offside_result``, of the same arguments) with
     what is not settled, and without the verdicts that depend on it.
-    ``unfound``: who seems to be missing from the frame."""
-    general = [*_of_the_pitch(errors), *_of_the_attack(selection), *_of_the_line(inputs, result, selection)]
+    ``unfound``: who seems to be missing from the frame. ``preview``: the bodies
+    are only there to look at."""
+    general = [*([_PREVIEW] if preview else []), *_of_the_pitch(errors), *_of_the_attack(selection), *_of_the_line(inputs, result, selection)]
     teams = _of_the_teams(inputs, result, selection, scene, meshes, errors, corrections)
     attackers = []
     for a in result.attackers:

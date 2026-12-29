@@ -20,7 +20,8 @@
 far one has got, ``PATCH`` renames it and ``DELETE`` puts it in the trash,
 from where ``/api/projects/deleted`` gives it back. ``POST
 /api/projects/{id}/refresh`` makes again what a model made that has been
-replaced since. Whatever runs a model
+replaced since. ``POST /api/projects/{id}/preparation`` does the work of step 8
+ahead of time. Whatever runs a model
 answers 202 with a job at once and does the work in the background
 (``jobs``): ask ``GET /api/jobs/{job_id}`` until it has ended. A step that
 rests on one that is not done answers 409 and says which.
@@ -55,6 +56,7 @@ from . import selection as selection_api
 from .ball_tracking import start_ball_track
 from .ball_tracking_models import BallTrackRequest
 from .bodies import NOBODY_FOUND, frame_camera, reconstruct_bodies
+from .bodies import made as bodies_made
 from .calibration import check_marks, save_calibration
 from .calibration_models import (
     CalibrationLineInput,
@@ -66,12 +68,13 @@ from .camera_tracking import start_camera_track
 from .camera_tracking_models import CameraTrackRequest
 from .detection import detect_incident
 from .dev_files import InUseError, TrashError, UnknownFileError
-from .gpu import bodies_aside
+from .gpu import bodies_aside, drop_bodies
 from .ground_positions import estimate_ground_positions, estimate_track_positions
 from .incident_models import CreateIncidentRequest, IncidentRecord
-from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .incident_store import PREVIEW_APPROACH, IncidentNotFoundError, IncidentStore, now_utc
 from .incidents import create_incident
 from .jobs import (
+    MAKE_WAY_S,
     Job,
     JobCancelled,
     JobConflict,
@@ -82,7 +85,7 @@ from .jobs import (
     Step,
     Steps,
     is_followed,
-    is_worked_on,
+    is_left_alone,
 )
 from .media import MediaAccessError, MediaPathError, find_video, resolve_local_path, store_upload
 from .offside_models import OffsideStatus
@@ -350,7 +353,7 @@ def delete_project(project_id: str, request: Request) -> deleted_projects.Delete
     project = _project(request, project_id)
     incident = _incident(request, project)
     if incident is not None:
-        if is_worked_on(request.app, incident.id):
+        if not is_left_alone(request.app, incident.id):
             raise _conflict("Something is still being made for this project. Cancel its jobs, or wait until they have "
                             "ended.")
     return _in_trash(deleted_projects.delete, request.app.state, project, incident.id if incident is not None else None)
@@ -423,7 +426,7 @@ def choose_moment(project_id: str, body: MomentInput, request: Request) -> Proje
     if current is not None and current.timing.pts == body.pts:
         return _view(request, project)
     video = _ready_video(request, project)
-    if current is not None and is_worked_on(request.app, current.id):
+    if current is not None and not is_left_alone(request.app, current.id):
         raise _conflict("Something is still being made for the moment chosen now. Wait until it has ended.")
     incident = create_incident(CreateIncidentRequest(video_id=video.id, pts=body.pts, candidate=body.candidate),
                                request)
@@ -439,6 +442,9 @@ def _start(request: Request, kind: JobKind, project: ProjectRecord, incident: In
     if kind != "refresh" and any(j.active and j.kind == "refresh" for j in _jobs(request).list(incident.id)):
         raise _conflict("Everything here is being made again with the models in use now. Wait until that has ended, or "
                         "stop it.")
+    # It rests on what most of these change, and is in the way of all but following the ball.
+    if kind != "preparation" and not (kind == "tracking" and _is_the_ball(settings)):
+        _jobs(request).make_way(besides=incident.id if kind == "reconstruction" else None)
     try:
         return _jobs(request).start(kind, project.id, incident.id, steps, f"/api/incidents/{incident.id}/{result}",
                                     settings)
@@ -486,9 +492,20 @@ def _making(control: JobControl, stage: pipeline_api.StageId, make: Callable[[],
 
 def _follow(request: Request, control: JobControl, name: str, incident_id: str, start: Callable[[], object]) -> None:
     """Start one of the tracking services and wait for it, passing on how far
-    it is, and passing it the word to stop."""
+    it is, and passing it the word to stop. The ball is followed beside a
+    ``preparation``, and once more alone where that did not go well."""
+    try:
+        _follow_once(request, control, name, incident_id, start)
+    except JobError:
+        if name != "ball_tracking" or not _jobs(request).make_way(seconds=MAKE_WAY_S):
+            raise
+        log.warning("Following the ball beside the bodies did not work; trying it alone.")
+        _follow_once(request, control, name, incident_id, start)
+
+
+def _follow_once(request: Request, control: JobControl, name: str, incident_id: str, start: Callable[[], object]) -> None:
     service = getattr(request.app.state, name)
-    bodies_aside(request)
+    (drop_bodies if name == "ball_tracking" else bodies_aside)(request)
     start()
     while (running := service.job(incident_id)).running:
         if control.closed:
@@ -576,15 +593,116 @@ def start_reconstruction(project_id: str, request: Request,
                         "Wait until that has ended, or cancel it.")
 
     def steps(control: JobControl) -> list[Step]:
-        making = partial(_making, control)
-        made = pipeline_api.build(store, request.app.state.video_store, incident.id)
-        due = {s.id for s in made.stages if s.state in ("missing", "outdated")}
-        bodies = _rebuilding(request, control, incident.id, options)
-        return [(label, partial(making, stage, partial(_if_it_can, work, incident.id, request)))
-                for stage, label, work in BEFORE_BODIES if stage in due] + [
-            (BODIES_LABEL, partial(making, "bodies", bodies))]
+        return _helped(request, control, incident.id, (BODIES_LABEL, _rebuilding(request, control, incident.id, options)))
 
     return _start(request, "reconstruction", project, incident, steps, f"bodies?approach={options.approach}", options)
+
+
+def _before_the_bodies(project_id: str, request: Request) -> tuple[ProjectRecord, IncidentRecord]:
+    """What is made before there are any bodies: refused where it cannot be, or
+    is of no use."""
+    project, incident = _with_moment(request, project_id)
+    store = _incidents(request)
+    ctx = selection_api._ready(store, incident.id)
+    frame_camera(ctx.calibration)
+    if not ctx.people:
+        raise _conflict(NOBODY_FOUND)
+    if bodies_made(store, incident.id):
+        raise _conflict("The bodies have been made already.")
+    if not request.app.state.bodies.quick():
+        raise _conflict("This takes a graphics card, and the body model downloaded.")
+    return project, incident
+
+
+def _is_the_ball(options: object) -> bool:
+    """Whether tracking with these options follows the ball alone."""
+    return isinstance(options, TrackingOptions) and options.parts == ["ball"]
+
+
+def _card_is_free(request: Request, incident_id: str) -> bool:
+    """Whether bodies can be prepared now: nothing but the ball is being
+    followed, for any incident. What tells who is in the air is then known."""
+    jobs, state = _jobs(request), request.app.state
+    return not any(j.active and (j.kind == "refresh" or j.kind == "tracking" and not _is_the_ball(jobs.settings_of(j.id)))
+                   for j in jobs.list()) and not any(
+        (job := getattr(state, name).job(incident_id)) is not None and job.running
+        for name in ("camera_tracking", "player_tracking"))
+
+
+@router.post("/{project_id}/preparation", status_code=status.HTTP_202_ACCEPTED)
+def prepare_reconstruction(project_id: str, request: Request) -> Job:
+    """Do the work of the first ``reconstruction`` ahead of time, while nothing
+    else needs the graphics card, or beside following the ball. No bodies are
+    saved, and nothing shows them:
+    what the models found is kept (``cached_models``), so that the
+    reconstruction takes seconds when it is asked for. Whoever is corrected in
+    between is made again then. It stops for any other job that needs a model."""
+    project, incident = _before_the_bodies(project_id, request)
+    service, store = request.app.state.bodies, _incidents(request)
+    if not service.keeps():
+        raise _conflict("Nothing that is made ahead of time is kept: the cache is off.")
+    if not _card_is_free(request, incident.id):
+        raise _conflict("The play is being followed, which needs the graphics card too.")
+
+    def make(control: JobControl) -> None:
+        try:
+            if not bodies_made(store, incident.id):  # made since it was asked for
+                _rebuilding(request, control, incident.id, ReconstructionOptions(), save=False)()
+        finally:
+            service.release_models()  # nobody asked for it to fill the graphics card
+
+    def steps(control: JobControl) -> list[Step]:
+        return _helped(request, control, incident.id, ("Getting the 3D ready", partial(make, control)))
+
+    return _start(request, "preparation", project, incident, steps, "pipeline")
+
+
+@router.post("/{project_id}/preview", status_code=status.HTTP_202_ACCEPTED)
+def start_preview(project_id: str, request: Request) -> Job:
+    """Quick bodies from this frame alone (approach A), marked as a preview.
+    The app does not use this: it is kept for what needs bodies fast.
+    No verdict is given on them, and the first ``reconstruction`` takes their
+    place; it starts from the same estimates, which are kept, so little is done
+    twice. Refused where there are bodies already, while tracking runs, and where
+    they would not be quick: without a GPU, or before the body model was ever
+    downloaded."""
+    project, incident = _before_the_bodies(project_id, request)
+    store = _incidents(request)
+    if is_followed(request.app, incident.id):
+        raise _conflict("The play is being followed, which needs the graphics card too.")
+
+    def make(control: JobControl) -> None:
+        if not bodies_made(store, incident.id):  # made since it was asked for
+            _rebuilding(request, control, incident.id, ReconstructionOptions(approach=PREVIEW_APPROACH), preview=True)()
+            if control.cancelled:  # too late to stop it, but it is not wanted
+                store.drop_preview(incident.id)
+
+    def steps(control: JobControl) -> list[Step]:
+        return _helped(request, control, incident.id, ("Building a 3D preview", partial(make, control)))
+
+    return _start(request, "preview", project, incident, steps, f"bodies?approach={PREVIEW_APPROACH}")
+
+
+@router.delete("/{project_id}/preview")
+def drop_preview(project_id: str, request: Request) -> Project:
+    """Do without it: stop one that is being made, and remove one that is there.
+    For going on without bodies, which would otherwise be measured on it."""
+    project, incident = _with_moment(request, project_id)
+    for job in _jobs(request).list(incident.id):
+        if job.active and job.kind == "preview":
+            _jobs(request).cancel(job.id)
+    _incidents(request).drop_preview(incident.id)
+    return _view(request, project)
+
+
+def _helped(request: Request, control: JobControl, incident_id: str, bodies: Step) -> list[Step]:
+    """The bodies, after what they rest on in the frame that is missing or out of date."""
+    making = partial(_making, control)
+    made = pipeline_api.build(_incidents(request), request.app.state.video_store, incident_id)
+    due = {s.id for s in made.stages if s.state in ("missing", "outdated")}
+    label, work = bodies
+    return [*((said, partial(making, stage, partial(_if_it_can, help_, incident_id, request)))
+              for stage, said, help_ in BEFORE_BODIES if stage in due), (label, partial(making, "bodies", work))]
 
 
 BEFORE_BODIES: tuple[tuple[pipeline_api.StageId, str, Callable[[str, Request], object]], ...] = (
@@ -605,14 +723,14 @@ def _if_it_can(work: Callable[[str, Request], object], incident_id: str, request
         log.warning("The bodies of %s are made without a part of what helps them: %s", incident_id, getattr(exc, "detail", exc))
 
 
-def _rebuilding(request: Request, control: JobControl, incident_id: str, options: ReconstructionOptions
-                ) -> Callable[[], object]:
+def _rebuilding(request: Request, control: JobControl, incident_id: str, options: ReconstructionOptions,
+                preview: bool = False, save: bool = True) -> Callable[[], object]:
     def watch(part: str, done: int, total: int, share: float) -> None:
         control.go_on()
         control.progress(done, total, part, share)
 
     return partial(reconstruct_bodies, incident_id, request, approach=options.approach, people=options.people,
-                   frames=options.frames, watch=watch)
+                   frames=options.frames, preview=preview, watch=watch, save=save)
 
 
 @router.post("/{project_id}/refresh", status_code=status.HTTP_202_ACCEPTED)
@@ -633,7 +751,7 @@ def refresh(project_id: str, request: Request) -> Job:
     old = {s for s in before if before[s].models_state == "replaced"}
     if not old:
         raise _conflict("Everything here was made by the models in use now, as far as is known.")
-    if is_worked_on(request.app, incident.id):
+    if not is_left_alone(request.app, incident.id):
         raise _conflict("Something is still being made for this incident. Wait until it has ended, or stop it.")
     # What rests on where the camera looked, or on who was followed, is followed again with it.
     video = _ready_video(request, project) if old & {"camera", "tracks", "ball"} else None
@@ -709,7 +827,7 @@ def _used_saved(store: IncidentStore, incident_id: str) -> bool:
 def _same_bodies_again(store: IncidentStore, incident_id: str) -> ReconstructionOptions:
     for approach in ("hybrid", "appearance", "geometric"):
         record = _saved(partial(store.get_bodies, approach=approach), incident_id)
-        if record is not None:
+        if record is not None and not record.preview:
             around = getattr(record.result, "sequence", None)
             return ReconstructionOptions(approach=approach, people=record.people,
                                          frames=min(8, around.frames) if around is not None and around.used else 0)

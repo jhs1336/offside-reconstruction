@@ -36,7 +36,7 @@ from .dev_log import LogLine
 from .gpu import give_back, release_others
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore
-from .jobs import is_worked_on
+from .jobs import JobKind, is_left_alone
 from .media import MEDIA_ROOTS_ENV, REPO_ROOT
 from .stage_cache import CACHE_LIMIT_ENV, CACHE_NAME
 from .video_registry import VideoNotFoundError
@@ -73,8 +73,7 @@ def _try(act: Callable[..., T], *args) -> T:
 
 
 class Job(_Model):
-    kind: Literal["camera", "tracks", "ball", "scan", "calibration", "detection", "tracking", "reconstruction",
-                  "refresh"]
+    kind: Literal["camera", "tracks", "ball", "scan"] | JobKind
     #: The incident's ID; a scan's own.
     id: str
     state: Literal["running", "failed", "done"]
@@ -112,7 +111,7 @@ def _jobs(app) -> list[Job]:
 
 def _not_while_followed(request: Request, incident_id: str) -> None:
     """A job saves its result when it ends: what is removed meanwhile would come back."""
-    if is_worked_on(request.app, incident_id):
+    if not is_left_alone(request.app, incident_id):
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "Something is still being worked out for this incident. Wait for that.")
 

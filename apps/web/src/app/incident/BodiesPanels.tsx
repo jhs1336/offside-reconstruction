@@ -51,7 +51,7 @@ export function BodiesDetails({ work, method, onMethod }: WorkProps & { readonly
     return (
       <Section title="Rebuilding in 3D">
         <p className="note">This starts by itself when the play has been followed. Who is off the ground decides where their body goes.</p>
-        <div className="actions"><Button kind="quiet" onClick={work.cancelRebuild}>Do not rebuild</Button></div>
+        <div className="actions"><Button kind="quiet" onClick={work.cancelRebuild}>Do not rebuild</Button>{built ? null : <Button kind="quiet" tip="Everyone is measured where they stand, which is much less exact" onClick={work.goWithoutBodies}>Go on without them</Button>}</div>
       </Section>
     );
   }

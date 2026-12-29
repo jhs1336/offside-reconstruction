@@ -429,6 +429,8 @@ export interface BodyRecord {
   readonly people: BodyPeople;
   readonly landmarks_created_at: string | null;
   readonly ground_positions_created_at: string | null;
+  /** Made quickly from this frame alone, only to look at (absent in older records). */
+  readonly preview?: boolean;
   readonly result: FrameBodies;
 }
 

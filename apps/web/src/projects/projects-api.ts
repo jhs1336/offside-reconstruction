@@ -25,7 +25,7 @@ export interface JobStage {
 
 export interface Job {
   readonly id: string;
-  readonly kind: 'calibration' | 'detection' | 'tracking' | 'reconstruction' | 'refresh';
+  readonly kind: 'calibration' | 'detection' | 'tracking' | 'preview' | 'preparation' | 'reconstruction' | 'refresh';
   readonly project_id: string;
   readonly incident_id: string;
   readonly state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -86,6 +86,12 @@ export const startTracking = (projectId: string, options: TrackingOptions) => re
 /** Rebuild the people in 3D, and first whatever the bodies rest on that is missing or out of date. */
 export const startReconstruction = (projectId: string, options: ReconstructionOptions) =>
   requestJson<Job>(`${projectUrl(projectId)}/reconstruction`, post(options));
+
+/** Do the first rebuild's work ahead: nothing is saved but what the models found. Refused where that would not be quick. */
+export const startPreparation = (projectId: string) => requestJson<Job>(`${projectUrl(projectId)}/preparation`, post());
+
+/** Remove quick bodies from this frame alone. The app makes none. */
+export const dropPreview = (projectId: string) => requestJson<unknown>(`${projectUrl(projectId)}/preview`, { method: 'DELETE' });
 
 /** Make again whatever was made by a model that has been replaced since, and what rests on it. */
 export const startRefresh = (projectId: string) => requestJson<Job>(`${projectUrl(projectId)}/refresh`, post());

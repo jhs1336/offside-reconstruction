@@ -6,15 +6,20 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.api import projects as projects_api
 from backend.api.bodies import BodyService
 from backend.api.detection_service import DetectionService
+from backend.api.jobs import JobError
 from backend.api.pose_landmarks import LandmarkService
+from backend.api.project_models import TrackingOptions
 from backend.api.project_store import ProjectStore
+from backend.api.stage_cache import StageCache
 from tests.integration.test_bodies_api import PosableBox
 from tests.integration.test_ground_positions_api import _points, poses  # noqa: F401  (fixture)
 from tests.integration.test_pose_landmarks_api import UprightSkeleton
@@ -179,6 +184,208 @@ def test_bodies_are_made_without_what_only_helps_them(api: TestClient, incident:
     stages = {s["id"]: s for s in api.get(url).json()["stages"]}
     assert stages["landmarks"]["state"] == "missing" and stages["bodies"]["state"] == "improvable"
     assert "head, hands and feet" in stages["bodies"]["reason"]
+
+
+@needs_ffmpeg
+def test_a_preview_is_only_to_look_at_and_makes_way_for_the_bodies(api: TestClient, incident: dict) -> None:
+    url, base = _calibrated_and_detected(api, incident), f"/api/incidents/{incident['id']}"
+    job = _ended(api, api.post(f"{url}/preview"))
+    assert (job["state"], job["kind"], job["error"], job["total"]) == ("done", "preview", None, 4)
+    record = api.get(job["result_url"]).json()
+    assert record["state"] == "current" and record["record"]["preview"]
+
+    # It is drawn, and nothing takes it for the bodies: they are still to be made, and there is no verdict.
+    scene = api.get(f"{url}/scene").json()["scene"]
+    assert scene["bodies"]["preview"] and scene["bodies"]["count"] > 0
+    assert _stages(api.get(url).json())["bodies"] == "missing"
+    result = api.get(f"{url}/analysis").json()["result"]
+    assert result["attackers"] and all(a["classification"] == "indeterminate" for a in result["attackers"])
+    assert all("preview" in {d["code"] for d in a["doubts"]} for a in result["attackers"])
+    assert api.get(f"{base}/offside/history").json() == []
+    assert api.get(f"{base}/quality").json()["verdict"] == "insufficient"
+
+    # Going on without bodies: it is removed, and everyone is measured where they stand.
+    assert api.delete(f"{url}/preview").status_code == 200
+    answer = api.get(f"{url}/analysis").json()
+    assert answer["inputs"]["approach"] is None and answer["corrections"] == []
+    assert "preview" not in {d["code"] for d in answer["result"]["doubts"]}
+    assert _ended(api, api.post(f"{url}/preview"))["state"] == "done"
+
+    assert _ended(api, api.post(f"{url}/reconstruction"))["state"] == "done"
+    assert api.get(f"{base}/bodies?approach=appearance").json()["state"] == "none"
+    assert api.get(f"{base}/bodies/appearance.glb").status_code == 404
+    scene = api.get(f"{url}/scene").json()["scene"]
+    assert scene["bodies"]["approach"] == "hybrid" and not scene["bodies"]["preview"]
+    assert "preview" not in {d["code"] for d in scene["offside"]["result"]["doubts"]}
+    # There are bodies now: a preview would only be worse.
+    assert api.post(f"{url}/preview").status_code == 409
+
+
+@needs_ffmpeg
+def test_bodies_made_as_the_preview_was_take_its_place_too(api: TestClient, incident: dict) -> None:
+    url, base = _calibrated_and_detected(api, incident), f"/api/incidents/{incident['id']}"
+    assert _ended(api, api.post(f"{url}/preview"))["state"] == "done"
+    assert _ended(api, api.post(f"{url}/reconstruction", json={"approach": "appearance"}))["state"] == "done"
+    status = api.get(f"{base}/bodies?approach=appearance").json()
+    assert status["state"] == "current" and not status["record"]["preview"]
+    assert api.post(f"{base}/bodies?approach=hybrid&preview=true").status_code == 422
+
+
+@needs_ffmpeg
+def test_a_preview_that_is_not_wanted_any_more_does_not_come_after_all(api: TestClient, incident: dict) -> None:
+    url = _calibrated_and_detected(api, incident)
+    started, go = threading.Event(), threading.Event()
+
+    class Slow(PosableBox):
+        """Past the last place it can be stopped at."""
+
+        def estimate(self, *args, **kwargs):
+            started.set()
+            assert go.wait(30)
+            return super().estimate(*args, **kwargs)
+
+    api.app.state.bodies = BodyService(factory=Slow)
+    try:
+        response = api.post(f"{url}/preview")
+        assert started.wait(30)
+        assert api.delete(f"{url}/preview").status_code == 200
+    finally:
+        go.set()
+    _ended(api, response)
+    assert api.get(f"/api/incidents/{incident['id']}/bodies?approach=appearance").json()["state"] == "none"
+
+
+@needs_ffmpeg
+def test_no_preview_where_it_would_not_be_quick(api: TestClient, incident: dict, monkeypatch) -> None:
+    url = _calibrated_and_detected(api, incident)
+    monkeypatch.setattr(BodyService, "quick", lambda self: False)
+    assert api.post(f"{url}/preview").status_code == 409
+    assert "bodies" not in {j["stage_id"] for j in api.get(url).json()["jobs"]}
+
+
+@pytest.fixture
+def held(api: TestClient, tmp_path: Path):
+    """A body model that waits, and a cache for what it finds."""
+    class Held(PosableBox):
+        started, go = threading.Event(), threading.Event()
+
+        def estimate(self, *args, **kwargs):
+            self.started.set()
+            assert self.go.wait(30)
+            return super().estimate(*args, **kwargs)
+
+    cache = StageCache(tmp_path / "bodies-cache")
+    api.app.state.bodies = BodyService(factory=Held, cache=cache)
+    yield Held
+    Held.go.set()
+    api.app.state.jobs.make_way(seconds=30)
+    cache.close()
+
+
+@needs_ffmpeg
+def test_preparing_shows_nothing_and_the_bodies_are_still_to_be_made(api: TestClient, incident: dict, held) -> None:
+    url, base = _calibrated_and_detected(api, incident), f"/api/incidents/{incident['id']}"
+    held.go.set()
+    job = _ended(api, api.post(f"{url}/preparation"))
+    assert (job["state"], job["kind"], job["error"], job["total"]) == ("done", "preparation", None, 4)
+    assert all(api.get(f"{base}/bodies?approach={a}").json()["state"] == "none" for a in ("hybrid", "appearance", "geometric"))
+    assert api.get(f"{url}/scene").json()["scene"]["bodies"] is None
+    assert _stages(api.get(url).json())["bodies"] == "missing"
+
+    # What they rest on was made with it.
+    job = _ended(api, api.post(f"{url}/reconstruction"))
+    assert (job["state"], job["total"]) == ("done", 1)
+    assert api.get(f"{base}/bodies?approach=hybrid").json()["state"] == "current"
+    assert api.post(f"{url}/preparation").status_code == 409
+
+
+@needs_ffmpeg
+def test_preparing_makes_way_for_what_is_asked_for(api: TestClient, incident: dict, held) -> None:
+    url = _calibrated_and_detected(api, incident)
+    ahead = api.post(f"{url}/preparation")
+    assert held.started.wait(30)
+    detection = api.post(f"{url}/detection")
+    assert api.get(f"/api/jobs/{ahead.json()['id']}").json()["cancelling"]
+    held.go.set()
+    assert _ended(api, ahead)["state"] == "cancelled" and _ended(api, detection)["state"] == "done"
+
+    # The bodies themselves wait for it instead: it is their own work.
+    held.started.clear()
+    held.go.clear()
+    ahead = api.post(f"{url}/preparation")
+    assert held.started.wait(30)
+    bodies = api.post(f"{url}/reconstruction")
+    assert not api.get(f"/api/jobs/{ahead.json()['id']}").json()["cancelling"]
+    held.go.set()
+    assert _ended(api, ahead)["state"] == "done" and _ended(api, bodies)["state"] == "done"
+
+
+@needs_ffmpeg
+def test_a_project_can_be_deleted_while_it_is_prepared(api: TestClient, incident: dict, held) -> None:
+    url = _calibrated_and_detected(api, incident)
+    ahead = api.post(f"{url}/preparation")
+    assert held.started.wait(30)
+    threading.Timer(0.2, held.go.set).start()
+    assert api.delete(url).status_code == 200
+    assert api.get(f"/api/jobs/{ahead.json()['id']}").json()["state"] == "cancelled"
+
+
+@needs_ffmpeg
+def test_nothing_is_prepared_where_it_would_be_lost_or_slow(api: TestClient, incident: dict, held, monkeypatch) -> None:
+    url = _calibrated_and_detected(api, incident)
+    with monkeypatch.context() as m:
+        m.setattr(BodyService, "quick", lambda self: False)
+        assert api.post(f"{url}/preparation").status_code == 409
+    api.app.state.bodies = BodyService(factory=PosableBox)
+    assert api.post(f"{url}/preparation").status_code == 409
+
+
+@needs_ffmpeg
+def test_preparing_goes_on_beside_the_ball_and_nothing_else_that_is_followed(api: TestClient, incident: dict, held) -> None:
+    url = _calibrated_and_detected(api, incident)
+    jobs, go = api.app.state.jobs, threading.Event()
+
+    def following(parts):
+        return jobs.start("tracking", "p", incident["id"], lambda _: [("Following", lambda: go.wait(30))], "", TrackingOptions(parts=parts))
+
+    try:
+        followed = following(["tracks"])
+        assert api.post(f"{url}/preparation").status_code == 409
+        go.set()
+        _until(lambda: jobs.get(followed.id), lambda j: not j.active)
+        go.clear()
+        following(["ball"])
+        ahead = api.post(f"{url}/preparation")
+        assert ahead.status_code == 202 and held.started.wait(30)
+        # Asked for the ball again: still beside it. The players: not.
+        assert api.post(f"{url}/tracking", json={"parts": ["ball"]}).status_code == 202
+        assert not jobs.get(ahead.json()["id"]).cancelling
+        assert api.post(f"{url}/tracking", json={"parts": ["tracks"]}).status_code == 202
+        assert jobs.get(ahead.json()["id"]).cancelling
+    finally:
+        go.set()
+        held.go.set()
+    assert _ended(api, ahead)["state"] == "cancelled"
+
+
+def test_the_ball_is_followed_again_alone_when_it_failed_beside_the_bodies(monkeypatch) -> None:
+    tries, ahead = [], [True, False]
+
+    def once(request, control, name, incident_id, start):
+        tries.append(name)
+        if len(tries) != 2:
+            raise JobError("out of memory")
+
+    jobs = SimpleNamespace(make_way=lambda seconds: ahead.pop(0))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(jobs=jobs)))
+    monkeypatch.setattr(projects_api, "_follow_once", once)
+    projects_api._follow(request, None, "ball_tracking", "inc", None)
+    assert tries == ["ball_tracking"] * 2
+    # With nothing beside it, trying again would not help; nor is it the reason for the others.
+    for name in ("ball_tracking", "player_tracking"):
+        with pytest.raises(JobError):
+            projects_api._follow(request, None, name, "inc", None)
+    assert len(tries) == 4
 
 
 @needs_ffmpeg

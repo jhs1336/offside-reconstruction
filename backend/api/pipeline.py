@@ -272,7 +272,7 @@ def _bodies(store: IncidentStore, incident_id: str, ctx: selection_api.Context) 
     approach = choose_approach(store, incident_id, ctx, "auto")
     if approach is None:
         made = [r for a in ("hybrid", "appearance", "geometric")
-                if (r := _get(store.get_bodies, incident_id, a)) is not None]
+                if (r := _get(store.get_bodies, incident_id, a)) is not None and not r.preview]
         if not made:
             return PipelineStage(id="bodies", state="missing")
         reason = _stale_reason(made[0], ctx)
@@ -280,6 +280,8 @@ def _bodies(store: IncidentStore, incident_id: str, ctx: selection_api.Context) 
             return PipelineStage(id="bodies", state="done", made_at=made[0].created_at)
         return PipelineStage(id="bodies", state="outdated", reason=reason, made_at=made[0].created_at)
     record = _get(store.get_bodies, incident_id, approach)
+    if record.preview:  # something to look at until they are made
+        return PipelineStage(id="bodies", state="missing")
     out = PipelineStage(id="bodies", state="done", made_at=record.created_at)
     lowest = {p.key: p.placement.lowest_m for p in record.result.people}
     selection = selection_api._status(ctx).selection

@@ -190,7 +190,7 @@ def _build(store: IncidentStore, incident_id: str, requested: SceneApproach, ali
         version = record.created_at.isoformat()
         bodies = SceneBodies(approach=scene.approach, created_at=record.created_at,
                              mesh_url=f"/api/incidents/{incident_id}/bodies/{scene.approach}.glb?v={version}",
-                             count=sum(1 for o in scene.objects if o.body is not None))
+                             count=sum(1 for o in scene.objects if o.body is not None), preview=record.preview)
     offside = offside_report(store, incident, ctx, scene, sel.selection, requested, align, other_frame)
     t, frame = incident.timing, incident.frame_image
     final = FinalScene(

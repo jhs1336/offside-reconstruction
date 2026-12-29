@@ -37,6 +37,7 @@ import numpy as np
 from backend.vision.detection.detector import pick_device
 
 from .models import BodyModelInfo
+from .loading import downloaded, without_random_start
 from .prompts import Candidates, PromptSettings, all_clicks, next_click
 
 #: Checkpoint name: Hugging Face repository.
@@ -46,6 +47,11 @@ VARIANTS: dict[str, str] = {
 }
 DEFAULT_VARIANT = "sam-3d-body-dinov3"
 LICENCE = "SAM License"
+#: What a checkpoint's folder holds.
+_FILES = ("model.ckpt", "model_config.yaml", "assets/mhr_model.pt")
+#: Checkpoints known to hold every weight the network starts with at random:
+#: loaded with and without that start, all 1,242 tensors were the same.
+_COMPLETE = ("sam-3d-body-dinov3",)
 #: People run through the model together.
 BATCH_SIZE = 8
 #: MHR's facial expression parameters (left at zero).
@@ -209,7 +215,6 @@ class SamBodyEstimator:
 
     def _load_cpu(self) -> None:
         try:
-            from huggingface_hub import snapshot_download
             from huggingface_hub.errors import GatedRepoError
         except ImportError as exc:  # pragma: no cover - a dependency of transformers
             raise BodyModelUnavailable(f"huggingface_hub is missing: {exc}") from None
@@ -229,7 +234,7 @@ class SamBodyEstimator:
                 "(uv sync --extra body3d, with your torch extra).") from None
         repo = VARIANTS[self.variant]
         try:
-            folder = snapshot_download(repo_id=repo)
+            folder = downloaded(repo, _FILES)
         except GatedRepoError:
             raise BodyModelUnavailable(
                 f"{repo} is gated: request access on https://huggingface.co/{repo} with your Hugging Face "
@@ -246,7 +251,8 @@ class SamBodyEstimator:
             q.setLevel(logging.ERROR)
         printed = io.StringIO()
         try:
-            with contextlib.redirect_stdout(printed):
+            start = without_random_start() if self.variant in _COMPLETE else contextlib.nullcontext()
+            with contextlib.redirect_stdout(printed), start:
                 # On the CPU first: the hand decoder stays there (see HAND_SUFFIX).
                 model, cfg = load_sam_3d_body(checkpoint_path=f"{folder}/model.ckpt", device="cpu",
                                               mhr_path=f"{folder}/assets/mhr_model.pt")

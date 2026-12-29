@@ -132,6 +132,8 @@ def _remember(app, incident_id: str, approach: SceneApproach, align: AlignMode, 
     ``whatever``: also if it is."""
     if (approach, align) != ("auto", "image") or result is None or result.result is None or result.inputs is None:
         return
+    if any(d.code == "preview" for d in result.result.doubts):
+        return  # measured on bodies that are only there to look at
     history: AnswerHistory = app.state.answer_history
     store: IncidentStore = app.state.incident_store
     try:

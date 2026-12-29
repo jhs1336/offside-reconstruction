@@ -8,7 +8,7 @@ import type { Making } from './use-incident';
 import { refereesIn } from './use-referees';
 
 const making = (id: Making['id'], label = ''): Making => ({ id, label, usual: null, run: JUST_STARTED });
-const situation = (s: Partial<Situation>): Situation => ({ step: 'players', part: null, run: JUST_STARTED, bodiesUsual: null, held: false, todo: [], byItself: true, missing: null, job: null, pitch: null, bodiesQueued: false, failed: [], ...s });
+const situation = (s: Partial<Situation>): Situation => ({ step: 'players', part: null, run: JUST_STARTED, bodiesUsual: null, held: false, todo: [], byItself: true, missing: null, job: null, ahead: null, pitch: null, bodiesQueued: false, failed: [], ...s });
 
 describe('what is running', () => {
   it('is nothing when nothing runs and nothing is lined up', () => {

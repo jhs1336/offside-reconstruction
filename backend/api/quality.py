@@ -718,7 +718,7 @@ def _of_everything(f: _Found, bodies: list[Factor]) -> tuple[Combined | None, li
 #: The stage each open question belongs to.
 _STAGE_OF = {"no_ball_height": "ball", "no_ball": "ball", "faint_ball": "ball", "attack_guessed": "teams", "attack_contested": "teams",
              "attack_passer": "teams", "attack_contradicted": "teams", "team": "teams", "unseen": "people", "missing_person": "people",
-             "no_second_last": "people", "own_half": "answer"}
+             "no_second_last": "people", "own_half": "answer", "preview": "bodies"}
 _STAGE_OF_ERROR = {"pitch_calibration": "pitch", "camera_model": "pitch", "player_localization": "feet",
                    "pose_estimation": "bodies", "ball_localization": "ball", "contact_time": "moment"}
 

@@ -18,6 +18,7 @@ const activityIn = (work: Work) => {
     byItself: follow.can && (work.unfinished || follow.asked),
     missing: work.selection === null ? 'people' : people.status?.inputs?.placement === 'boxes' && !work.noFeet ? 'feet' : null,
     job,
+    ahead: work.ahead.making,
     pitch: pitch.lookingAround ? 'around' : pitch.pending && pitch.fit === null && pitch.mode === 'automatic' ? 'fitting' : null,
     bodiesQueued: work.queued,
     bodiesUsual: work.queuedUsual,

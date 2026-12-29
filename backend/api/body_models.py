@@ -35,6 +35,10 @@ class BodyRecord(_Model):
     #: ``all``: everyone in the 3D scene; ``roles``: the offside selection's
     #: passer, attackers and defenders.
     people: Literal["all", "roles"]
+    #: Made quickly from this frame alone, before the play was followed, to have
+    #: something to look at: no verdict is given on it, and the first bodies made
+    #: properly take its place.
+    preview: bool = False
     result: FrameReconstruction
 
 

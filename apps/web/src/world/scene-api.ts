@@ -73,6 +73,8 @@ export interface SceneBodies {
   /** One GLB, a mesh per person named by the world object's `body.mesh`. */
   readonly mesh_url: string;
   readonly count: number;
+  /** Only to look at until the bodies are made (absent in older scenes). */
+  readonly preview?: boolean;
 }
 
 export interface FinalScene {

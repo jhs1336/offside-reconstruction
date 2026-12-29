@@ -22,14 +22,16 @@ const orNone = <T>(request: Promise<T>): Promise<T | null> =>
     throw err;
   });
 
-/** Seconds a person's body usually takes (the median over this project's saved runs), and loading the model. */
-const SECONDS_EACH: Readonly<Record<BodyApproach, number>> = { hybrid: 6.6, appearance: 4.6, geometric: 4.2 };
+/** Seconds a person's body usually takes, and loading the model: the median over this project's saved runs; hybrid, 11 people in 64 s on an Arc 130V. */
+const SECONDS_EACH: Readonly<Record<BodyApproach, number>> = { hybrid: 4.9, appearance: 4.6, geometric: 4.2 };
 const LOADING_S = 10;
+/** What is left to do when all of it was done ahead. */
+const READY_S = 5;
 /** And each of the frames around them, when those are used too. */
 const SECONDS_A_FRAME = 2;
-export const bodySeconds = (approach: BodyApproach, people: number, frames: number) => Math.round(LOADING_S + people * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME));
+export const bodySeconds = (approach: BodyApproach, people: number, frames: number, ready = false) => ready && approach === 'hybrid' && frames === 0 ? READY_S : Math.round(LOADING_S + people * (SECONDS_EACH[approach] + 2 * frames * SECONDS_A_FRAME));
 
-export type JobId = 'detect' | 'feet' | 'bodies' | 'refresh';
+export type JobId = 'detect' | 'feet' | 'ahead' | 'bodies' | 'refresh';
 /** Something being made in the frame, as the user is told of it. */
 export interface Making {
   readonly id: JobId;
@@ -91,7 +93,7 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
   const loadBodies = useCallback(async () => {
     const all = await Promise.all(APPROACHES.map((a) => getBodies(id, a)));
     setBodies({ hybrid: all[0], appearance: all[1], geometric: all[2] });
-    return APPROACHES.filter((_, i) => all[i].state === 'current');
+    return APPROACHES.filter((_, i) => all[i].state === 'current' && !all[i].record?.preview);
   }, [id]);
   // Everything after the selection is worked out from it: again whenever it changes.
   const inputs = status?.inputs ?? null;
@@ -225,9 +227,11 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
   );
   const refresh = useCallback(() => refreshUnder(async () => startRefresh(await projectOf(id))), [id, refreshUnder]);
 
-  const byApproach = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].state !== 'none');
-  const current = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].state === 'current');
-  const shown = scene.scene?.bodies?.approach ?? null;
+  // Quick bodies (the backend's `preview`) do not count as made, and are not shown.
+  const previews = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].record?.preview);
+  const byApproach = bodies === null ? [] : APPROACHES.filter((a) => bodies[a].state !== 'none' && !previews.includes(a));
+  const current = bodies === null ? [] : byApproach.filter((a) => bodies[a].state === 'current');
+  const shown = scene.scene?.bodies?.preview ? null : (scene.scene?.bodies?.approach ?? null);
   /** The method in use: what is measured, else the best one made, else the usual one. */
   const method: BodyApproach = shown ?? byApproach[0] ?? 'hybrid';
   // Measured where people stand, as the user chose: the answer does not rest on any bodies.
@@ -246,8 +250,8 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
     [id, make, loadBodies, reloadPeople],
   );
   const build = useCallback(
-    (approach: BodyApproach, who: BodyPeople, count: number, frames: number) =>
-      buildUnder(approach, async () => startReconstruction(await projectOf(id), { approach, people: who, frames }), { label: `Rebuilding ${count} people in 3D`, usual: bodySeconds(approach, count, frames) }),
+    (approach: BodyApproach, who: BodyPeople, count: number, frames: number, ready: boolean) =>
+      buildUnder(approach, async () => startReconstruction(await projectOf(id), { approach, people: who, frames }), { label: `Rebuilding ${count} people in 3D`, usual: bodySeconds(approach, count, frames, ready) }),
     [id, buildUnder],
   );
 
@@ -295,6 +299,8 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
     selection,
     scene,
     bodies: useMemo(() => ({ made: byApproach, current, method, stale: staleBodies, loaded: bodies !== null, madeAt: bodies === null ? null : APPROACHES.map((a) => bodies[a].record?.created_at ?? null).join() }), [byApproach.join(), current.join(), method, staleBodies, bodies]), // eslint-disable-line react-hooks/exhaustive-deps
+    /** There are quick bodies, which something outside the app asked for. */
+    quickOnes: previews.length > 0,
     /** The record behind the bodies in use: how sure each part is, how tall they are. */
     bodyRecord: bodies?.[method].record ?? null,
     job,

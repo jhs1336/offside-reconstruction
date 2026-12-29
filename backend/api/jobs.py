@@ -25,7 +25,7 @@ import logging
 import threading
 import uuid
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -39,10 +39,15 @@ from .job_history import JobHistory
 router = APIRouter(tags=["jobs"])
 log = logging.getLogger(__name__)
 
+#: ``preview``: quick bodies to look at until those of ``reconstruction``;
+#: ``preparation``: the work of that one done ahead, which stops for any other;
 #: ``refresh``: makes again whatever a replaced model made (``projects``).
-JobKind = Literal["calibration", "detection", "tracking", "reconstruction", "refresh"]
+JobKind = Literal["calibration", "detection", "tracking", "preview", "preparation", "reconstruction", "refresh"]
 #: Finished jobs kept in memory, the newest.
 KEEP = 100
+#: A preparation stops between two passes of the body model, or once that has
+#: loaded: whoever needs what it holds waits for that at most this long (s).
+MAKE_WAY_S = 60.0
 #: ``app.state`` services that follow something through the video. Their own
 #: routes start them too, outside any job.
 FOLLOWING = ("camera_tracking", "player_tracking", "ball_tracking")
@@ -234,6 +239,25 @@ class JobManager:
         self._write_down(job_id)
         return job
 
+    def make_way(self, of: str | None = None, besides: str | None = None, seconds: float = 0) -> bool:
+        """Stop what is only made ahead of time (``preparation``), for something
+        that is asked for now. ``of``: only this incident's; ``besides``: not
+        this one's; ``seconds``: and wait this long for it to have ended.
+        Whether there was any."""
+        with self._lock:
+            ahead = [(j.id, self._futures[j.id]) for j in self._jobs.values() if j.active and j.kind == "preparation"
+                     and of in (None, j.incident_id) and j.incident_id != besides]
+        for job_id, _ in ahead:
+            self.cancel(job_id)
+        if ahead and seconds > 0:
+            wait([future for _, future in ahead], timeout=seconds)
+        return bool(ahead)
+
+    def settings_of(self, job_id: str) -> object:
+        """What a job of this process was asked for with."""
+        with self._lock:
+            return self._settings.get(job_id)
+
     def find(self, job_id: str) -> Job | None:
         """A job, also one from before the backend started."""
         return self.get(job_id) or (self._history.get(job_id) if self._history is not None else None)
@@ -310,6 +334,13 @@ def is_followed(app, incident_id: str) -> bool:
 def is_worked_on(app, incident_id: str) -> bool:
     """Whether something will still be saved for an incident."""
     return is_followed(app, incident_id) or any(j.active for j in app.state.jobs.list(incident_id))
+
+
+def is_left_alone(app, incident_id: str) -> bool:
+    """Whether nothing more will be saved for an incident, once what is only
+    made ahead of time has been stopped: nobody has to wait for that."""
+    app.state.jobs.make_way(of=incident_id, seconds=MAKE_WAY_S)
+    return not is_worked_on(app, incident_id)
 
 
 def _known(job: Job | None) -> Job:

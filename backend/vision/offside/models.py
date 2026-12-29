@@ -286,7 +286,7 @@ Classification = Literal["offside_position", "onside_position", "indeterminate"]
 #: ``doubts`` says what each is.
 DoubtCode = Literal["pitch_unchecked", "pitch_poor", "pitch_thin", "pitch_failed", "pitch_low", "pitch_apart",
                     "no_ball_height", "attack_guessed", "attack_contested", "attack_passer", "attack_contradicted", "team", "unseen",
-                    "unseen_more", "missing_person", "no_ball", "faint_ball", "no_second_last", "own_half", "too_coarse"]
+                    "unseen_more", "missing_person", "no_ball", "faint_ball", "no_second_last", "own_half", "too_coarse", "preview"]
 
 
 class Doubt(_Model):

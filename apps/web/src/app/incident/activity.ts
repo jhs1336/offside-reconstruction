@@ -20,6 +20,8 @@ export interface Situation {
   /** What following the play cannot start without, when that is not there. */
   readonly missing: 'people' | 'feet' | null;
   readonly job: Making | null;
+  /** The rebuild's work, done ahead. Nothing waits for it. */
+  readonly ahead: Making | null;
   /** The pitch is being fitted for the first time, or looked at again with the frames around it. */
   readonly pitch: 'fitting' | 'around' | null;
   readonly bodiesQueued: boolean;
@@ -74,6 +76,7 @@ export const USUAL: Readonly<Record<Part, number>> = { moment: 75, camera: 60, t
 const JOB_WHY: Readonly<Record<JobId, string>> = {
   detect: 'Everyone in the frame, and the ball. The teams and the bodies are made from this.',
   feet: 'Where everyone stands on the pitch.',
+  ahead: 'Done early, so that the Bodies step takes seconds. Nothing waits for it.',
   bodies: 'What the offside line is measured on.',
   refresh: 'What an older model made is made again with the current one, and so is what rests on it.',
 };
@@ -111,6 +114,7 @@ export function activityOf(s: Situation): Activity | null {
   const now: Doing[] = [];
   if (s.pitch === 'fitting') now.push({ id: 'pitch', label: 'Finding the pitch lines', why: 'Everything after it stands on the pitch.', run: JUST_STARTED, usual: null, shownOn: 'pitch' });
   if (s.job !== null) now.push({ id: s.job.id, label: s.job.label, why: JOB_WHY[s.job.id], run: s.job.run, usual: s.job.usual, shownOn: JOB_STEP[s.job.id] });
+  if (s.ahead !== null) now.push({ id: 'ahead', label: s.ahead.label, why: JOB_WHY.ahead, run: s.ahead.run, usual: s.ahead.usual });
   if (s.part !== null) now.push({ id: s.part, label: PART_LABEL[s.part], why: s.pitch === 'around' ? 'A second look at the pitch, from the frames around this one.' : WHY[s.part], run: s.run, usual: USUAL[s.part], shownOn: s.pitch === 'around' && s.part === 'camera' ? 'pitch' : undefined });
   const early = s.step === 'moment' || s.step === 'pitch';
   const held = early ? 'Starts when you go on to Players' : s.missing === 'people' ? 'Starts when everyone has been found' : s.missing === 'feet' ? 'Starts when it is known where everyone stands' : null;

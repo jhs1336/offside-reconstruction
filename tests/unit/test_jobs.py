@@ -292,3 +292,23 @@ def test_an_incidents_newest_jobs_are_kept(database, monkeypatch) -> None:
     assert [j.id for j in history.list("inc_1")] == [j.id for j in made[:1:-1]]
     history.forget("inc_1")
     assert [j.id for j in history.list()] == [other.id]
+
+
+def test_what_is_made_ahead_makes_way(jobs: JobManager) -> None:
+    started, go = threading.Event(), threading.Event()
+
+    def work() -> None:
+        started.set()
+        assert go.wait(10)
+
+    first = jobs.start("preparation", "p", "a", lambda _: [("one", work), ("two", work)], "")
+    second = jobs.start("preparation", "p", "b", lambda _: [("one", work)], "")
+    assert started.wait(10)
+    # Not that of the incident it is for, and only that of the one it is about.
+    assert jobs.make_way(besides="b", of="b") is False
+    assert jobs.make_way(besides="a") is True
+    assert jobs.get(second.id).state == "cancelled" and not jobs.get(first.id).cancelling
+    threading.Timer(0.1, go.set).start()
+    assert jobs.make_way(seconds=10) is True
+    assert jobs.get(first.id).state == "cancelled"
+    assert jobs.make_way() is False

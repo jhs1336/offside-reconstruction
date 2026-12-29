@@ -197,7 +197,7 @@ def _said(path: Path, cache: StageCache) -> dict | None:
     def read() -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
         result = data.get("result") or {}
-        return {"models": data.get("models"), "method": data.get("method"),
+        return {"models": data.get("models"), "method": data.get("method"), "preview": data.get("preview", False),
                 "automatic": {"model": (data.get("automatic") or {}).get("model")}, "pose_model": data.get("pose_model"),
                 "result": {k: result.get(k) for k in ("detector", "tracker", "pose_model", "model")}}
 
@@ -219,7 +219,9 @@ def made_with(store: IncidentStore, incident_id: str, approach: str | None = Non
         if stage == "bodies" and approach is not None:
             names = (BODIES_NAME.format(approach=approach),)
         try:
-            told = _told(stage, [_said(folder / name, cache) for name in names])
+            said = [_said(folder / name, cache) for name in names]
+            # A preview is not made again: the bodies take its place.
+            told = _told(stage, [None if r is not None and r.get("preview") else r for r in said])
         except (KeyError, TypeError, ValueError) as exc:
             log.warning("Which models made the %s of %s could not be read: %s", stage, incident_id, exc)
             continue

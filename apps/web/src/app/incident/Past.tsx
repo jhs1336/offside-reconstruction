@@ -54,7 +54,7 @@ export function EarlierAnswers({ work }: WorkProps) {
   );
 }
 
-const KIND: Readonly<Record<Job['kind'], string>> = { refresh: 'Making it again with the current models', calibration: 'Fitting the pitch', detection: 'Finding everyone and the ball', tracking: 'Following the play', reconstruction: 'Rebuilding in 3D' };
+const KIND: Readonly<Record<Job['kind'], string>> = { refresh: 'Making it again with the current models', calibration: 'Fitting the pitch', detection: 'Finding everyone and the ball', tracking: 'Following the play', preview: 'Building quick bodies', preparation: 'Getting the 3D ready', reconstruction: 'Rebuilding in 3D' };
 /** Following is one job for each part, and says which. */
 const labelOf = (j: Job) => (j.kind === 'tracking' && j.stages.length === 1 ? j.stages[0].label : KIND[j.kind]);
 /** Those a job had nothing to do for are left out: they made no part. */

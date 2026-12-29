@@ -78,6 +78,8 @@ export function Settle({ work, doubt }: WorkProps & { readonly doubt: Doubt }) {
         return point('Place the ball');
       case 'faint_ball':
         return [ball !== null ? act('It is right', () => people.change(() => setBall(id, { image: ball.image }))) : null, point('Move the ball')];
+      case 'preview':
+        return goTo('bodies', 'Bodies');
       case 'no_second_last':
         return goTo('players', 'Players');
       case 'too_coarse':

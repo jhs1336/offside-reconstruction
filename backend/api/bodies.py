@@ -60,6 +60,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 
 from backend.vision.calibration.camera_model.models import camera_of
+from backend.vision.detection.detector import pick_device
 from backend.vision.detection.masks import decode
 from backend.vision.reconstruction.appearance import AppearanceSettings, PersonInput, Progress, reconstruct
 from backend.vision.pose.landmarks import to_landmarks
@@ -93,7 +94,7 @@ from .cached_models import CachedBodyModel, CachedFits, body_model_key, cached_b
 from .body_windows import _LOOSE_SYNTHPOSE, PersonEntry, TrackSources, build_windows, ground_evidence
 from .calibration_models import CalibrationRecord
 from .gpu import release_others
-from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
+from .incident_store import PREVIEW_APPROACH, IncidentNotFoundError, IncidentStore, now_utc
 from .jobs import JobCancelled
 from .pose_landmarks import is_current as landmarks_current
 from .stage_cache import NO_CACHE, StageCache
@@ -141,6 +142,11 @@ def _unwatched() -> None:
     """Only a job watches how far the bodies are (``projects``)."""
 
 
+def _saved() -> bool:
+    """Only a job makes them ahead of time, without saving them (``projects``)."""
+    return True
+
+
 class BodyService:
     """Holds the body models, each loaded on first use (one reconstruction at a time)."""
 
@@ -161,6 +167,17 @@ class BodyService:
                 model = CachedBodyModel(self.cache, key, model)
             self._models[name] = model
         return self._models[name]
+
+    def quick(self) -> bool:
+        """Whether bodies take seconds here: the model is downloaded, and there
+        is a GPU to run it on."""
+        if self._factory is not SamBodyEstimator:
+            return True
+        return not _missing_packages() and _cached(VARIANTS[DEFAULT_VARIANT]) and pick_device() != "cpu"
+
+    def keeps(self) -> bool:
+        """Whether bodies made once are quick to make again: there is a cache."""
+        return self.cache.on
 
     def release_models(self) -> list[str]:
         """Drop the body models a small GPU cannot hold beside the others,
@@ -278,17 +295,24 @@ def reconstruct_bodies(
     w_upright: Weight = 1.0,
     offsets: Literal["measured", "none"] = "measured",
     frames: Annotated[int, Query(ge=0, le=8)] = 0,
+    preview: bool = False,
     watch: Annotated[object, Depends(_unwatched)] = None,
+    save: Annotated[bool, Depends(_saved)] = True,
 ) -> BodyRecord:
     """Reconstruct the incident frame's people in 3D and save them.
     ``model``, ``prompts`` and ``mask`` are approach A's and C's,
     ``placement`` A's; ``window`` (neighbouring frames each side),
     ``hypotheses`` and ``proportions`` are approach B's; the ``w_*``
-    weights are B's or C's energy's. ``watch`` (``Watch``, not a parameter of
-    the route) is told how far it is; what it raises stops the work."""
+    weights are B's or C's energy's. ``preview`` marks approach A's as made
+    to look at meanwhile (``BodyRecord.preview``). ``watch`` (``Watch``, not a parameter of
+    the route) is told how far it is; what it raises stops the work. ``save``
+    (nor is this one): ``False`` leaves the incident as it is. What was found
+    is then only in the cache, for the next time (approaches A and C)."""
     progress = _progress(watch, approach)
     if approach in ("appearance", "hybrid") and model not in VARIANTS:
         raise HTTPException(422, f"Unknown body model {model!r}.")
+    if preview and approach != PREVIEW_APPROACH:
+        raise HTTPException(422, f"A preview is made with approach={PREVIEW_APPROACH}.")
     store = _store(request)
     ctx = selection_api._ready(store, incident_id)
     calibration = ctx.calibration
@@ -356,8 +380,16 @@ def reconstruct_bodies(
         ground_positions_created_at=ctx.ground.created_at if ctx.ground is not None else None,
         tracks_created_at=_get(store.get_player_tracks, incident_id).created_at if used else None,
         camera_track_created_at=_get(store.get_camera_track, incident_id).created_at if used else None,
-        people=people, result=annotated.bodies)
+        people=people, preview=preview, result=annotated.bodies)
+    if not save:
+        return record
     return store.save_bodies(record, write_glb(result.meshes, result.faces, attributes=annotated.attributes))
+
+
+def made(store: IncidentStore, incident_id: str) -> bool:
+    """Whether there are bodies, current or not, besides a preview."""
+    return any((r := _get(store.get_bodies, incident_id, a)) is not None and not r.preview
+               for a in ("hybrid", "appearance", "geometric"))
 
 
 def _rest_parts(estimator, bodies):

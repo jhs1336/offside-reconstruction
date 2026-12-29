@@ -171,7 +171,7 @@ export interface Doubt {
   readonly code:
     | 'pitch_unchecked' | 'pitch_poor' | 'pitch_thin' | 'pitch_failed' | 'pitch_low' | 'pitch_apart' | 'no_ball_height'
     | 'attack_guessed' | 'attack_contested' | 'attack_passer' | 'attack_contradicted'
-    | 'team' | 'unseen' | 'unseen_more' | 'missing_person' | 'no_ball' | 'faint_ball' | 'no_second_last' | 'own_half' | 'too_coarse';
+    | 'team' | 'unseen' | 'unseen_more' | 'missing_person' | 'no_ball' | 'faint_ball' | 'no_second_last' | 'own_half' | 'too_coarse' | 'preview';
   /** Whom it is about, or `ball`. */
   readonly key: string | null;
   /** Which verdicts are not given while it is open: all of them, an offside position, or none. */

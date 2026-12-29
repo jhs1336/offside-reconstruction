@@ -389,7 +389,7 @@ def go_back(incident_id: str, number: int, request: Request) -> ReturnedAnswer:
     is now is written down first, so that nothing is lost. What rests on a
     part that changed (the pitch, someone's kind) is then out of date."""
     from . import answers
-    from .jobs import is_worked_on
+    from .jobs import is_left_alone
 
     app = request.app
     history: AnswerHistory = app.state.answer_history
@@ -400,7 +400,7 @@ def go_back(incident_id: str, number: int, request: Request) -> ReturnedAnswer:
     if then is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "This answer is from before your corrections were kept with "
                                                       "it, so they cannot be put back.")
-    if is_worked_on(app, incident_id):
+    if not is_left_alone(app, incident_id):
         raise HTTPException(status.HTTP_409_CONFLICT, "Something is still being made for this incident. Wait until "
                                                       "it has ended, or stop it.")
     answers.write_down(app, incident_id)

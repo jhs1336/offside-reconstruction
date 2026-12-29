@@ -20,6 +20,7 @@ project database (``database``).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -72,6 +73,8 @@ SELECTION_NAME = "selection.json"
 BALL_TRACK_NAME = "ball_track.json"
 BODIES_NAME = "bodies_{approach}.json"
 BODIES_MESH_NAME = "bodies_{approach}.glb"
+#: How a preview's bodies are made (``BodyRecord.preview``).
+PREVIEW_APPROACH = "appearance"
 WORLD_NAME = "world.json"
 WORKSPACE_NAME = "workspace.json"
 VERDICT_NAME = "verdict.json"
@@ -372,7 +375,22 @@ class IncidentStore:
             temp.write_bytes(meshes_glb)
             os.replace(temp, path)
         self._replace(record.incident_id, BODIES_NAME.format(approach=approach), record.model_dump_json())
+        if not record.preview and approach != PREVIEW_APPROACH:
+            self.drop_preview(record.incident_id)
         return record
+
+    def drop_preview(self, incident_id: str) -> None:
+        """Remove the bodies made to look at meanwhile, if there are any."""
+        try:
+            if not self.get_bodies(incident_id, PREVIEW_APPROACH).preview:
+                return
+        except (IncidentNotFoundError, ValueError):
+            return
+        with self._lock:
+            folder = self._folder(incident_id)
+            (folder / BODIES_NAME.format(approach=PREVIEW_APPROACH)).unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # still being sent to the app: without its record it is not used
+                (folder / BODIES_MESH_NAME.format(approach=PREVIEW_APPROACH)).unlink(missing_ok=True)
 
     def bodies_mesh_path(self, incident_id: str, approach: str) -> Path:
         path = self._folder(incident_id) / BODIES_MESH_NAME.format(approach=approach)

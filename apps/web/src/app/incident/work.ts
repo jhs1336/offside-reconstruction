@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BodyApproach, BodyPeople } from '../../bodies/bodies-api';
 import { setMeasuredBodies } from '../../offside/offside-api';
+import { dropPreview, projectOf } from '../../projects/projects-api';
 import type { AttackerMargin, EligiblePart, OpponentPosition, PastAnswer } from '../../offside/offside-api';
 import { cameraSide, scenePitch, sceneFigures, worldBodies } from '../../scene/incident-scene';
 import { systemBoundary } from '../../scene/offside-scene';
@@ -25,6 +26,7 @@ import { better, stageIn, type Better } from './plan';
 import { openUpTo, stateOf, stepIndex, STEPS } from './steps';
 import { othersOf } from './distances';
 import type { FlightKind } from './flight-path';
+import { useAhead } from './use-ahead';
 import { useFlight } from './use-flight';
 import { useFollow } from './use-follow';
 import { bodySeconds, useIncident } from './use-incident';
@@ -108,6 +110,8 @@ export function useWork(id: string, routeStep: StepId | null) {
   const unfinished = loaded && data.bodies.current.length === 0;
   const status = data.people.status;
   const [fitting, setFitting] = useState(true);
+  /** It is known where everyone stands, or that it cannot be. */
+  const placedAll = status?.inputs?.placement !== 'boxes' || data.noFeet;
   const follow = useFollow({
     incidentId: id,
     videoId: data.video.status === 'ready' ? (data.video.video?.id ?? null) : null,
@@ -117,7 +121,7 @@ export function useWork(id: string, routeStep: StepId | null) {
     calibration: calibration?.updated_at ?? null,
     // The pitch comes first where the two would run at once: the user is looking at it.
     checkMoment: unfinished && at >= stepIndex('pitch') && !fitting,
-    followPlay: unfinished && at >= stepIndex('players') && !!calibration && selection !== null && data.job === null && !data.people.busy && (status?.inputs?.placement !== 'boxes' || data.noFeet),
+    followPlay: unfinished && at >= stepIndex('players') && !!calibration && selection !== null && data.job === null && !data.people.busy && placedAll,
     ready: saved.ready,
     held: kept.held,
     keepHeld: (held) => keepProgress((k) => ({ ...k, held })),
@@ -220,6 +224,27 @@ export function useWork(id: string, routeStep: StepId | null) {
   // Bodies wait until the play has been followed: who is in the air decides where their body goes, and both need the graphics card.
   const [queued, setQueued] = useState<{ readonly approach: BodyApproach; readonly who: BodyPeople; readonly frames: number; readonly ifNeeded: boolean } | null>(null);
   const [bodyFrames, keepBodyFrames] = useKept('bodyFrames', 0);
+  /** Why there cannot be any here (null: there can). */
+  const noBodies = selection === null || progress.bodies ? null
+    : selection.camera === null ? 'No camera could be worked out from the pitch, and bodies are placed through it.'
+      : bodiesOf(selection, 'all') === 0 ? 'Bodies are made from the outlines of the people the app found, and everyone here was added by you.' : null;
+  // At the Bodies step the rebuild starts by itself, once: whoever calls it off, or stops it, starts it when they like.
+  const [begun, setBegun] = useState(false);
+  const none = loaded && selection !== null && !progress.bodies && !kept.skippedBodies && !kept.held && noBodies === null && data.job === null;
+  if (none && queued === null && !begun && step.id === 'bodies') {
+    setBegun(true);
+    setQueued({ approach: data.bodies.method, who: 'all', frames: bodyFrames, ifNeeded: false });
+  }
+  // Its work is done ahead: beside following the ball, or after that while there is no hurry. By then it is known who is in the air. Whoever is corrected later is made again in the rebuild.
+  const besideBall = follow.running?.part === 'ball' && (queued === null || (queued.approach === 'hybrid' && queued.frames === 0));
+  const spare = follow.settled && follow.left.length === 0 && queued === null && at < stepIndex('bodies');
+  const early3d = none && (besideBall || spare) && at >= stepIndex('players') && bodyFrames === 0 && data.bodies.method === 'hybrid' && placedAll && !referees.pending && !data.people.busy;
+  const ahead = useAhead({
+    incidentId: id,
+    due: early3d ? JSON.stringify([status?.inputs?.detections_created_at, status?.inputs?.calibration_updated_at]) : null,
+    usual: bodySeconds('hybrid', bodiesOf(selection, 'all'), 0),
+    onMade: data.people.reload,
+  });
   const due = queued !== null && follow.settled && !referees.pending && data.job === null && !data.people.busy ? queued : null;
   const { build } = data;
   const bodiesState = stageIn(plan, 'bodies')?.state;
@@ -230,8 +255,8 @@ export function useWork(id: string, routeStep: StepId | null) {
     if (due.ifNeeded && bodiesState === 'done') return;
     // The first bodies of this incident are flown into when they are there, and so is its line.
     keepProgress((k) => ({ ...k, skippedBodies: false, flights: anyMade ? k.flights : ['bodies', 'offside'] }));
-    void build(due.approach, due.who, bodiesOf(selection, due.who), due.approach === 'hybrid' ? due.frames : 0);
-  }, [due, bodiesState, anyMade, build, selection, keepProgress]);
+    void build(due.approach, due.who, bodiesOf(selection, due.who), due.approach === 'hybrid' ? due.frames : 0, ahead.ready);
+  }, [due, bodiesState, anyMade, build, selection, keepProgress, ahead.ready]);
   /** What came of going back to an earlier answer last. */
   const [returned, setReturned] = useState<{ readonly lost: number; readonly error: string | null } | null>(null);
   const { goBack } = data;
@@ -293,10 +318,6 @@ export function useWork(id: string, routeStep: StepId | null) {
   }, [scene, meshes, teams]);
   /** There are bodies to look at: made, not being made again, and not out of date. */
   const hasBodies = data.bodies.current.length > 0 && !building;
-  /** Why there cannot be any here (null: there can). */
-  const noBodies = selection === null || progress.bodies ? null
-    : selection.camera === null ? 'No camera could be worked out from the pitch, and bodies are placed through it.'
-      : bodiesOf(selection, 'all') === 0 ? 'Bodies are made from the outlines of the people the app found, and everyone here was added by you.' : null;
   const drawBodies = step.id === 'bodies' || step.id === 'offside';
   const silhouettes = useSilhouettes(world?.camera ?? null, drawBodies ? placed : null, line?.world_x_m ?? null);
   const playZ = attacker?.leading.point.world_m[2] ?? line?.point_m[2] ?? null;
@@ -332,6 +353,10 @@ export function useWork(id: string, routeStep: StepId | null) {
   const { value: quality } = useRead(judging, settledAnswer && plan !== null && (step.id === 'teams' || step.id === 'offside') ? (signal) => getQuality(id, about, signal) : null);
 
   const skipBodies = (skip: boolean) => {
+    if (skip) {
+      setQueued(null);
+      void ahead.stop();
+    }
     keepProgress((k) => ({ ...k, confirmed: skip ? 5 : k.confirmed, skippedBodies: skip, flights: skip && k.confirmed < 5 ? ['offside'] : k.flights }));
     if (skip) goTo(5);
   };
@@ -366,9 +391,12 @@ export function useWork(id: string, routeStep: StepId | null) {
     quality,
     pitch, map, seen, side, dimensions, width, height,
     noBodies,
+    ahead,
     /** Measure everyone where they stand. Bodies that are out of date are left out of it until they are made again. */
     goWithoutBodies: () => void (async () => {
       if (progress.bodies && !(await data.people.change(() => setMeasuredBodies(id, 'none')))) return;
+      // Quick bodies made outside the app: everyone would be measured on them, for no verdict.
+      if (data.quickOnes) await dropPreview(await projectOf(id)).then(data.people.reload).catch(() => undefined);
       skipBodies(true);
     })(),
     names, rename, nameOf, teams, paint, byKey, sides, opponents, margins,
@@ -403,10 +431,11 @@ export function useWork(id: string, routeStep: StepId | null) {
     /** Something is being made or changed: nothing that changes everything can start. */
     settling: data.job !== null || queued !== null || data.people.busy || follow.running !== null,
     /** Seconds the rebuild that is lined up usually takes. */
-    queuedUsual: queued === null ? null : bodySeconds(queued.approach, bodiesOf(selection, queued.who), queued.approach === 'hybrid' ? queued.frames : 0),
+    queuedUsual: queued === null ? null : bodySeconds(queued.approach, bodiesOf(selection, queued.who), queued.approach === 'hybrid' ? queued.frames : 0, ahead.ready),
     /** Stop something that runs, and what was to come after it. */
     stop: (what: string) => {
       if (what === data.job?.id) return void data.stopJob();
+      if (what === 'ahead') return void ahead.stop();
       setQueued(null);
       // Looked at for the pitch alone: following the play has not begun.
       void follow.stop(!pitch.lookingAround);

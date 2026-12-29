@@ -58,6 +58,8 @@ class SceneBodies(_Model):
     mesh_url: str
     #: People with a body, of the people in the scene.
     count: int
+    #: Made to look at until the bodies are (``BodyRecord.preview``).
+    preview: bool = False
 
 
 class SceneComponent(_Model):

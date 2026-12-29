@@ -72,7 +72,7 @@ from . import selection as selection_api
 from .body_windows import CAMERA_AGREEMENT_PX, mapping_disagreement
 from .calibration_models import CalibrationRecord
 from .incident_models import IncidentRecord
-from .incident_store import IncidentStore
+from .incident_store import PREVIEW_APPROACH, IncidentNotFoundError, IncidentStore
 from .offside_models import (
     AppliedCorrection,
     BodiesChange,
@@ -198,6 +198,16 @@ def _in_effect(ctx: selection_api.Context, direction: AttackDirection | None) ->
                           boundary_x_m=boundary.x_m if boundary is not None else None), warnings
 
 
+def _on_a_preview(store: IncidentStore, incident_id: str, approach: Approach | None) -> bool:
+    """Whether the bodies measured on are only there to look at (``BodyRecord.preview``)."""
+    if approach != PREVIEW_APPROACH:
+        return False
+    try:
+        return store.get_bodies(incident_id, approach).preview
+    except (IncidentNotFoundError, ValueError):
+        return False
+
+
 def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, scene: WorldScene,
               selection: OffsideSelection, choices: OffsideChoices, other_frame: float) -> OffsideEstimate:
     loaded = _meshes(store, ctx.incident_id, scene.approach) if scene.approach is not None else None
@@ -211,7 +221,8 @@ def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api
     result = offside_result(inputs, selection, scene, meshes, errors, corrections)
     if result is not None:
         unfound = [Unfound(m.id, m.pitch_m, m.team) for m in selection_api.missing_of(ctx)]
-        result = with_doubts(inputs, result, selection, scene, meshes, errors, corrections, unfound)
+        result = with_doubts(inputs, result, selection, scene, meshes, errors, corrections, unfound,
+                             preview=_on_a_preview(store, ctx.incident_id, scene.approach))
     return OffsideEstimate(inputs=inputs, result=result)
 
 

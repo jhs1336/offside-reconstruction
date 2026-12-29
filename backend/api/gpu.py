@@ -8,7 +8,9 @@ memory from the computer's own as well, so moving a model off it frees
 nothing. So on a small GPU the two take turns: the others are dropped before
 the body model loads (:func:`release_others`), and the body model before
 something else that needs the GPU for long starts (:func:`bodies_aside`, a
-dependency of those routes). Loading again takes seconds; running short of
+dependency of those routes), and bodies that are only prepared ahead of time
+stop for it. Only following the ball goes on beside them (:func:`drop_bodies`):
+its models are small. Loading again takes seconds; running short of
 memory made everything many times slower, or fail.
 """
 
@@ -51,6 +53,15 @@ def release_others(app) -> list[str]:
 
 def bodies_aside(request: Request) -> None:
     """Route dependency: drop the idle body model from a small GPU."""
+    from .jobs import MAKE_WAY_S  # it uses this module
+
+    if (jobs := getattr(request.app.state, "jobs", None)) is not None:
+        jobs.make_way(seconds=MAKE_WAY_S)
+    drop_bodies(request)
+
+
+def drop_bodies(request: Request) -> None:
+    """Drop the body model from a small GPU, unless it is at work."""
     release = getattr(getattr(request.app.state, "bodies", None), "release_models", None)
     if release is not None and release():
         give_back()
