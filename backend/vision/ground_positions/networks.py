@@ -109,9 +109,7 @@ RTMPOSE_FLAT_HEIGHT_M = {
 # RTMPose's settings were chosen on nine GSR ``valid`` clips: seen at 0.4 (more
 # people with both feet than SynthPose at 0.5, and no noisier), and the hips'
 # height and error, as it puts them 4 cm lower. Its other errors are the same as
-# SynthPose's within the measurement, so those are shared. It sees the body rise a
-# little less in a jump: at 0.3 m it missed two headers of ``valid`` that 0.27 m
-# finds, with no false one added there.
+# SynthPose's within the measurement, so those are shared.
 
 
 @dataclass(frozen=True)
@@ -131,7 +129,7 @@ NETWORKS: dict[str, PoseNetwork] = {n.name: n for n in (
     PoseNetwork(RTMPOSE, RTMPOSE_ARCHITECTURE, RtmPoseEstimator,
                 replace(DEFAULT_CONTACT, visible=RTMPOSE_VISIBLE, flat_height_m=RTMPOSE_FLAT_HEIGHT_M, hip_height_m=0.85,
                         errors={**MEASURED_ERRORS, "hips": MethodError(0.0203, 0.166)}),
-                replace(DEFAULT_TEMPORAL, body_rise_m=0.27), "onnxruntime"),
+                DEFAULT_TEMPORAL, "onnxruntime"),
 )}
 #: ``"synthpose-b"`` goes back to the network used before 2026-12-22.
 DEFAULT_NETWORK = RTMPOSE

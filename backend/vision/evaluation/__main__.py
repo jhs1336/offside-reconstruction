@@ -131,6 +131,13 @@ path (``world.ball``): synthetic flights through the saved incidents' real
 camera tracks, and what the saved incidents' own tracks give
 (``ball_height_benchmark``).
 
+    uv run python -m backend.vision.evaluation airborne build|jumps|lifted|ball [--split S] [--hard] [--cameras 3,4]
+        [--alone] [--workers 4] [--report FILE]
+
+``airborne`` scores people and balls in the air: jumps judged by eye on real set
+pieces, tracked players lifted by a known jump, and the ball's height from one
+camera against where two put it (``airborne_benchmark``).
+
     uv run python -m backend.vision.evaluation final-scenes [--approach auto] [--store] [--report FILE]
 
 ``final-scenes`` builds every saved incident's final 3D scene (``api.scene``)
@@ -377,6 +384,9 @@ def main(argv: list[str] | None = None) -> int:
     from .ball_height_benchmark import add_parser as _ball_height_parser
 
     _ball_height_parser(sub)
+    from .airborne_benchmark import add_parser as _airborne_parser
+
+    _airborne_parser(sub)
     from .final_scene_report import add_parser as _final_scene_parser
 
     _final_scene_parser(sub)
@@ -391,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     _offside_errors_parser(sub)
     args = parser.parse_args(argv)
     if args.command in ("pose", "body", "geometric", "hybrid-bodies", "temporal-bodies", "body-confidence",
-                        "ball-height", "final-scenes", "arm-boundary", "body-look", "offside-errors"):
+                        "ball-height", "airborne", "final-scenes", "arm-boundary", "body-look", "offside-errors"):
         return args.func(args)
     if args.command == "ball":
         from .ball_benchmark import main as _ball

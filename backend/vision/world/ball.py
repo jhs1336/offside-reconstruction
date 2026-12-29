@@ -13,26 +13,19 @@ ray at a height read from this evidence:
   it is a rough reading (``SIZE_LOG_SIGMA``: about 10% of the distance,
   metres of height); over many frames it constrains the path.
 - **trajectory**: the ball's detections in the neighbouring frames, each
-  through its own frame's camera (the camera track). The incident frame is
-  the moment the ball is played, so the path may break there (within
-  ``BREAK_FRAMES``; or at a kick the tracker found): before and after,
-  each side is either **rolling** on the pitch or in **ballistic** free
-  flight (gravity and air drag, plus a constant horizontal acceleration
-  for friction and the rest), and the ball's position is continuous across the break.
-  Every combination is fitted to the detections' pixels and sizes and the
-  best is chosen by BIC; flight must beat rolling by ``FLIGHT_BIC``.
-  Gravity is what makes the height measurable: a path of known downward
-  acceleration has one scale along the rays, which a path in straight
-  lines would leave free.
+  through its own frame's camera (the camera track), read as a chain of
+  rolls, flights, bounces and touches (``ball_path``). Gravity is what makes
+  the height measurable: a path of known downward acceleration has one scale
+  along the rays, which a path in straight lines would leave free. Every
+  plausible chain is weighed, and what the others say is in the error.
 - **contact**: the incident frame is the moment the ball is played, so
-  the ball touches a player then. When its pixel is on a person
-  (``contact_from``: inside their box), it is where its ray passes over
-  that person's ground projection, give or take their body's reach
-  (``CONTACT_REACH_M``). A header puts it at head height, a pass at the
-  feet on the pitch. The path's position at the incident frame is tied to
-  that point too, which fixes the depth along the rays that a far camera
-  and a small ball leave loose. Without a path, the contact reading alone
-  is used.
+  the ball touches a player then: it is where its ray passes over that
+  person's ground projection, give or take how far the part it is on reaches
+  (``ball_path.PARTS``: a head is over the body, a kicking foot is not). When
+  only the person's box says it is on them (``contact_from``), any reach
+  (``CONTACT_REACH_M``). The path's touches are tied to the players in the
+  other frames in the same way (``ball_path.Meeting``). Without a path, the
+  contact reading alone is used.
 - **manual**: the user's height, or their click on the pitch point under
   the ball (its ray meets the vertical through that point); always used
   when set, beside the system's own reading.
@@ -51,19 +44,19 @@ in seconds from the incident frame.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from itertools import product
+from dataclasses import dataclass
 
 import numpy as np
-from scipy.optimize import least_squares
 
 from backend.vision.calibration.camera_model.camera import Camera
-from backend.vision.calibration.hybrid_calibration.lens import undistort
 
+from .ball_path import BODY, FLY, PARTS, Chain, Meeting, PathReading, Sighting, about, read_path
 from .frames import image_rays, image_to_world_at_height, image_to_world_over
 from .models import (
     BALL_DIAMETER_M,
     BALL_RADIUS_M,
+    BallAlternative,
+    BallChange,
     BallHypothesis,
     BallMethod,
     BallPathPoint,
@@ -72,19 +65,8 @@ from .models import (
     BallTrajectory,
 )
 
-GRAVITY_M_S2 = 9.81
-#: Detections this far (s) either side of the incident frame are fitted:
-#: long enough for gravity to bend a path by metres, short enough that
-#: drag is near constant and a bounce is less likely.
-WINDOW_S = 0.8
-#: The path may break (the pass) this many frames either side of the
-#: incident frame.
-BREAK_FRAMES = 2
-#: A side of the break needs this many detections to be fitted; the path
-#: as a whole needs ``MIN_OBSERVATIONS`` over ``MIN_SPAN_S``.
-MIN_SIDE = 4
-MIN_OBSERVATIONS = 6
-MIN_SPAN_S = 0.2
+#: Detections this far (s) either side of the incident frame are used.
+WINDOW_S = 1.2
 #: Where a player touches the ball, horizontally from their ground
 #: projection (one sigma, m): a foot reaching out, a head over the toes.
 CONTACT_REACH_M = 0.35
@@ -103,41 +85,16 @@ CONTACT_MAX_M = 3.2
 ON_PATH_PX = 6.0
 #: Floor on a detection's position error (px) as the tracker gives it.
 MIN_SIGMA_PX = 1.5
-#: The tracker's figure for a detected point (about 3.5 px on the saved
-#: incidents) is its error against the truth, the camera track's included;
-#: the detections scatter about a smooth path far less (1.1 px on the saved
-#: incidents' best paths). So the paths are compared at the noise the best
-#: of them leaves (``noise_scale``), never below this (px).
-MIN_NOISE_PX = 0.75
-#: Air drag, ``a = -k |v| v``: ``k = rho Cd A / 2m`` with air at 1.2 kg/m³, a
-#: size 5 ball's 0.038 m² and 0.43 kg, and ``Cd`` 0.25-0.45 (fast to slow):
-#: 0.013-0.024 1/m. Physics, not measured here. It is worked out from each
-#: piece's velocity at the break and held over the piece.
-DRAG_PER_M = 0.015
-#: One-sigma prior on the horizontal acceleration beyond that (m/s²):
-#: rolling friction, drag's spread, spin.
-ACCEL_SIGMA_M_S2 = 4.0
-#: Faster than this (m/s) is penalised as one sigma per ``SPEED_SIGMA``:
-#: the hardest shots are about 35 m/s.
-MAX_SPEED_M_S = 40.0
-SPEED_SIGMA_M_S = 2.0
-#: A ballistic path under the pitch is penalised as one sigma per this (m).
-UNDERGROUND_SIGMA_M = 0.02
-#: A detection this many sigmas off the fit is an outlier.
-OUTLIER_SIGMAS = 4.0
-#: Choices, not measurements (docs/experiments/world-objects.md): flight
-#: needs a BIC this much better than rolling (``strong`` on Kass and
-#: Raftery's scale) and a height this far above the radius (m, and sigmas).
-FLIGHT_BIC = 10.0
+#: Off the pitch, by this much (m).
 AIRBORNE_MIN_M = 0.15
 AIRBORNE_SIGMAS = 2.0
-#: A path's height sigma (from its fit's covariance) times this: the fit
-#: leaves out how drag and spin vary, so its own figure is too small (77%
-#: of synthetic flights within two of them; 95% with this factor, chosen on
-#: seed 0 of ``evaluation ball-height synthetic`` and checked on seed 1).
-SIGMA_INFLATION = 1.25
-#: The chosen path is not trusted when its RMS is above this (px).
+#: The path is not trusted when this share of the detections is off it, or the
+#: others are this far from it (px).
+MOST_OUTLIERS = 0.4
 MAX_RMS_PX = 8.0
+#: The path's chance of a flight as the evidence ``BallTrajectory`` gives (twice
+#: the log odds, as a difference of BIC), at most this.
+MOST_EVIDENCE = 50.0
 #: The apparent size's distance is ``SIZE_DEPTH_FACTOR f D / size``; the
 #: spread of the log of its ratio to the true distance is
 #: ``SIZE_LOG_SIGMA``. Measured on the 853 ball detections of the 8 saved
@@ -179,12 +136,15 @@ class BallContact:
     #: Their ground projection, and its one-sigma error (m).
     pitch_m: tuple[float, float]
     sigma_m: float | None = None
+    #: The part of them it is on (``ball_path.PARTS``), when their keypoints say.
+    part: str | None = None
 
     @property
     def spread_m(self) -> float:
         """One sigma of where the ball is horizontally: their ground
-        position's error and their reach."""
-        return math.hypot(self.sigma_m or 0.3, CONTACT_REACH_M)
+        position's error and the part's reach."""
+        reach = PARTS[self.part][1] if self.part in PARTS else CONTACT_REACH_M
+        return math.hypot(self.sigma_m or 0.3, reach)
 
 
 def contact_from(image, people) -> BallContact | None:
@@ -231,6 +191,11 @@ class BallInputs:
     notes: tuple[str, ...] = ()
     #: The person the ball is on at the incident frame, when it is on one.
     contact: BallContact | None = None
+    #: The players' parts it is on in the neighbouring frames.
+    meetings: tuple[Meeting, ...] = ()
+    #: ``path_of`` these inputs, when it is known already: it takes a second or more,
+    #: and nothing the user sets changes it.
+    path: PathReading | str | None = None
 
 
 def observations_from_track(track, camera_track, incident_frame: int) -> list[BallObservation]:
@@ -269,421 +234,32 @@ def observations_from_track(track, camera_track, incident_frame: int) -> list[Ba
     return out
 
 
-# --- paths --------------------------------------------------------------------
-
-ROLLING, BALLISTIC = "rolling", "ballistic"
+# --- the path ------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _Path:
-    """One or two pieces of path, joined at ``t_break`` (s): before it the
-    first, from it on the second. Parameters: the position at the break
-    (``x, z``, and ``y`` when every piece flies; else ``y`` is the radius),
-    then per piece its velocity at the break (``vx, vz``, or ``vx, vy, vz``
-    in flight) and its horizontal acceleration (``ax, az``)."""
-
-    kinds: tuple[str, ...]
-    t_break: float = 0.0
-
-    @property
-    def free_height(self) -> bool:
-        return all(k == BALLISTIC for k in self.kinds)
-
-    @property
-    def flies(self) -> bool:
-        return BALLISTIC in self.kinds
-
-    @property
-    def offsets(self) -> list[int]:
-        o = 3 if self.free_height else 2
-        out = []
-        for k in self.kinds:
-            out.append(o)
-            o += 5 if k == BALLISTIC else 4
-        return out
-
-    @property
-    def size(self) -> int:
-        return self.offsets[-1] + (5 if self.kinds[-1] == BALLISTIC else 4)
-
-    @property
-    def label(self) -> str:
-        return " then ".join(self.kinds)
-
-    def piece(self, t: np.ndarray) -> np.ndarray:
-        t = np.asarray(t, np.float64)
-        if len(self.kinds) == 1:
-            return np.zeros(len(t), int)
-        return (t >= self.t_break - 1e-9).astype(int)
-
-    def design(self, t) -> tuple[np.ndarray, np.ndarray]:
-        """``p(t) = A(t) theta + b(t)``: ``A`` is ``(N, 3, k)``, ``b`` ``(N, 3)``."""
-        t = np.atleast_1d(np.asarray(t, np.float64))
-        n = len(t)
-        a = np.zeros((n, 3, self.size))
-        b = np.zeros((n, 3))
-        a[:, 0, 0] = 1.0
-        if self.free_height:
-            a[:, 1, 1] = 1.0
-            a[:, 2, 2] = 1.0
-        else:
-            a[:, 2, 1] = 1.0
-            b[:, 1] = BALL_RADIUS_M
-        tau = t - self.t_break
-        half = 0.5 * tau**2
-        pieces = self.piece(t)
-        for j, (kind, o) in enumerate(zip(self.kinds, self.offsets)):
-            i = pieces == j
-            if kind == BALLISTIC:
-                a[i, 0, o], a[i, 1, o + 1], a[i, 2, o + 2] = tau[i], tau[i], tau[i]
-                a[i, 0, o + 3], a[i, 2, o + 4] = half[i], half[i]
-                b[i, 1] -= GRAVITY_M_S2 * half[i]
-            else:
-                a[i, 0, o], a[i, 2, o + 1] = tau[i], tau[i]
-                a[i, 0, o + 2], a[i, 2, o + 3] = half[i], half[i]
-        return a, b
-
-    def break_velocities(self, theta: np.ndarray) -> np.ndarray:
-        """Each piece's velocity at the break, ``(pieces, 3)``."""
-        out = np.zeros((len(self.kinds), 3))
-        for j, (kind, o) in enumerate(zip(self.kinds, self.offsets)):
-            out[j] = theta[o:o + 3] if kind == BALLISTIC else (theta[o], 0.0, theta[o + 1])
-        return out
-
-    def drag(self, theta: np.ndarray) -> np.ndarray:
-        """Each piece's drag (m/s²), from its velocity at the break."""
-        v = self.break_velocities(theta)
-        return -DRAG_PER_M * np.linalg.norm(v, axis=1, keepdims=True) * v
-
-    def positions(self, theta: np.ndarray, t) -> np.ndarray:
-        t = np.atleast_1d(np.asarray(t, np.float64))
-        a, b = self.design(t)
-        tau = t - self.t_break
-        return a @ theta + b + 0.5 * tau[:, None] ** 2 * self.drag(theta)[self.piece(t)]
-
-    def velocity(self, theta: np.ndarray, t: float) -> np.ndarray:
-        j = int(self.piece(np.array([t]))[0])
-        o, tau = self.offsets[j], t - self.t_break
-        if self.kinds[j] == BALLISTIC:
-            v = np.array([theta[o] + theta[o + 3] * tau, theta[o + 1] - GRAVITY_M_S2 * tau,
-                          theta[o + 2] + theta[o + 4] * tau])
-        else:
-            v = np.array([theta[o] + theta[o + 2] * tau, 0.0, theta[o + 1] + theta[o + 3] * tau])
-        return v + self.drag(theta)[j] * tau
-
-    def accel_index(self) -> list[int]:
-        out = []
-        for kind, o in zip(self.kinds, self.offsets):
-            out += [o + 3, o + 4] if kind == BALLISTIC else [o + 2, o + 3]
-        return out
-
-    def height_gradient(self, theta: np.ndarray, t: float, eps: float = 1e-5) -> np.ndarray:
-        """``d y(t) / d theta``."""
-        g = np.zeros(self.size)
-        for i in range(self.size):
-            d = np.zeros(self.size)
-            d[i] = eps
-            g[i] = (self.positions(theta + d, t)[0, 1] - self.positions(theta - d, t)[0, 1]) / (2 * eps)
-        return g
-
-
-@dataclass
-class _Stack:
-    """The observations as arrays: undistorted pixels, pinhole cameras, sizes."""
-
-    t: np.ndarray
-    pixels: np.ndarray  # (N, 2) undistorted
-    rotation: np.ndarray  # (N, 3, 3)
-    centre: np.ndarray  # (N, 3)
-    focal: np.ndarray  # (N,)
-    principal: np.ndarray  # (N, 2)
-    sigma: np.ndarray  # (N,)
-    rays: np.ndarray  # (N, 3) world
-    #: Distance along the optical axis from the apparent size (NaN: none).
-    size_depth: np.ndarray  # (N,)
-    #: The contact's pitch point and spread (m), when the ball is on a person.
-    contact: np.ndarray | None = None
-    contact_sigma: float = 1.0
-
-    @classmethod
-    def of(cls, obs: list[BallObservation], contact: BallContact | None = None) -> _Stack:
-        pix = np.array([undistort(np.array([o.image]), o.camera.lens_k, o.camera.width, o.camera.height)[0]
-                        for o in obs])
-        return cls(t=np.array([o.time_s for o in obs]), pixels=pix,
-                   rotation=np.array([o.camera.rotation for o in obs]),
-                   centre=np.array([o.camera.centre for o in obs], np.float64),
-                   focal=np.array([o.camera.focal_px for o in obs], np.float64),
-                   principal=np.array([o.camera.principal_point for o in obs], np.float64),
-                   sigma=np.array([max(o.sigma_px, MIN_SIGMA_PX) for o in obs]),
-                   rays=np.array([image_rays(o.camera, np.array([o.image]))[0] for o in obs]),
-                   size_depth=np.array([size_depth_m(o.camera, o.size_px) if o.size_px else np.nan for o in obs]),
-                   contact=None if contact is None else np.array(contact.pitch_m, np.float64),
-                   contact_sigma=contact.spread_m if contact is not None else 1.0)
-
-    def contact_norm(self, path: _Path, theta: np.ndarray) -> np.ndarray:
-        """The path's horizontal miss of the contact at the incident frame, in sigmas."""
-        if self.contact is None:
-            return np.zeros(0)
-        p0 = path.positions(theta, 0.0)[0]
-        return (p0[[0, 2]] - self.contact) / self.contact_sigma
-
-    def project(self, world: np.ndarray) -> np.ndarray:
-        cam = np.einsum("nij,nj->ni", self.rotation, world - self.centre)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return self.focal[:, None] * cam[:, :2] / cam[:, 2:3] + self.principal
-
-    def depth(self, world: np.ndarray) -> np.ndarray:
-        return np.einsum("nj,nj->n", self.rotation[:, 2], world - self.centre)
-
-    @property
-    def sized(self) -> np.ndarray:
-        return np.isfinite(self.size_depth)
-
-
-@dataclass
-class _Fit:
-    path: _Path
-    theta: np.ndarray
-    #: The residuals' Jacobian (pixels first, ``2N`` rows) and sigmas.
-    jac: np.ndarray
-    sigma: np.ndarray
-    #: Per detection: reprojection error (px); per sized detection, the
-    #: size's misfit in sigmas.
-    error_px: np.ndarray
-    size_norm: np.ndarray
-    #: The miss of the contact at the incident frame, in sigmas (empty: none).
-    contact_norm: np.ndarray = field(default_factory=lambda: np.zeros(0))
-    #: Set by ``rescore``: the detections' errors in sigmas, the truncated
-    #: chi-square, BIC and the parameters' covariance.
-    norm: np.ndarray = field(default_factory=lambda: np.zeros(0))
-    chi2: float = math.inf
-    bic: float = math.inf
-    cov: np.ndarray = field(default_factory=lambda: np.zeros((0, 0)))
-
-    def rescore(self, scale: float = 1.0) -> _Fit:
-        """Score the fit with every detection's sigma times ``scale``."""
-        sigma = np.maximum(self.sigma * scale, MIN_NOISE_PX)
-        self.norm = self.error_px / sigma
-        n = len(self.error_px)
-        # Truncated chi-square: an outlier costs as much as a 4-sigma miss.
-        self.chi2 = float(np.minimum(self.norm**2, OUTLIER_SIGMAS**2).sum()
-                          + np.minimum(self.size_norm**2, OUTLIER_SIGMAS**2).sum()
-                          + (self.contact_norm**2).sum())
-        data = 2 * n + len(self.size_norm) + len(self.contact_norm)
-        self.bic = self.chi2 + self.path.size * math.log(data)
-        jac = self.jac.copy()
-        jac[: 2 * n] *= np.repeat(self.sigma / sigma, 2)[:, None]
-        try:
-            self.cov = np.linalg.inv(jac.T @ jac) * max(1.0, self.chi2 / max(data - self.path.size, 1))
-        except np.linalg.LinAlgError:
-            self.cov = np.full((self.path.size, self.path.size), np.inf)
-        return self
-
-    @property
-    def inliers(self) -> np.ndarray:
-        return self.norm <= OUTLIER_SIGMAS
-
-    @property
-    def rms_px(self) -> float:
-        e = self.error_px[self.inliers]
-        return float(np.sqrt(np.mean(e**2))) if len(e) else float("inf")
-
-    def height(self, t: float = 0.0) -> float:
-        return float(self.path.positions(self.theta, t)[0, 1])
-
-    def height_sigma(self, t: float = 0.0) -> float:
-        g = self.path.height_gradient(self.theta, t)
-        if not np.abs(g).max() > 1e-9:
-            return 0.0
-        v = float(g @ self.cov @ g)
-        return SIGMA_INFLATION * math.sqrt(v) if np.isfinite(v) and v >= 0 else float("inf")
-
-
-def _algebraic(path: _Path, s: _Stack, iterations: int = 4) -> np.ndarray:
-    """The path nearest the rays, a linear least-squares problem: each ray
-    gives two equations (the point's offsets across it, weighted to pixels
-    by focal / (depth sigma), the depth from the previous solution) and
-    each size one (the depth along the optical axis)."""
-    a, b = path.design(s.t)
-    up = np.array([0.0, 1.0, 0.0])
-    e1 = np.cross(s.rays, up)
-    e1 /= np.linalg.norm(e1, axis=1, keepdims=True)
-    e2 = np.cross(s.rays, e1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ground = s.centre + s.rays * ((BALL_RADIUS_M - s.centre[:, 1]) / s.rays[:, 1])[:, None]
-    depth = np.where(s.rays[:, 1] < 0, s.depth(ground), np.nan)
-    depth = np.where(np.isfinite(depth) & (depth > 1), depth, 50.0)
-    prior = np.zeros((len(path.accel_index()), path.size))
-    for r, i in enumerate(path.accel_index()):
-        prior[r, i] = 1.0 / ACCEL_SIGMA_M_S2
-    sized = s.sized
-    axis = s.rotation[:, 2]
-    theta = np.zeros(path.size)
-    for _ in range(iterations):
-        w = s.focal / (depth * s.sigma)
-        rows, rhs = [], []
-        for e in (e1, e2):
-            rows.append(w[:, None] * np.einsum("nj,njk->nk", e, a))
-            rhs.append(-w * np.einsum("nj,nj->n", e, b - s.centre))
-        if sized.any():
-            ws = 1.0 / (SIZE_LOG_SIGMA * s.size_depth[sized])
-            rows.append(ws[:, None] * np.einsum("nj,njk->nk", axis[sized], a[sized]))
-            rhs.append(ws * (s.size_depth[sized] - np.einsum("nj,nj->n", axis[sized], b[sized] - s.centre[sized])))
-        if s.contact is not None:
-            a0, b0 = path.design(np.array([0.0]))
-            rows.append(a0[0][[0, 2]] / s.contact_sigma)
-            rhs.append((s.contact - b0[0][[0, 2]]) / s.contact_sigma)
-        m = np.vstack([*rows, prior])
-        y = np.concatenate([*rhs, np.zeros(len(prior))])
-        theta = np.linalg.lstsq(m, y, rcond=None)[0]
-        d = s.depth(a @ theta + b)
-        depth = np.where(np.isfinite(d) & (d > 1), d, depth)
-    return theta
-
-
-def _residuals(path: _Path, s: _Stack, theta: np.ndarray) -> np.ndarray:
-    p = path.positions(theta, s.t)
-    r = ((s.project(p) - s.pixels) / s.sigma[:, None]).ravel()
-    parts = [np.where(np.isfinite(r), r, 1e3)]
-    sized = s.sized
-    if sized.any():
-        d = s.depth(p)[sized]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            rs = np.log(np.maximum(d, 1e-3) / s.size_depth[sized]) / SIZE_LOG_SIGMA
-        parts.append(np.where(np.isfinite(rs), rs, 1e3))
-    parts.append(theta[path.accel_index()] / ACCEL_SIGMA_M_S2)
-    for j in range(len(path.kinds)):
-        v = path.velocity(theta, path.t_break + (1e-6 if j else -1e-6))
-        parts.append(np.array([max(float(np.linalg.norm(v)) - MAX_SPEED_M_S, 0.0) / SPEED_SIGMA_M_S]))
-    if path.flies:
-        # Never under the pitch, over the window and at the incident frame.
-        y = path.positions(theta, np.append(s.t, 0.0))[:, 1]
-        parts.append(np.maximum(BALL_RADIUS_M - y, 0.0) / UNDERGROUND_SIGMA_M)
-    parts.append(s.contact_norm(path, theta))
-    return np.concatenate(parts)
-
-
-def _fit(path: _Path, s: _Stack) -> _Fit:
-    x0 = _algebraic(path, s)
-    res = least_squares(lambda th: _residuals(path, s, th), x0, loss="soft_l1", f_scale=2.0, max_nfev=200 * path.size)
-    theta = res.x
-    p = path.positions(theta, s.t)
-    err = np.linalg.norm(s.project(p) - s.pixels, axis=1)
-    err = np.where(np.isfinite(err), err, 1e3)
-    sized = s.sized
-    size_norm = np.abs(np.log(np.maximum(s.depth(p)[sized], 1e-3) / s.size_depth[sized])) / SIZE_LOG_SIGMA
-    return _Fit(path=path, theta=theta, jac=res.jac, sigma=s.sigma, error_px=err, size_norm=size_norm,
-                contact_norm=s.contact_norm(path, theta)).rescore()
-
-
-def noise_scale(fit: _Fit) -> float:
-    """How much smaller (or larger) than the given sigmas the detections'
-    scatter about a fit is: the RMS of its inlying errors over the given
-    sigmas, corrected for the parameters it fitted."""
-    inl = fit.inliers
-    dof = 2 * int(inl.sum()) - fit.path.size
-    if dof <= 0:
-        return 1.0
-    return float(np.sqrt((((fit.error_px / fit.sigma)[inl]) ** 2).sum() / dof))
-
-
-# --- choosing the detections and the paths -------------------------------------
-
-
-@dataclass
-class TrajectoryResult:
-    #: Every path fitted, best first; the best all-rolling one, the best
-    #: with a flight, and the chosen one.
-    fits: list[_Fit]
-    rolling: _Fit
-    flight: _Fit
-    observations: list[BallObservation]
-    stack: _Stack
-    #: The detections' scatter about the best path, over the tracker's sigmas.
-    scale: float = 1.0
-
-    @property
-    def evidence(self) -> float:
-        """BIC of rolling minus the best flight: positive favours flight."""
-        return self.rolling.bic - self.flight.bic
-
-    @property
-    def flies(self) -> bool:
-        return self.evidence >= FLIGHT_BIC
-
-    @property
-    def chosen(self) -> _Fit:
-        return self.flight if self.flies else self.rolling
-
-
-def _frame_dt(obs: list[BallObservation]) -> float:
+def _frame_dt(obs) -> float:
     steps = [(b.time_s - a.time_s) / (b.frame_index - a.frame_index) for a, b in zip(obs, obs[1:])
              if b.frame_index > a.frame_index]
     return float(np.median(steps)) if steps else 0.04
 
 
-def window_around(observations, window_s: float = WINDOW_S) -> tuple[list[BallObservation], list[float]]:
-    """The detections around the incident frame that one path (with one
-    break near it) can cover: within ``window_s``, after the last kick the
-    tracker found before the break zone and before the first after it.
-    Returns them and the break times to try (the kicks in the zone, else
-    every frame of it).
+def path_of(inputs: BallInputs) -> PathReading | str:
+    """The ball's path around the incident frame (``ball_path``), or why there is none."""
+    obs = sorted(inputs.observations, key=lambda o: o.frame_index)
+    seen = [Sighting(o.time_s, o.image, o.camera, o.size_px, o.kick) for o in obs]
+    step = _frame_dt(obs)
+    if obs and all(abs(o.time_s) > step / 2 for o in obs):
+        # The tracker bridged the incident frame, but the ball is known there.
+        seen.append(Sighting(0.0, inputs.image, inputs.camera, inputs.size_px))
+    meetings = list(inputs.meetings)
+    c = inputs.contact
+    if c is not None and not any(abs(m.time_s) < step / 2 for m in meetings):
+        over = image_to_world_over(inputs.camera, np.array([inputs.image], np.float64), np.array([c.pitch_m]))[0]
+        if np.isfinite(over).all() and over[1] <= CONTACT_MAX_M:
+            at = (float(over[0]), max(float(over[1]), BALL_RADIUS_M), float(over[2]))
+            meetings.append(Meeting(0.0, c.key, c.part or BODY, at, c.spread_m))
 
-    When the tracker found a kick in the zone and one side of it has fewer
-    than ``MIN_SIDE`` detections, only the other side is kept: one piece
-    across a kick (a header, a pass) would be wrong, and the short side
-    cannot be fitted."""
-    obs = sorted((o for o in observations if abs(o.time_s) <= window_s + 1e-9), key=lambda o: o.frame_index)
-    if not obs:
-        return [], []
-    dt = _frame_dt(obs)
-    zone = BREAK_FRAMES * dt + 1e-9
-    before = [o.time_s for o in obs if o.kick and o.time_s < -zone]
-    after = [o.time_s for o in obs if o.kick and o.time_s > zone]
-    lo = max(before) if before else -math.inf
-    hi = min(after) if after else math.inf
-    kept = [o for o in obs if lo <= o.time_s < hi]
-    kicks = [o.time_s for o in kept if o.kick and abs(o.time_s) <= zone]
-    if kicks:
-        k = min(kicks, key=abs)
-        before_k = [o for o in kept if o.time_s < k - 1e-9]
-        after_k = [o for o in kept if o.time_s >= k - 1e-9]
-        if len(before_k) < MIN_SIDE or len(after_k) < MIN_SIDE:
-            return max(before_k, after_k, key=len), []
-        return kept, [k]
-    return kept, [i * dt for i in range(-BREAK_FRAMES, BREAK_FRAMES + 1)]
-
-
-def fit_trajectory(observations, window_s: float = WINDOW_S,
-                   contact: BallContact | None = None) -> TrajectoryResult | str:
-    """Every path through the detections around the incident frame (see
-    the module docstring), tied to the contact when there is one, or why
-    none can be fitted."""
-    obs, breaks = window_around(list(observations), window_s)
-    if len(obs) < MIN_OBSERVATIONS:
-        return (f"{len(obs)} detections of the ball around the incident frame in this shot "
-                f"(at least {MIN_OBSERVATIONS} are needed).")
-    if obs[-1].time_s - obs[0].time_s < MIN_SPAN_S:
-        return f"The detections span {obs[-1].time_s - obs[0].time_s:.2f} s (at least {MIN_SPAN_S} s is needed)."
-    s = _Stack.of(obs, contact)
-    fits = [_fit(_Path((k,)), s) for k in (ROLLING, BALLISTIC)]
-    # The break: where two rolling pieces fit best (cheap, and a flight's
-    # height barely depends on it), when both sides have enough detections.
-    usable = [b for b in breaks if (s.t < b - 1e-9).sum() >= MIN_SIDE and (s.t >= b - 1e-9).sum() >= MIN_SIDE]
-    if usable:
-        two = [_fit(_Path((ROLLING, ROLLING), b), s) for b in usable]
-        best = min(two, key=lambda f: f.bic)
-        fits.append(best)
-        fits += [_fit(_Path(kinds, best.path.t_break), s)
-                 for kinds in product((ROLLING, BALLISTIC), repeat=2) if kinds != (ROLLING, ROLLING)]
-    # Compare at the scatter the best path leaves.
-    scale = noise_scale(min(fits, key=lambda f: f.bic))
-    for f in fits:
-        f.rescore(scale)
-    fits.sort(key=lambda f: f.bic)
-    rolling = min((f for f in fits if not f.path.flies), key=lambda f: f.bic)
-    flight = min((f for f in fits if f.path.flies), key=lambda f: f.bic)
-    return TrajectoryResult(fits=fits, rolling=rolling, flight=flight, observations=obs, stack=s, scale=scale)
+    return read_path(seen, inputs.camera, lambda t: about(meetings, t, step), size_factor=SIZE_DEPTH_FACTOR)
 
 
 # --- the reading --------------------------------------------------------------
@@ -739,40 +315,54 @@ def contact_hypothesis(camera: Camera, image, contact: BallContact) -> BallHypot
                           detail=f"On {contact.key} at the incident frame: its ray passes over them {heights[0]:.2f} m up.")
 
 
-def _path_hypothesis(fit: _Fit, camera: Camera, image, n: int) -> BallHypothesis:
-    h, sh = fit.height(), fit.height_sigma()
-    p = _on_ray(camera, image, h)
-    outliers = int((~fit.inliers).sum())
+def _off(height: float) -> bool:
+    return height - BALL_RADIUS_M >= AIRBORNE_MIN_M
+
+
+def _rms(chain: Chain) -> tuple[float, int]:
+    """The detections' RMS distance from the path without its outliers (px), and how many those are."""
+    limit = 6.0
+    inside = chain.error_px[chain.error_px <= limit]
+    return (float(np.sqrt(np.mean(inside ** 2))) if len(inside) else math.inf), int((chain.error_px > limit).sum())
+
+
+def _path_hypothesis(chain: Chain, chance: float, camera: Camera, image) -> BallHypothesis:
+    h, sigma = chain.height()
+    p = _on_ray(camera, image, max(h, BALL_RADIUS_M))
+    rms, outliers = _rms(chain)
     return BallHypothesis(
-        kind=BALLISTIC if fit.path.flies else ROLLING, height_m=round(h, 3),
-        sigma_m=round(sh, 3) if math.isfinite(sh) else None, position_m=_v3(p) if p is not None else None,
-        detail=(f"{fit.path.label.capitalize()} through {n} detections: {fit.rms_px:.1f} px RMS"
-                + (f", {outliers} outliers" if outliers else "") + "."))
+        kind="ballistic" if _off(h) else "rolling", height_m=round(h, 3), sigma_m=round(sigma, 3),
+        position_m=_v3(p) if p is not None else None,
+        detail=(f"{chain.label.capitalize()}, through {len(chain.error_px)} detections: {rms:.1f} px RMS"
+                + (f", {outliers} outliers" if outliers else "") + f"; {'off' if _off(h) else 'on'} the pitch {chance:.0%}."))
 
 
-def _trajectory(fit: _Fit, s: _Stack, obs: list[BallObservation], evidence: float) -> BallTrajectory:
-    """The fitted path at every frame from its first detection to its last,
-    the incident frame included."""
-    path, theta = fit.path, fit.theta
-    frames = [o.frame_index for o in obs]
+def _trajectory(chain: Chain, reading: PathReading, observations) -> BallTrajectory:
+    """The path at every frame from its first detection to its last, the
+    incident frame included."""
+    obs = sorted((o for o in observations if abs(o.time_s) <= WINDOW_S + 1e-9), key=lambda o: o.frame_index)
     dt = _frame_dt(obs)
-    incident = frames[0] - round(float(s.t[0]) / dt)
-    seen = {o.frame_index: i for i, o in enumerate(obs)}
-    points = []
-    for f in range(min(frames[0], incident), max(frames[-1], incident) + 1):
-        i = seen.get(f)
-        t = float(s.t[i]) if i is not None else (f - incident) * dt
-        points.append(BallPathPoint(frame_index=f, time_s=round(t, 4), position_m=_v3(path.positions(theta, t)[0]),
-                                    observed=i is not None,
-                                    error_px=round(float(fit.error_px[i]), 2) if i is not None else None))
-    v = path.velocity(theta, 0.0)
+    incident = obs[0].frame_index - round(obs[0].time_s / dt)
+    error = {round(s.time_s / dt): float(e) for s, e in zip(reading.sightings, chain.error_px)}
+    frames = range(min(obs[0].frame_index, incident), max(obs[-1].frame_index, incident) + 1)
+    places = chain.positions([(f - incident) * dt for f in frames])
+    points = [BallPathPoint(frame_index=f, time_s=round((f - incident) * dt, 4), position_m=_v3(p),
+                            observed=(f - incident) in error,
+                            error_px=round(error[f - incident], 2) if (f - incident) in error else None)
+              for f, p in zip(frames, places)]
+    now, soon = chain.positions([0.0, 0.02])
+    velocity = (soon - now) / 0.02
+    rms, outliers = _rms(chain)
+    played = min((c.time_s for c in chain.changes), key=abs, default=None)
+    odds = 2 * math.log(max(reading.off_pitch, 1e-12) / max(1 - reading.off_pitch, 1e-12))
     return BallTrajectory(
-        model=BALLISTIC if path.flies else ROLLING, pieces=list(path.kinds),
-        break_s=round(path.t_break, 4) if len(path.kinds) > 1 else None,
-        frames=(points[0].frame_index, points[-1].frame_index), observations=len(obs), rms_px=round(fit.rms_px, 2),
-        outliers=int((~fit.inliers).sum()), flight_evidence=round(evidence, 2),
-        position_m=_v3(path.positions(theta, 0.0)[0]), velocity_m_s=_v3(v),
-        speed_m_s=round(float(np.linalg.norm(v)), 2), path=points)
+        model="ballistic" if FLY in chain.pieces else "rolling", pieces=list(chain.pieces),
+        break_s=round(played, 4) if played is not None else None,
+        changes=[BallChange(time_s=round(c.time_s, 4), kind=c.kind, key=c.meeting.key if c.meeting else None,
+                            part=c.meeting.part if c.meeting else None) for c in chain.changes],
+        frames=(points[0].frame_index, points[-1].frame_index), observations=len(chain.error_px), rms_px=round(rms, 2),
+        outliers=outliers, flight_evidence=round(max(-MOST_EVIDENCE, min(MOST_EVIDENCE, odds)), 2),
+        position_m=_v3(now), velocity_m_s=_v3(velocity), speed_m_s=round(float(np.linalg.norm(velocity)), 2), path=points)
 
 
 def reconstruct_ball(inputs: BallInputs) -> BallReconstruction:
@@ -796,36 +386,40 @@ def reconstruct_ball(inputs: BallInputs) -> BallReconstruction:
     method: BallMethod = "ground_plane"
     trajectory = None
     path_decided = False
+    alternatives: list[BallAlternative] = []
+    off_pitch = None
     if inputs.observations:
-        result = fit_trajectory(inputs.observations, contact=inputs.contact)
-        if isinstance(result, str):
-            notes.append(result)
+        reading = inputs.path if inputs.path is not None else path_of(inputs)
+        if isinstance(reading, str):
+            notes.append(reading)
         else:
-            n = len(result.observations)
-            hypotheses += [_path_hypothesis(result.rolling, camera, image, n),
-                           _path_hypothesis(result.flight, camera, image, n)]
-            chosen = result.chosen
-            trajectory = _trajectory(chosen, result.stack, result.observations, result.evidence)
-            h, sh = chosen.height(), chosen.height_sigma()
-            if chosen.rms_px > MAX_RMS_PX:
-                notes.append(f"No path fits the detections well ({chosen.rms_px:.1f} px RMS): a bounce, a "
-                             "deflection or a wrong detection.")
+            flies = reading.off_pitch >= 0.5
+            best = {side: next((c for c in reading.chains if _off(c.height()[0]) is side), None) for side in (False, True)}
+            for side in (False, True):
+                if best[side] is not None:
+                    chance = reading.off_pitch if side else 1 - reading.off_pitch
+                    hypotheses.append(_path_hypothesis(best[side], chance, camera, image))
+            chosen = best[flies] or reading.best
+            trajectory = _trajectory(chosen, reading, inputs.observations)
+            if trajectory.rms_px > MAX_RMS_PX or trajectory.outliers > MOST_OUTLIERS * trajectory.observations:
+                notes.append(f"No path fits the detections well ({trajectory.outliers} of {trajectory.observations} are "
+                             "off the best one): a wrong detection, or a ball in someone's hands.")
             else:
-                path_decided = True
-                if result.flies and math.isfinite(sh) and h - BALL_RADIUS_M >= max(AIRBORNE_MIN_M, AIRBORNE_SIGMAS * sh):
-                    state, height, sigma, method = "airborne", h, sh, "trajectory"
+                path_decided, off_pitch = True, reading.off_pitch
+                alternatives = [BallAlternative(height_m=round(h, 3), sigma_m=round(sd, 3), probability=round(p, 3))
+                                for h, sd, p in reading.alternatives]
+                if flies:
+                    state, height, sigma, method = "airborne", reading.height_m, reading.sigma_m, "trajectory"
                 else:
                     state = "ground"
-                    if result.flies:
-                        notes.append(f"The ball flies, but at the incident frame it is {h:.2f} ± {sh:.2f} m up: at "
-                                     "the pitch.")
     if not path_decided and contact is not None and contact.height_m is not None:
         # No path to read: the player it is on says how high it is, unless
         # the ball on the pitch would be within their reach too.
         h, sh = contact.height_m, contact.sigma_m or 0.0
         gap = (math.inf if ground is None else
                float(np.hypot(*(ground[[0, 2]] - np.asarray(inputs.contact.pitch_m)))))
-        if (gap > CONTACT_GROUND_SIGMAS * inputs.contact.spread_m and h <= CONTACT_MAX_M
+        above = inputs.contact.part in ("head", "chest", "thigh")
+        if ((above or gap > CONTACT_GROUND_SIGMAS * inputs.contact.spread_m) and h <= CONTACT_MAX_M
                 and h - BALL_RADIUS_M >= max(AIRBORNE_MIN_M, AIRBORNE_SIGMAS * sh)):
             state, height, sigma, method = "airborne", h, sh, "contact"
         else:
@@ -852,9 +446,10 @@ def reconstruct_ball(inputs: BallInputs) -> BallReconstruction:
     return BallReconstruction(
         state=state, method=method, height_m=round(height, 3), sigma_m=None if sigma is None else round(sigma, 3),
         automatic_state=automatic[0], automatic_height_m=round(automatic[1], 3),
-        automatic_sigma_m=None if automatic[2] is None else round(automatic[2], 3), hypotheses=hypotheses,
+        automatic_sigma_m=None if automatic[2] is None else round(automatic[2], 3),
+        off_pitch=None if off_pitch is None else round(off_pitch, 3), alternatives=alternatives, hypotheses=hypotheses,
         trajectory=trajectory, notes=notes)
 
 
-__all__ = ["BallContact", "BallInputs", "BallObservation", "contact_from", "contact_hypothesis", "GRAVITY_M_S2", "TrajectoryResult", "fit_trajectory",
-           "observations_from_track", "reconstruct_ball", "size_depth_m", "size_hypothesis", "window_around"]
+__all__ = ["BallContact", "BallInputs", "BallObservation", "contact_from", "contact_hypothesis",
+           "observations_from_track", "path_of", "reconstruct_ball", "size_depth_m", "size_hypothesis"]

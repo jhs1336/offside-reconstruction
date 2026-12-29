@@ -39,11 +39,12 @@ import numpy as np
 
 from ..detection.classes import DETECTION_CLASSES
 from ..ground_positions.contact import ContactSettings, MethodError, candidates, combine_feet, covariance
+from ..ground_positions.flights import covered, over_someone
 from ..ground_positions.networks import NETWORKS
 from ..ground_positions.projection import GroundProjector
 from ..ground_positions.skeleton import INDEX
 from ..ground_positions.temporal import TemporalSettings
-from ..ground_positions.track import TrackInput, crowding, locate_track
+from ..ground_positions.track import TrackInput, locate_track
 from .ground_position_cache import DEFAULT_CACHE, REPO_ROOT, MASK_BANDS, camera_from_row, load_split, smooth_cameras
 
 PEOPLE = {DETECTION_CLASSES.index(c) for c in ("player", "goalkeeper", "referee")}
@@ -358,10 +359,11 @@ def calibrated(clips: list[dict], settings: ContactSettings, fits: dict) -> dict
 def track_inputs(clip: dict, band: int | None = 1) -> list[TrackInput]:
     proj = projectors(clip)
     out = []
-    crowded = np.zeros(len(clip["frame"]))
+    hidden, mixed = np.zeros(clip["pose"].shape[:2], bool), np.zeros(len(clip["frame"]), bool)
     for f in np.unique(clip["frame"]):
         rows = np.flatnonzero(clip["frame"] == f)
-        crowded[rows] = crowding(clip["box"][rows])
+        hidden[rows] = covered(clip["box"][rows], clip["pose"][rows])
+        mixed[rows] = over_someone(clip["box"][rows], clip["pose"][rows])
     for i in _people(clip):
         mask_uv = clip["mask"][i, band].astype(np.float64) if band is not None else None
         out.append(TrackInput(
@@ -369,7 +371,7 @@ def track_inputs(clip: dict, band: int | None = 1) -> list[TrackInput]:
             time_s=float(clip["frame"][i] / clip["fps"]), box=clip["box"][i].astype(np.float64),
             points=clip["pose"][i].astype(np.float64), projector=proj[clip["frame"][i]],
             mask_point=mask_uv if mask_uv is not None and np.isfinite(mask_uv).all() else None, key=str(i),
-            crowded=float(crowded[i])))
+            hidden=hidden[i], mixed=bool(mixed[i])))
     return out
 
 

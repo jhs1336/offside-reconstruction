@@ -148,6 +148,8 @@ Filling a gap along the track (interpolating between the frames either side of `
 
 ## Experiment 4: lifted feet and jumps
 
+> **Replaced on 2026-12-29:** jumps are now found from gravity and the whole body, with a probability ([airborne.md](airborne.md)). On real set pieces that finds 26 of 32 clear jumps where the rule below found 19.
+
 **Noise floor (`valid`).** Over 61,181 grounded frames with both feet seen, the lower foot's measured height over the ground path is within ±5 cm half the time:
 
 | Percentile | 1 | 5 | 25 | 50 | 75 | 95 | 99 | 99.5 | 99.9 |

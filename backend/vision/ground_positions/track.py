@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -18,13 +17,12 @@ from .contact import (
     error_of,
     position_model,
 )
+from .flights import Flight, Seen, camera_moved, find_flights, lower_foot, seen_along
 from .models import AirborneSpan, FootPosition, GroundMethod, TrackGroundPosition
 from .projection import GroundProjector
-from .skeleton import INDEX
 from .temporal import (
     DEFAULT_TEMPORAL,
     TemporalSettings,
-    airborne_spans,
     away_from_camera,
     fill_gaps,
     ground_path,
@@ -46,9 +44,16 @@ class TrackInput:
     #: The mask's contact point (image), when there is one.
     mask_point: np.ndarray | None = None
     key: str = ""
-    #: Share of the lower half of the box covered by other people's boxes
-    #: (``crowding``): their feet may be taken for this person's.
-    crowded: float = 0.0
+    #: Which keypoints lie on someone nearer the camera (``flights.covered``):
+    #: they may be that person's. ``None``: not known.
+    hidden: np.ndarray | None = None
+    #: Whether their body is over someone else's in the image, in front or behind
+    #: (``flights.over_someone``): the network may give either the other's points.
+    mixed: bool = False
+
+
+#: A chance of being in the air below this is not recorded.
+MENTIONED = 0.02
 
 
 def crowding(boxes: np.ndarray) -> np.ndarray:
@@ -86,7 +91,14 @@ class TrackResult:
     #: Lowest seen foot's height per frame (nan: no foot, or no camera).
     low: np.ndarray
     airborne: np.ndarray  # (n,) bool
+    #: Each frame's chance of being in the air (``flights``; 0 without a camera),
+    #: and how much further from the camera the person looks if they are.
+    chance: np.ndarray
+    shift: np.ndarray  # (n, 2), pitch metres
     spans: list[tuple[int, int]] = field(default_factory=list)
+    flights: list[Flight] = field(default_factory=list)
+    #: What the jumps were read from (``None``: no camera, or too short).
+    seen: Seen | None = None
     #: Per frame: each foot's horizontal position (lifted feet at the path's
     #: depth) and world position.
     foot_positions: list[list[FootPosition]] = field(default_factory=list)
@@ -97,7 +109,9 @@ def _var(cov: np.ndarray) -> float:
 
 
 def locate_track(inputs: list[TrackInput], contact: ContactSettings = DEFAULT_CONTACT,
-                 temporal: TemporalSettings = DEFAULT_TEMPORAL) -> TrackResult:
+                 temporal: TemporalSettings = DEFAULT_TEMPORAL,
+                 barred: tuple[tuple[float, float], ...] = ()) -> TrackResult:
+    """One track, frame by frame; ``barred`` are stretches (s) it does not jump in."""
     inputs = sorted((o for o in inputs if o.projector is not None), key=lambda o: o.time_s)
     n = len(inputs)
     times = np.array([o.time_s for o in inputs], np.float64)
@@ -120,6 +134,9 @@ def locate_track(inputs: list[TrackInput], contact: ContactSettings = DEFAULT_CO
             image = o.projector.to_image(near[i])[0]
             err = error_of("feet", 1, contact)
             near_sigma[i] = np.sqrt(_var(covariance(o.projector, image, float(o.box[3] - o.box[1]), err)))
+    chance, shift = np.zeros(n), np.zeros((n, 2))
+    flights: list[Flight] = []
+    seen: Seen | None = None
     has_camera = n > 0 and all(g is not None for g in cam_ground)
     path = np.full((n, 2), np.nan)
     heights: list[dict[str, float]] = [{} for _ in range(n)]
@@ -129,27 +146,25 @@ def locate_track(inputs: list[TrackInput], contact: ContactSettings = DEFAULT_CO
     if has_camera and np.isfinite(near).all(axis=1).sum() >= 2:
         away = np.array([away_from_camera(near[i] if np.isfinite(near[i]).all() else np.zeros(2), cam_ground[i])
                          for i in range(n)])
-        both = np.array([len(f) == 2 for f in feet], bool)
-        # Where someone else's legs overlap, the feet seen may be theirs:
-        # such frames are no evidence of a jump (``crowded_max``).
-        clear = np.array([o.crowded <= temporal.crowded_max for o in inputs])
-        free = near
-        for _ in range(3):
-            path = ground_path(times, free, near_sigma, away, temporal)
-            _heights(inputs, cands, path, heights, low)
-            rise = body_rise(inputs, path, contact.visible)
-            found = airborne_spans(times, np.where(clear, low, np.nan), both & clear, temporal, rise)
-            if found == spans:
-                break
-            spans = found
+        path = ground_path(times, near, near_sigma, away, temporal)
+        seen = seen_along(inputs, feet, path, contact, temporal.flights)
+        air = find_flights(seen, temporal.flights, barred)
+        chance, flights = air.probability, air.found
+        spans = [(f.first, f.last) for f in flights]
+        if spans:
             # The path without the flights: across each one it runs straight,
             # at constant speed, from take-off to landing (``ground_path``
             # interpolates in time where it has no points).
             free = near.copy()
             for i0, i1 in spans:
                 free[i0:i1 + 1] = np.nan
-        for i0, i1 in spans:
-            airborne[i0:i1 + 1] = True
+                airborne[i0:i1 + 1] = True
+            path = ground_path(times, free, near_sigma, away, temporal)
+        _heights(inputs, cands, path, heights, low)
+        low = np.where(airborne, lower_foot(low, air.lift, seen.foot_sigma, temporal.flights), low)
+        shift = (seen.slant * air.lift)[:, None] * np.array(
+            [away_from_camera(p, g) for p, g in zip(path, cam_ground)])
+        shift = np.nan_to_num(shift)
 
     pitch = np.full((n, 2), np.nan)
     cov = np.full((n, 2, 2), np.nan)
@@ -204,35 +219,11 @@ def locate_track(inputs: list[TrackInput], contact: ContactSettings = DEFAULT_CO
             method[i] = "temporal"
         elif fallback is not None:
             method[i], pitch[i], cov[i] = fallback
-    return TrackResult(inputs, pitch, cov, method, feet, path, heights, low, airborne, spans, foot_positions)
-
-
-#: Keypoints that rise with the body in a jump and stay level when running.
-BODY_POINTS = ("L_Hip", "R_Hip", "L_Shoulder", "R_Shoulder")
-
-
-def body_rise(inputs: list[TrackInput], path: np.ndarray, visible: float) -> np.ndarray:
-    """Per frame, how far the hips and shoulders are above their usual
-    height in this track (median over the keypoints seen, m): about 0 while
-    walking or running, the jump's height in the air. ``nan`` where none is
-    seen."""
-    n = len(inputs)
-    raw = np.full((n, len(BODY_POINTS)), np.nan)
-    for i, o in enumerate(inputs):
-        if o.points is None or not np.isfinite(path[i]).all():
-            continue
-        idx = [INDEX[k] for k in BODY_POINTS]
-        pts = o.points[idx]
-        seen = pts[:, 2] >= visible
-        if seen.any():
-            h = o.projector.height_above(pts[seen, :2], np.repeat(path[i][None], int(seen.sum()), axis=0))
-            raw[i, seen] = h
-    if not np.isfinite(raw).any():
-        return np.full(n, np.nan)
-    with warnings.catch_warnings():  # keypoints or frames never seen give nan
-        warnings.simplefilter("ignore", RuntimeWarning)
-        usual = np.nanmedian(raw, axis=0)
-        return np.nanmedian(raw - usual, axis=1)
+    # In the air or not is itself in doubt: where it would put them, weighed by
+    # its chance.
+    cov = cov + (chance * (1 - chance))[:, None, None] * np.einsum("ni,nj->nij", shift, shift)
+    return TrackResult(inputs, pitch, cov, method, feet, path, heights, low, airborne, chance, shift, spans, flights,
+                       seen, foot_positions)
 
 
 def _heights(inputs, cands, path, heights, low) -> None:
@@ -251,7 +242,14 @@ def locate_tracks(inputs: list[TrackInput], contact: ContactSettings = DEFAULT_C
     by_track: dict[int, list[TrackInput]] = defaultdict(list)
     for o in inputs:
         by_track[o.track_id].append(o)
-    return {t: locate_track(obs, contact, temporal) for t, obs in sorted(by_track.items())}
+    out = {t: locate_track(obs, contact, temporal) for t, obs in sorted(by_track.items())}
+    # A jump that the others in view make too is the camera's.
+    for t, r in list(out.items()):
+        others = [q.seen for k, q in out.items() if k != t and q.seen is not None]
+        shared = tuple((f.take_off_s, f.landing_s) for f in r.flights if camera_moved(f, others, temporal.flights))
+        if shared:
+            out[t] = locate_track(by_track[t], contact, temporal, barred=shared)
+    return out
 
 
 def to_models(results: dict[int, TrackResult]) -> tuple[list[TrackGroundPosition], list[AirborneSpan]]:
@@ -275,6 +273,9 @@ def to_models(results: dict[int, TrackResult]) -> tuple[list[TrackGroundPosition
                                    notes, airborne=bool(r.airborne[i]) if np.isfinite(r.path[i]).all() else None,
                                    airborne_height_m=float(r.low[i]) if r.airborne[i] and np.isfinite(r.low[i])
                                    else None, **extra)
+            if r.chance[i] >= MENTIONED:
+                model = model.model_copy(update={"airborne_probability": round(float(r.chance[i]), 3),
+                                                 "airborne_shift_m": (float(r.shift[i][0]), float(r.shift[i][1]))})
             model = model.model_copy(update={"feet": r.foot_positions[i], "feet_count": len(r.feet[i])})
             positions.append(TrackGroundPosition(track_id=track_id, frame_index=o.frame_index, time_s=o.time_s,
                                                  position=model))

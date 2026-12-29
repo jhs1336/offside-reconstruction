@@ -19,10 +19,8 @@ from backend.vision.world.ball import (
     BallInputs,
     BallObservation,
     contact_from,
-    fit_trajectory,
     reconstruct_ball,
     size_depth_m,
-    window_around,
 )
 from backend.vision.world.frames import world_to_image
 from backend.vision.world.models import BALL_DIAMETER_M, BALL_RADIUS_M
@@ -91,13 +89,12 @@ def _header(t):
 
 def test_a_ground_pass_is_on_the_pitch():
     obs = _observations(_ground_pass)
-    result = fit_trajectory(obs)
-    assert not isinstance(result, str)
-    assert not result.flies and result.chosen.rms_px < 2.0
     r = reconstruct_ball(_incident(_ground_pass, obs))
     assert r.state == "ground" and r.method == "ground_plane" and r.height_m == pytest.approx(BALL_RADIUS_M)
-    assert r.trajectory is not None and r.trajectory.model == "rolling"
-    assert {h.kind for h in r.hypotheses} == {"ground_plane", "size", "rolling", "ballistic"}
+    assert r.trajectory is not None and r.trajectory.rms_px < 2.0 and r.trajectory.outliers == 0
+    assert abs(r.trajectory.position_m[1] - BALL_RADIUS_M) < 0.1
+    assert r.off_pitch < 0.05 and r.trajectory.flight_evidence < -5
+    assert {h.kind for h in r.hypotheses} >= {"ground_plane", "size", "rolling"}
 
 
 def test_a_header_is_read_in_the_air_from_its_path():
@@ -109,6 +106,7 @@ def test_a_header_is_read_in_the_air_from_its_path():
     assert r.height_m > 1.2
     assert r.automatic_state == "airborne" and r.trajectory.model == "ballistic"
     assert r.trajectory.pieces == ["ballistic", "ballistic"] and r.trajectory.break_s == pytest.approx(0.0, abs=0.09)
+    assert [c.kind for c in r.trajectory.changes] == ["touch"] and r.off_pitch > 0.95
     # The path covers every frame from the first detection to the last.
     frames = [p.frame_index for p in r.trajectory.path]
     assert frames == list(range(85, 116)) and all(p.observed for p in r.trajectory.path)
@@ -148,18 +146,8 @@ def test_without_neighbouring_frames_the_ball_is_assumed_on_the_pitch():
 
 def test_too_few_detections_are_said():
     obs = _observations(_header, frames=range(-2, 2))
-    assert "at least" in fit_trajectory(obs)
     r = reconstruct_ball(BallInputs(image=(640.0, 400.0), camera=_camera(), observations=tuple(obs)))
     assert r.state == "unknown" and any("at least" in n for n in r.notes)
-
-
-def test_the_window_stops_at_other_kicks_and_breaks_at_one_near_the_incident():
-    obs = _observations(_ground_pass, kick_at=-10)
-    kept, breaks = window_around(obs)
-    assert kept[0].frame_index == 90 and len(breaks) == 2 * 2 + 1
-    obs = _observations(_ground_pass, kick_at=1)
-    kept, breaks = window_around(obs)
-    assert kept[0].frame_index == 85 and breaks == [pytest.approx(1 / FPS)]
 
 
 def test_observations_from_a_track_keep_only_detected_points(monkeypatch):
@@ -226,15 +214,14 @@ def test_a_header_without_a_path_is_read_from_the_player_it_touches():
 
 def test_the_path_after_a_header_is_tied_to_the_player():
     # Only the flight after the header is seen (the tracker's kick at the
-    # incident frame, three detections before it): one piece, tied to the head.
+    # incident frame, three detections before it), tied to the head.
     obs = _observations(_header, frames=[-3, -2, -1, *range(0, 12)], kick_at=0)
-    kept, breaks = window_around(obs)
-    assert [o.frame_index - 100 for o in kept] == list(range(0, 12)) and breaks == []
     inputs = _incident(_header, _observations(_header))
     contact = BallContact(key="det_003", pitch_m=(50.0, 32.0), sigma_m=0.25)
     r = reconstruct_ball(BallInputs(image=inputs.image, camera=inputs.camera, observations=tuple(obs), contact=contact))
     assert r.state == "airborne" and r.method == "trajectory" and r.height_m == pytest.approx(2.3, abs=0.2)
-    assert r.trajectory.pieces == ["ballistic"]
+    touch = min(r.trajectory.changes, key=lambda c: abs(c.time_s))
+    assert touch.kind == "touch" and touch.key == "det_003"
 
 
 def test_candidates_on_the_trackers_bridged_points_count_as_detections(monkeypatch):

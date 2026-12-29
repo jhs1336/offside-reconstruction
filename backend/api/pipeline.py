@@ -243,6 +243,9 @@ def _places(store: IncidentStore, incident_id: str, camera: PipelineStage, track
     if record is None:
         return PipelineStage(id="places", state="missing")
     current = record.tracks_created_at == tracks.made_at and record.camera_track_created_at == camera.made_at
+    if current and not record.jumps_by_gravity:
+        return PipelineStage(id="places", state="outdated", made_at=record.created_at,
+                             reason="Players in the air are found better now.")
     return PipelineStage(id="places", state="done" if current else "outdated", made_at=record.created_at,
                          reason=None if current else "The players or the camera were followed again since.")
 

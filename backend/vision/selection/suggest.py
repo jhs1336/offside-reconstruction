@@ -5,7 +5,9 @@ Order, each step taking what the user fixed as given (``Fixed``):
 1. **Passer**: the player (with a team) nearest the ball, if within
    ``passer_radius_m``. The incident frame is the moment the ball is
    played, so the passer's foot is at the ball; ground positions are the
-   midpoint of the feet, so a reach of a metre or so is normal. When an
+   midpoint of the feet, so a reach of a metre or so is normal. Nobody that
+   near: whoever the ball is on in the picture (``on``), within twice that (from
+   a low camera, 30 cm of the ball's height is two metres of its place). When an
    opponent is as near as can be told (``passer_tie_m``, and for a ball in
    the air what its height leaves open of its place: a header or a
    tackle both go for), a few centimetres must not decide who attacks: the
@@ -167,8 +169,9 @@ def _attacker_of(nearest: ScenePerson, rival: ScenePerson, eligible: Sequence[Sc
 
 def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, fixed: Fixed = Fixed(),
             settings: SelectionSettings = SelectionSettings(), pitch: PitchKnowledge | None = None,
-            ball_sigma_m: float = 0.0) -> Suggestion:
-    """``ball_sigma_m``: one sigma of the ball's place on the pitch from its height."""
+            ball_sigma_m: float = 0.0, on: str | None = None) -> Suggestion:
+    """``ball_sigma_m``: one sigma of the ball's place on the pitch from its height;
+    ``on``: the person it is on in the picture."""
     eligible = [p for p in people if p.class_name in ELIGIBLE_CLASSES]
     by_key = {p.key: p for p in people}
     warnings: list[str] = []
@@ -203,6 +206,9 @@ def suggest(people: Sequence[ScenePerson], ball: Point2 | None, length: float, f
                             "and their team stands farther from the goal")
                     warnings.append(f"{taken.key} and {other.key} are about as near the ball: {taken.key} is taken to "
                                     "play it. Check it, as it decides which team attacks.")
+            elif (seen := next((p for p in candidates if p.key == on), None)) is not None and (
+                    _distance(seen.pitch_m, ball) <= 2 * settings.passer_radius_m):
+                passer, passer_reason = seen.key, f"the ball is on them in the picture ({_distance(seen.pitch_m, ball):.1f} m from it)"
             else:
                 warnings.append(f"No player is within {settings.passer_radius_m:.0f} m of the ball "
                                 f"(nearest: {nearest.key}, {d:.1f} m); choose the passer.")

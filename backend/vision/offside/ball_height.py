@@ -72,10 +72,12 @@ class FootReading:
 
 def ground_sigma(reading: BallReconstruction) -> float:
     path = reading.trajectory
+    # What it may be instead, by its chance: a ball that may well be a metre up is.
+    other = math.sqrt(sum(a.probability * (a.height_m - BALL_RADIUS_M) ** 2 for a in reading.alternatives))
     if path is not None and path.rms_px <= MAX_RMS_PX and -path.flight_evidence >= ROLLING_BIC:
-        return GROUND_SIGMA_M["rolling"]
+        return math.hypot(GROUND_SIGMA_M["rolling"], other)
     on_someone = any(h.kind == "contact" for h in reading.hypotheses)
-    return GROUND_SIGMA_M["player" if on_someone else "alone"]
+    return math.hypot(GROUND_SIGMA_M["player" if on_someone else "alone"], other)
 
 
 def _nearest(camera: np.ndarray, ray: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, np.ndarray]:

@@ -95,7 +95,7 @@ export function OffsideStep({ work }: StepProps) {
               <Table label="Every reading of its height" rows={read.hypotheses} keyOf={(h) => h.kind} columns={[{ head: 'From', cell: (h) => words(h.kind) }, { head: 'Height', right: true, cell: (h) => `${m(h.height_m)}${within(h.sigma_m)}` }, { head: '', long: true, cell: (h) => h.detail }, { head: '', right: true, cell: (h) => (h.height_m === null ? null : <Button disabled={work.people.busy} tip="Set by hand to this. It is undone in Players" onClick={() => void work.people.change(() => setBall(work.id, { height_m: h.height_m! }))}>Use</Button>) }]} />
             </>
           ) : null}
-          {t !== null ? <><h3>Its path</h3><Facts rows={[['It', `${t.model}${t.pieces.length > 1 ? ` (${t.pieces.join(', then ')})` : ''}`], ['Speed', `${t.speed_m_s.toFixed(1)} m/s`], ['Frames', `${t.frames[0]} to ${t.frames[1]}, ${t.observations} found, ${t.outliers} left out`], ['Fits to', `${px(t.rms_px)} RMS`], ['For flight', num(t.flight_evidence, 1)]]} /></> : null}
+          {t !== null ? <><h3>Its path</h3><Facts rows={[['It', `${t.model}${t.pieces.length > 1 ? ` (${t.pieces.join(', then ')})` : ''}`], ['Changes', t.changes?.map((c) => `${c.kind}${c.part === null ? '' : `, ${work.say(c.key ?? '')}’s ${c.part}`} at ${c.time_s.toFixed(2)} s`).join('; ') || '–'], ['Off the pitch', read?.off_pitch == null ? '–' : `${Math.round(read.off_pitch * 100)}%`], ['Speed', `${t.speed_m_s.toFixed(1)} m/s`], ['Frames', `${t.frames[0]} to ${t.frames[1]}, ${t.observations} found, ${t.outliers} left out`], ['Fits to', `${px(t.rms_px)} RMS`], ['For flight', num(t.flight_evidence, 1)]]} /></> : null}
           <Notes of={[...(read?.notes ?? []), ...(ball?.notes ?? [])]} />
         </Section>
       </Column>

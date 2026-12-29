@@ -18,16 +18,12 @@ more than ``lifted_m`` up is lifted: its horizontal position is then its
 ray at the path's depth, not where its ray meets the pitch, and its world
 position (``FootPosition.world_m``) is that point at its height.
 
-**Jumps.** A person is airborne in a run of frames in which every seen
-foot is at least ``airborne_m`` up, lasting at least ``airborne_min_s``,
-with at least one frame showing both feet. Frames where other people
-overlap the lower half of the box (``crowded_max``) are no evidence either
-way: the feet found there may be someone else's. In the air nothing pushes a
-person sideways, so their horizontal ground projection moves in a straight
-line at constant speed from where they took off to where they landed: it
-is interpolated between the path's last point before the jump and its
-first after it, and the feet's heights are measured over that line. Only
-with the full camera: a homography alone has no heights to trust.
+**Jumps** are found by gravity, from the whole body (``flights``), and only with
+the full camera: a homography alone has no heights to trust. In the air nothing
+pushes a person sideways, so their horizontal ground projection moves in a
+straight line at constant speed from where they took off to where they landed: it
+is interpolated between the path's last point before the jump and its first after
+it, and the feet's heights are measured over that line.
 
 **Hidden feet.** A frame without feet takes the ground position
 interpolated between the nearest frames with feet before and after
@@ -44,7 +40,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-GRAVITY = 9.81
+from .flights import DEFAULT_FLIGHTS, FlightSettings
 
 
 @dataclass(frozen=True)
@@ -65,22 +61,8 @@ class TemporalSettings:
     path_outlier_sigma: float = 1.5
     #: A foot this far up is lifted (m).
     lifted_m: float = 0.15
-    #: Every seen foot this far up, for this long: airborne.
-    airborne_m: float = 0.2
-    airborne_min_s: float = 0.16
-    #: A jump starts and ends where the lower foot is back below this (m):
-    #: the run above ``airborne_m`` is grown outward to it, so that take-off
-    #: and landing are the last and first frames on the ground.
-    airborne_edge_m: float = 0.06
-    #: In the air the whole body rises, not just the feet: the hips and
-    #: shoulders must be this far above their usual height in the track (m).
-    body_rise_m: float = 0.3
-    #: Frames where other people cover more than this share of the lower
-    #: half of the box are no evidence of a jump (1: no limit).
-    crowded_max: float = 1.0
-    #: A jump's lower foot cannot rise much above what a ballistic flight of
-    #: its length lifts the body (``g T^2 / 8``) plus a tuck of the legs.
-    tuck_m: float = 0.35
+    #: How jumps are told from running and crouching.
+    flights: FlightSettings = DEFAULT_FLIGHTS
 
     def info(self) -> dict:
         return asdict(self)
@@ -189,52 +171,3 @@ def away_from_camera(points: np.ndarray, camera_ground: np.ndarray | None) -> np
     n = np.linalg.norm(d, axis=-1, keepdims=True)
     with np.errstate(invalid="ignore", divide="ignore"):
         return d / n
-
-
-# --- jumps ---------------------------------------------------------------------------
-
-
-def airborne_spans(times: np.ndarray, low: np.ndarray, both: np.ndarray,
-                   settings: TemporalSettings = DEFAULT_TEMPORAL, rise: np.ndarray | None = None
-                   ) -> list[tuple[int, int]]:
-    """Runs of frames ``(first, last)`` (inclusive) in the air: ``low`` is the
-    lowest seen foot's height per frame (``nan`` with no foot seen) and
-    ``both`` whether both feet were seen. Frames without feet inside a run
-    join it; a run must touch a grounded frame on each side, so that the
-    take-off and landing are known. ``rise``, when given, is how far the
-    body (hips, shoulders) is above its usual height per frame: a frame is
-    up only if the body rose ``body_rise_m`` too (feet found wrongly, on
-    someone else or in a blur, do not lift the body)."""
-    times = np.asarray(times, np.float64)
-    up = np.where(np.isfinite(low), low >= settings.airborne_m, False)
-    if rise is not None and settings.body_rise_m > 0:
-        up &= np.where(np.isfinite(rise), rise >= settings.body_rise_m, False)
-    ground = np.isfinite(low) & (low < settings.airborne_edge_m)
-    spans = []
-    i, n = 0, len(times)
-    step = float(np.median(np.diff(times))) if n > 1 else 0.0
-    while i < n:
-        if not up[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and (up[j + 1] or (not np.isfinite(low[j + 1]) and j + 2 < n and up[j + 2])):
-            j += 1
-        core = (i, j)
-        # Grow out to the frames where the feet are (nearly) back down.
-        while i > 0 and (not np.isfinite(low[i - 1]) or low[i - 1] >= settings.airborne_edge_m) and i - 1 > 0:
-            i -= 1
-        while j + 1 < n - 1 and (not np.isfinite(low[j + 1]) or low[j + 1] >= settings.airborne_edge_m):
-            j += 1
-        before = np.flatnonzero(ground[:i])
-        after = np.flatnonzero(ground[j + 1:])
-        if before.size and after.size:
-            t0, t1 = times[before[-1]], times[j + 1 + after[0]]
-            flight = t1 - t0
-            peak = np.nanmax(low[core[0]:core[1] + 1])
-            if (times[core[1]] - times[core[0]] + step >= settings.airborne_min_s - 1e-9
-                    and both[core[0]:core[1] + 1].any()
-                    and peak <= GRAVITY * flight ** 2 / 8 + settings.tuck_m):
-                spans.append((i, j))
-        i = j + 1
-    return spans

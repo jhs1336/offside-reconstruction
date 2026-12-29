@@ -116,6 +116,12 @@ class GroundPosition(_Model):
     airborne: bool | None = None
     #: The lower foot's height above the pitch while airborne (m).
     airborne_height_m: float | None = None
+    #: The chance that they are off the ground, when it is not negligible, and how
+    #: much further from the camera a person in the air looks than they are (pitch
+    #: metres): where ``pitch_m`` would be off by if ``airborne`` is wrong. The
+    #: covariance has it in already.
+    airborne_probability: float | None = None
+    airborne_shift_m: Point2 | None = None
     notes: list[str] = []
 
 

@@ -18,9 +18,10 @@ centimetres along the view. Instead:
    when the calibration has one, the homography and image scale when not);
 5. ``models``: the stored result, with each position's covariance;
 6. ``temporal`` and ``track``: along a track, hidden feet filled from the
-   frames around them, lifted feet found and measured, and jumps found:
-   while airborne the horizontal ground projection is kept apart from the
-   feet, which are above it.
+   frames around them, and lifted feet found and measured;
+7. ``flights``: jumps, from the whole body's movement under gravity, with the
+   chance of each: while airborne the horizontal ground projection is kept apart
+   from the feet, which are above it.
 
 Measured on SoccerNet GSR in docs/experiments/ground-positions.md.
 
@@ -28,6 +29,7 @@ Command line: ``python -m backend.vision.ground_positions IMAGE --calibration CA
 """
 
 from .contact import DEFAULT_CONTACT, FALLBACKS, MEASURED_ERRORS, ContactSettings, MethodError, frame_position
+from .flights import DEFAULT_FLIGHTS, FlightSettings, covered, over_someone
 from .frame import locate_frame, people_of, pose_models
 from .models import (
     AirborneSpan,
@@ -49,6 +51,7 @@ from .track import TrackInput, TrackResult, crowding, locate_track, locate_track
 
 __all__ = [
     "DEFAULT_CONTACT",
+    "DEFAULT_FLIGHTS",
     "DEFAULT_NETWORK",
     "DEFAULT_TEMPORAL",
     "FALLBACKS",
@@ -56,6 +59,7 @@ __all__ = [
     "NETWORKS",
     "AirborneSpan",
     "ContactSettings",
+    "FlightSettings",
     "FootPosition",
     "FrameGroundPositions",
     "GroundMethod",
@@ -73,11 +77,13 @@ __all__ = [
     "TrackInput",
     "TrackResult",
     "contact_for",
+    "covered",
     "crowding",
     "frame_position",
     "locate_frame",
     "locate_track",
     "locate_tracks",
+    "over_someone",
     "people_of",
     "pose_models",
     "pose_network",

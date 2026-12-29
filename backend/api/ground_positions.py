@@ -38,15 +38,16 @@ from backend.vision.ground_positions import (
     TrackGroundPositions,
     TrackInput,
     contact_for,
-    crowding,
+    covered,
     locate_frame,
     locate_tracks,
+    over_someone,
     pose_network,
     temporal_for,
     to_models,
 )
 from backend.vision.ground_positions.models import ContactSettingsInfo
-from backend.vision.ground_positions.skeleton import BOTH_FEET
+from backend.vision.ground_positions.skeleton import BOTH_FEET, KEYPOINTS
 
 from .automatic_calibration import read_frame
 from .cached_models import CachedKeypoints, keypoint_network_key
@@ -261,19 +262,24 @@ def track_positions(tracks: PlayerTrackRecord, poses: TrackPoseRecord, camera: C
         frame = camera.frame(f.frame_index) if camera.status == "ok" else None
         projectors[f.frame_index] = GroundProjector.of_camera(camera_at(camera, frame)) if frame else None
     inputs = []
-    crowded: dict[tuple[int, int], float] = {}
+    hidden: dict[tuple[int, int], np.ndarray] = {}
+    mixed: dict[tuple[int, int], bool] = {}
     by_frame: dict[int, list] = {}
     for o in tracks.result.observations:
         by_frame.setdefault(o.frame_index, []).append(o)
     for frame_index, seen in by_frame.items():
-        shares = crowding(np.array([o.detection.box.as_list() for o in seen], np.float64))
-        crowded.update({(o.track_id, frame_index): float(c) for o, c in zip(seen, shares)})
+        # Theirs may be the points of whoever stands in front of them.
+        boxes = np.array([o.detection.box.as_list() for o in seen], np.float64)
+        theirs = [points.get((o.track_id, frame_index)) for o in seen]
+        theirs = np.array([np.zeros((len(KEYPOINTS), 3)) if p is None else p for p in theirs])
+        hidden.update({(o.track_id, frame_index): h for o, h in zip(seen, covered(boxes, theirs))})
+        mixed.update({(o.track_id, frame_index): bool(m) for o, m in zip(seen, over_someone(boxes, theirs))})
     for o in tracks.result.observations:
         inputs.append(TrackInput(
             track_id=o.track_id, frame_index=o.frame_index, time_s=o.time_s,
             box=np.array(o.detection.box.as_list(), np.float64), points=points.get((o.track_id, o.frame_index)),
             projector=projectors.get(o.frame_index), key=o.detection.id,
-            crowded=crowded[(o.track_id, o.frame_index)]))
+            hidden=hidden[(o.track_id, o.frame_index)], mixed=mixed[(o.track_id, o.frame_index)]))
     contact, temporal = contact_for(poses.pose_model), temporal_for(poses.pose_model)
     results = locate_tracks(inputs, contact, temporal)
     positions, jumps = to_models(results)
@@ -333,5 +339,5 @@ def track_ground_positions(incident_id: str, request: Request) -> TrackGroundSta
             return TrackGroundStatus(state="unavailable", reason="Track the camera first.")
         return TrackGroundStatus(state="none")
     current = (tracks is not None and camera is not None and record.tracks_created_at == tracks.created_at
-               and record.camera_track_created_at == camera.created_at)
+               and record.camera_track_created_at == camera.created_at and record.jumps_by_gravity)
     return TrackGroundStatus(state="current" if current else "stale", record=record)

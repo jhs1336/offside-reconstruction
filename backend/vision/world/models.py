@@ -366,27 +366,47 @@ class BallPathPoint(_Model):
     error_px: float | None = None
 
 
+class BallChange(_Model):
+    """Where the ball's path changes: a bounce, or a touch and whose."""
+
+    #: Seconds from the incident frame.
+    time_s: float
+    kind: Literal["bounce", "touch"]
+    #: Who touches it and with what, when somebody is there.
+    key: str | None = None
+    part: str | None = None
+
+
+class BallAlternative(_Model):
+    """Another height the ball's path may have, and its chance."""
+
+    height_m: float
+    sigma_m: float
+    probability: float
+
+
 class BallTrajectory(_Model):
     """A path fitted to the ball's detections in neighbouring frames, each
     through its own frame's camera (the camera track)."""
 
     #: ``ballistic`` when any piece flies.
     model: Literal["rolling", "ballistic"]
-    #: The pieces, before and after the break (one: no break). ``rolling``:
-    #: on the pitch, with a constant horizontal acceleration (friction,
-    #: drag); ``ballistic``: free flight, gravity down and a constant
-    #: horizontal acceleration (drag). The position is continuous across
-    #: the break.
+    #: The pieces, in order, joined where they change (``changes``, one fewer).
+    #: ``rolling``: on the pitch, slowed by friction and the air; ``ballistic``:
+    #: free flight, under gravity and air drag.
     pieces: list[Literal["rolling", "ballistic"]]
-    #: When the path breaks (the ball is played), seconds from the incident frame.
+    changes: list[BallChange] = []
+    #: The change nearest the incident frame (the ball is played), seconds from it.
     break_s: float | None = None
     frames: tuple[int, int]
     observations: int
     #: Root mean square reprojection error over the detections kept (px).
     rms_px: float
-    #: Detections more than 4 sigma off the fit (left out of ``rms_px``).
+    #: Detections off the path (more than 6 px; left out of ``rms_px``).
     outliers: int
-    #: BIC of the rolling fit minus the ballistic one: positive favours flight.
+    #: Twice the log odds that the ball is off the pitch at the incident frame, over
+    #: every path that fits (on the scale of a difference of BIC): positive favours
+    #: the air.
     flight_evidence: float
     #: The fitted centre at the incident frame, its velocity and speed.
     position_m: Vector3
@@ -407,6 +427,10 @@ class BallReconstruction(_Model):
     automatic_state: BallState
     automatic_height_m: float
     automatic_sigma_m: float | None = None
+    #: The chance that it is off the pitch, over every path that fits its detections
+    #: (``None``: no path), and the heights that stay possible beside the one given.
+    off_pitch: float | None = None
+    alternatives: list[BallAlternative] = []
     hypotheses: list[BallHypothesis] = []
     trajectory: BallTrajectory | None = None
     notes: list[str] = []

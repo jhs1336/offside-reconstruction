@@ -86,6 +86,15 @@ def test_a_ball_two_opponents_go_for_is_played_by_the_side_that_attacks() -> Non
     assert suggest(level, BALL, L).passer == "p" and suggest(level, BALL, L).contested == ("p", "q")
 
 
+def test_a_ball_on_a_player_in_the_picture_is_theirs_though_it_lands_beyond_them() -> None:
+    beyond = (63.0, 34.0)  # half a metre past the radius: a few cm of the ball's height
+    assert suggest(PEOPLE, beyond, L).passer is None
+    s = suggest(PEOPLE, beyond, L, on="pass")
+    assert s.passer == "pass" and "in the picture" in s.roles["pass"][1]
+    assert suggest(PEOPLE, (66.0, 34.0), L, on="pass").passer is None  # too far for that
+    assert suggest(PEOPLE, BALL, L, on="a_own").passer == "pass"  # the nearest still comes first
+
+
 def test_the_ball_is_the_line_when_it_is_nearer_the_goal() -> None:
     people = [p for p in PEOPLE if p.key != "pass"] + [person("pass", 93.5, team=0)]
     s = suggest(people, (94.0, 34.0), L)

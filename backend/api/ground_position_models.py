@@ -94,6 +94,12 @@ class TrackGroundRecord(_Model):
     camera_track_created_at: datetime
     result: TrackGroundPositions
 
+    @property
+    def jumps_by_gravity(self) -> bool:
+        """Whether who is in the air was read from gravity (``flights``). Older
+        records read it from the feet alone, and missed about four in ten."""
+        return "flights" in (self.result.settings.values.get("temporal") or {})
+
 
 class TrackGroundStatus(_Model):
     """``none``: never estimated. ``current``: of the saved tracks and camera

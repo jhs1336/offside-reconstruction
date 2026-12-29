@@ -48,7 +48,6 @@ from backend.vision.world.ball import (
     BallContact,
     BallInputs,
     BallObservation,
-    fit_trajectory,
     observations_from_track,
     reconstruct_ball,
     size_depth_m,
@@ -251,15 +250,20 @@ def incidents() -> dict:
             g = image_to_world_at_height(o.camera, np.array([o.image]), BALL_RADIUS_M)[0]
             if np.isfinite(g).all():
                 ratios.append(size_depth_m(o.camera, o.size_px) / float(o.camera.rotation[2] @ (g - o.camera.centre)))
-        result = fit_trajectory(obs)
-        if isinstance(result, str):
-            out[name] = {"fitted": False, "reason": result}
+        seen, frame = track.at(fi), camera.frame(fi)
+        if seen is None or frame is None:
+            out[name] = {"fitted": False, "reason": "no ball or no camera at the incident frame"}
             continue
-        out[name] = {"fitted": True, "detections": len(result.observations), "noise_scale": round(result.scale, 3),
-                     "flight_evidence": round(result.evidence, 1),
-                     "paths": [{"path": f.path.label, "break_s": round(f.path.t_break, 3), "bic": round(f.bic, 1),
-                                "rms_px": round(f.rms_px, 2), "height_m": round(f.height(), 3),
-                                "sigma_m": round(f.height_sigma(), 3)} for f in result.fits]}
+        # Without the players: what the path alone says.
+        got = reconstruct_ball(BallInputs(image=(seen.x, seen.y), camera=camera_at(camera, frame), size_px=None,
+                                          observations=tuple(obs)))
+        if got.trajectory is None:
+            out[name] = {"fitted": False, "reason": "; ".join(got.notes)}
+            continue
+        path = got.trajectory
+        out[name] = {"fitted": True, "detections": path.observations, "outliers": path.outliers, "rms_px": path.rms_px,
+                     "pieces": path.pieces, "changes": [(c.kind, c.time_s) for c in path.changes], "off_pitch": got.off_pitch,
+                     "height_m": got.automatic_height_m, "sigma_m": got.automatic_sigma_m}
     lr = np.log(np.array(ratios))
     size = {"detections": len(ratios), "median_ratio": round(float(np.exp(np.median(lr))), 4),
             "robust_log_sigma": round(float(1.4826 * np.median(np.abs(lr - np.median(lr)))), 4)}
@@ -282,9 +286,8 @@ def main(args) -> int:
             if not r["fitted"]:
                 print(f"{name[:8]}  not fitted: {r['reason']}")
                 continue
-            best = r["paths"][0]
-            print(f"{name[:8]}  {r['detections']} detections, noise x{r['noise_scale']}, flight evidence "
-                  f"{r['flight_evidence']}: best {best['path']} ({best['rms_px']} px), h {best['height_m']} m")
+            print(f"{name[:8]}  {r['detections']} detections, {r['outliers']} off the path ({r['rms_px']} px): off the pitch "
+                  f"{r['off_pitch']}, h {r['height_m']} +- {r['sigma_m']} m, {' / '.join(r['pieces'])}")
         print("size distance / pitch distance:", result["size_vs_pitch_distance"])
     if args.report:
         Path(args.report).write_text(json.dumps(result, indent=1, default=float))

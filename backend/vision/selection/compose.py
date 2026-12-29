@@ -65,15 +65,17 @@ def compose(people: Sequence[ScenePerson], dimensions: PitchDimensions, *, ball:
     not_passer = frozenset(k for k, r in roles.items() if r != "passer")
     ball_at = ball.pitch_m if ball is not None else None
     ball_sigma = _place_sigma(ball, camera)
+    readings = ball.reconstruction.hypotheses if ball is not None and ball.reconstruction is not None else []
+    on = next((h.key for h in readings if h.kind == "contact"), None)
     length = dimensions.length
 
     final = suggest(people, ball_at, length, Fixed(corrections.team, corrections.direction, passer, not_passer),
-                    settings, pitch, ball_sigma)
+                    settings, pitch, ball_sigma, on)
     # What the system says of the attack, and of each corrected person's
     # role, without that correction.
-    free = suggest(people, ball_at, length, Fixed(None, None, passer, not_passer), settings, pitch, ball_sigma)
+    free = suggest(people, ball_at, length, Fixed(None, None, passer, not_passer), settings, pitch, ball_sigma, on)
     base = final if passer is None else suggest(
-        people, ball_at, length, Fixed(corrections.team, corrections.direction, None, not_passer), settings, pitch, ball_sigma)
+        people, ball_at, length, Fixed(corrections.team, corrections.direction, None, not_passer), settings, pitch, ball_sigma, on)
 
     members = []
     for p in people:

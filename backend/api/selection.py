@@ -86,9 +86,11 @@ from backend.vision.selection import (
     compose,
 )
 from backend.vision.teams import TeamClassification, TrackTeam, numbered_otherwise, settle_teams
-from backend.vision.world.ball import BallInputs, contact_from, observations_from_track, reconstruct_ball
+from backend.vision.world.ball import BallContact, BallInputs, contact_from, observations_from_track, path_of, reconstruct_ball
+from backend.vision.world.ball_path import PathReading
 from backend.vision.world.models import BALL_RADIUS_M, BallReconstruction
 
+from .ball_meetings import along_tracks, at_incident
 from .ball_tracking_models import BallTrackRecord
 from .body_windows import CAMERA_AGREEMENT_PX, MATCH_IOU, camera_disagreement, mapping_disagreement, track_mismatch
 from .calibration_models import CalibrationRecord
@@ -505,6 +507,14 @@ def _ready(store: IncidentStore, incident_id: str) -> Context:
     return ctx
 
 
+def maybe_in_the_air(covariance, tracked: GroundPosition) -> tuple[tuple, float]:
+    """A ground position's covariance and worst error with the chance that its
+    person is off the pitch, and stands nearer than their feet look."""
+    p, v = tracked.airborne_probability, np.asarray(tracked.airborne_shift_m, np.float64)
+    c = np.asarray(covariance, np.float64) + p * (1 - p) * np.outer(v, v)
+    return tuple(tuple(float(x) for x in row) for row in c), float(np.sqrt(np.linalg.eigvalsh(c).max()))
+
+
 def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
     warnings: list[str] = []
     positions = grounds_of(ctx)
@@ -526,6 +536,9 @@ def _scene_people(ctx: Context) -> tuple[list[ScenePerson], list[str]]:
         if g is not None:
             image, pitch, method, sigma = g.image, g.pitch_m, g.method, g.uncertainty_m
             covariance = g.covariance_m2
+            if t is not None and t is not g and not t.airborne and t.airborne_probability is not None and covariance is not None:
+                # Not taken to be in the air, but they may be: the frame's feet cannot tell.
+                covariance, sigma = maybe_in_the_air(covariance, t)
         else:
             covariance = None
             image, method, sigma = d.box.bottom_centre, "box", None
@@ -595,6 +608,8 @@ def _added_people(ctx: Context) -> dict[str, PlacedPerson]:
 
 
 _RECONSTRUCTIONS: dict[tuple, BallReconstruction] = {}
+#: The ball's path by what it is read from: the user's height does not change it.
+_PATHS: dict[tuple, PathReading | str] = {}
 
 
 def _ball_reconstruction(ctx: Context, image, size_px: float | None, height_m: float | None = None,
@@ -627,16 +642,33 @@ def _ball_reconstruction(ctx: Context, image, size_px: float | None, height_m: f
         notes.append(ctx.track_note)
     else:
         notes.append("No ball track around the incident (Ball tracking): its path is not used.")
-    contact = contact_from(image, _scene_people(ctx)[0])
+    people = _scene_people(ctx)[0]
+    contact = contact_from(image, people)
+    # Which of their parts it is on says more than their box.
+    meetings = at_incident(camera, image, people, ctx.ground.result if ctx.ground is not None else None)
+    on = next((m for m in meetings if contact is not None and m.key == contact.key), meetings[0] if meetings else None)
+    if on is not None:
+        person = next(p for p in people if p.key == on.key)
+        contact = BallContact(key=on.key, pitch_m=tuple(person.pitch_m), sigma_m=person.uncertainty_m, part=on.part)
+    if obs and ctx.tracks is not None and ctx.track_poses is not None and ctx.track_positions is not None:
+        meetings += along_tracks(list(obs), ctx.tracks, ctx.track_poses, ctx.track_positions.result, tracks_of_people(ctx))
     key = (ctx.incident_id, ctx.calibration.updated_at, bt.created_at if bt else None,
            ctx.camera_track.created_at if ctx.camera_track else None, tuple(image), size_px, height_m, under,
-           contact)
+           contact, tuple(meetings))
     if key not in _RECONSTRUCTIONS:
         if len(_RECONSTRUCTIONS) > 64:
             _RECONSTRUCTIONS.clear()
-        _RECONSTRUCTIONS[key] = reconstruct_ball(BallInputs(
+        inputs = BallInputs(
             image=tuple(image), camera=camera, size_px=size_px, observations=obs, manual_height_m=height_m,
-            manual_under_pitch_m=under, notes=tuple(notes), contact=contact))
+            manual_under_pitch_m=under, notes=tuple(notes), contact=contact, meetings=tuple(meetings))
+        if obs:
+            of = (*key[:6], contact, tuple(meetings))
+            if of not in _PATHS:
+                if len(_PATHS) > 64:
+                    _PATHS.clear()
+                _PATHS[of] = path_of(inputs)
+            inputs = replace(inputs, path=_PATHS[of])
+        _RECONSTRUCTIONS[key] = reconstruct_ball(inputs)
     return _RECONSTRUCTIONS[key]
 
 

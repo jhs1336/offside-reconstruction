@@ -204,16 +204,26 @@ export interface BallPathPoint {
   readonly error_px: number | null;
 }
 
+/** Where the ball's path changes: a bounce, or a touch, whose and with what. */
+export interface BallChange {
+  readonly time_s: number;
+  readonly kind: 'bounce' | 'touch';
+  readonly key: string | null;
+  readonly part: string | null;
+}
+
 /** The ball's path fitted through its detections in neighbouring frames. */
 export interface BallTrajectory {
   readonly model: 'rolling' | 'ballistic';
   readonly pieces: readonly ('rolling' | 'ballistic')[];
+  /** Between the pieces, one fewer (absent in older records). */
+  readonly changes?: readonly BallChange[];
   readonly break_s: number | null;
   readonly frames: readonly [number, number];
   readonly observations: number;
   readonly rms_px: number;
   readonly outliers: number;
-  /** BIC of rolling minus flight: positive favours flight. */
+  /** Twice the log odds that it is off the pitch: positive favours the air. */
   readonly flight_evidence: number;
   readonly position_m: Vector3;
   readonly velocity_m_s: Vector3;
@@ -230,6 +240,9 @@ export interface BallReconstruction {
   readonly automatic_state: BallState;
   readonly automatic_height_m: number;
   readonly automatic_sigma_m: number | null;
+  /** The chance that it is off the pitch, and the other heights it may have. */
+  readonly off_pitch?: number | null;
+  readonly alternatives?: readonly { readonly height_m: number; readonly sigma_m: number; readonly probability: number }[];
   readonly hypotheses: readonly BallHypothesis[];
   readonly trajectory: BallTrajectory | null;
   readonly notes: readonly string[];
