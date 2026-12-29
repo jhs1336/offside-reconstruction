@@ -334,7 +334,11 @@ The app asks the backend to load the model in the background when it opens; that
 
 Design, tuning, results and the correction method are in [`docs/experiments/hybrid-pitch-calibration.md`](./docs/experiments/hybrid-pitch-calibration.md).
 
-When the incident frame's own fit is rated low or fails and the incident has a [camera track](./docs/experiments/camera-tracking.md), the frame is fitted again starting from where the track puts the pitch. The result is used only when that start wins on the frame's own painted lines, and is labelled "Started from the camera track". On SoccerNet GSR's held-out clips this took such frames from 58% to 74% within 10 px (worst marking), with no frame made worse that was not already wrong by thousands of pixels. See [`docs/experiments/track-start.md`](./docs/experiments/track-start.md).
+When the incident frame's own fit is rated low or fails and the incident has a [camera track](./docs/experiments/camera-tracking.md), it takes its calibration from the track, whose camera is fitted to the painted lines of the whole shot. On SoccerNet GSR's held-out clips this took such frames from 61% to 87% within 10 px (worst marking), and every one got a calibration. See [`docs/experiments/shot-lines.md`](./docs/experiments/shot-lines.md). With your own corrections the frame is instead [fitted again starting from the track](./docs/experiments/track-start.md).
+
+After any other automatic calibration the app compares it with where the frames around it alone put the pitch, and asks you to check the drawn lines when some marking is more than 10 px apart. That is a hint, not a safety net: see [`docs/experiments/second-opinion.md`](./docs/experiments/second-opinion.md).
+
+Automatic calibration does not work on Veo-style footage yet. [`docs/veo-calibration-options.md`](./docs/veo-calibration-options.md) lists datasets and alternatives.
 
 ```powershell
 # Calibrate frames: writes <name>.hybrid.png (template over the frame, goal frames through the camera, the confidence) and, with --json, the full result

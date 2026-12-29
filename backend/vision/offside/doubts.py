@@ -28,6 +28,10 @@ Each doubt ``withholds``
                                   errors are within the ± as often as those of
                                   any other (97% of 37 frames). Not said once the
                                   user has confirmed the pitch
+``pitch_apart``        none       The frames around this one put the pitch
+                                  elsewhere. Measured: 44% of such pitches are
+                                  off by more than 10 px, against 7% of others.
+                                  Not said once the user has confirmed the pitch
 ``no_ball_height``     all or     Without a camera a ball in the air is put
                        beyond     where it is not
 ``attack_guessed``     all        Nobody is at the ball, so who attacks comes
@@ -106,6 +110,9 @@ _PITCH = {
     "low": Doubt(code="pitch_low", withholds="none", text=(
         "The pitch is uncertain in this frame. The ± allows for that, but check that the drawn lines sit on the painted "
         "ones.")),
+    "apart": Doubt(code="pitch_apart", withholds="none", text=(
+        "The frames around this one place the pitch a little differently. Check that the drawn lines sit on the painted "
+        "ones, also near the edges.")),
 }
 
 

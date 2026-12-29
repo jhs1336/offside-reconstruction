@@ -340,6 +340,28 @@ def pitch_confirmed(record: SelectionRecord | None, calibration: CalibrationReco
     return next((c.how for c in record.confirmed if c.what == "pitch" and c.of == calibration.updated_at), None)
 
 
+#: An automatic pitch with some marking further than this (px at 960 wide) from
+#: where the frames around it put it is asked about. Measured on 1,761 frames
+#: rated high or medium: this asks about 4% of the pitches that are right, and
+#: finds 28% of those that are off, but nearly all of them in one of the two
+#: sets (docs/experiments/second-opinion.md). No more than a hint.
+PITCH_APART_PX = 10.0
+
+
+def pitch_apart(store: IncidentStore, incident_id: str, calibration: CalibrationRecord | None) -> float | None:
+    """How far the frames around it disagree with an automatic pitch, when it
+    is more than they should. Nothing is said of one that rests on them, or on
+    the user's marks."""
+    automatic = calibration.automatic if calibration is not None else None
+    if automatic is None or automatic.hypothesis == "track" or automatic.corrections or automatic.line_corrections:
+        return None
+    record = _track_record(store, incident_id, CAMERA_TRACK_NAME, store.get_camera_track)
+    if record is None or record.calibration_updated_at != calibration.updated_at:
+        return None
+    apart = record.track.saved_apart_px
+    return apart if apart is not None and apart > PITCH_APART_PX else None
+
+
 def _track_record(store: IncidentStore, incident_id: str, name: str, read):
     """A tracking record, parsed once per version of its file: they are
     megabytes, and the selection is made again on every request."""

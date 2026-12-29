@@ -23,7 +23,10 @@ own camera:
 - **one fit for the shot** (``solve``): a fixed camera centre and, per
   frame, rotation, focal length (the zoom) and lens, through the keyframes
   and the flow, with smooth interpolation where the features are lost
-  (``interpolate``).
+  (``interpolate``);
+- **the painted lines of the whole shot** (``shot_lines``): the same camera
+  fitted to the line pixels of all keyframes at once, those too weak to be
+  calibrated alone included.
 
 :func:`track_incident` runs it (``pipeline``); the result is a
 :class:`~.models.CameraTrack`, and :func:`~.models.camera_at` or
@@ -55,6 +58,7 @@ from .models import (
     TrackKeyframe,
     camera_at,
     ground_start,
+    holds_firmly,
 )
 from .motion import MovementSettings, classify, image_motion, is_static
 from .pipeline import TrackingSettings, scan, track_clip, track_incident, track_shot, window
@@ -91,6 +95,7 @@ __all__ = [
     "detect_boundaries",
     "graphics_mask",
     "ground_start",
+    "holds_firmly",
     "image_motion",
     "interpolate_poses",
     "is_static",

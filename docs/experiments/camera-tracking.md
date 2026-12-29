@@ -3,7 +3,7 @@
 **Date:** 2026-11-24
 **Scope:** Phase 5, steps 5–6: treat the camera's pan, tilt and zoom as time-varying through the shot around an incident, and detect shot changes. Before this, the incident frame's calibration was the only camera; a frame a second later, after a pan or a zoom, had none.
 **Code:** [`backend/vision/calibration/camera_tracking`](../../backend/vision/calibration/camera_tracking); API in [`backend/api/camera_tracking.py`](../../backend/api/camera_tracking.py); benchmark in [`backend/vision/evaluation/camera_tracking_benchmark.py`](../../backend/vision/evaluation/camera_tracking_benchmark.py).
-**Status:** implemented and tested. The app tracks the camera through the incident's shot on request and draws the pitch through each frame's camera. Analysis is restricted to **one continuous shot around the incident**. Following the camera across shot changes and handling more complex transitions are planned for later.
+**Status:** implemented and tested. Since 2026-12-28 the track is also [fitted to the painted lines of all its keyframes together](shot-lines.md); the results below are from before that. The app tracks the camera through the incident's shot on request and draws the pitch through each frame's camera. Analysis is restricted to **one continuous shot around the incident**. Following the camera across shot changes and handling more complex transitions are planned for later.
 
 ## Question
 

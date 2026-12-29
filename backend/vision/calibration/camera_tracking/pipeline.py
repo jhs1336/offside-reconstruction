@@ -17,6 +17,9 @@
    which for the others.
 6. **Solve** (``solve``): one camera centre for the shot and each frame's
    rotation, zoom and lens, fitted to the keyframes and the flow together.
+7. **Lines** (``shot_lines``): the same camera, fitted to the painted lines of
+   every keyframe at once, those too weak to be calibrated alone included.
+   When no keyframe is reliable, this is what the shot rests on.
 
 :func:`track_incident` does this for the incident's shot.
 :func:`track_clip` does it for every shot of a clip in turn, calibrating
@@ -30,9 +33,11 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..compare import marking_distances
 from ..models import PitchDimensions
 from .flow import FlowSettings, FlowTracker, PairMotion
 from .graphics import GraphicsSettings, graphics_mask
@@ -44,13 +49,19 @@ from .models import (
     MovementSummary,
     Shot,
     ShotBoundary,
+    LineFrame,
     TrackedFrame,
     TrackKeyframe,
+    TrackLines,
 )
 from .motion import MovementSettings, classify, is_static
+from .shot_lines import RescueSettings, ShotLines, ShotLinesSettings, fit_shot_lines, rescue_shot
 from .shots import ShotSettings, detect_boundaries, split_shots
 from .solve import Anchor, ShotSolution, SolveSettings, solve_shot
 from .source import WORKING_WIDTH, FrameSource, prepare
+
+if TYPE_CHECKING:
+    from ..hybrid_calibration.calibrator import PreparedFrame
 
 Progress = Callable[[str, int, int], None]
 
@@ -76,6 +87,9 @@ class TrackingSettings:
     movement: MovementSettings = field(default_factory=MovementSettings)
     keyframes: KeyframeSettings = field(default_factory=KeyframeSettings)
     solve: SolveSettings = field(default_factory=SolveSettings)
+    #: Fitting the shot's painted lines together; ``None``: not done.
+    lines: ShotLinesSettings | None = field(default_factory=ShotLinesSettings)
+    rescue: RescueSettings = field(default_factory=RescueSettings)
 
 
 @dataclass
@@ -175,6 +189,8 @@ def scan(source: FrameSource, first: int, last: int, settings: TrackingSettings 
 class _Calibrated:
     calibration: KeyframeCalibration | None
     reason: str
+    #: What the detectors found in the frame, when the calibrator says.
+    found: PreparedFrame | None = None
 
 
 def _calibrate(source: FrameSource, shot_first: int, positions: Sequence[int], reasons: dict[int, str],
@@ -185,9 +201,12 @@ def _calibrate(source: FrameSource, shot_first: int, positions: Sequence[int], r
     for start in range(0, len(positions), 4):
         chunk = list(positions[start:start + 4])
         images = [source.image(shot_first + t) for t in chunk]
-        results = calibrator(images, dims, fixed, position_m)
-        for t, r in zip(chunk, results):
-            out[t] = _Calibrated(r, reasons[t])
+        if hasattr(calibrator, "with_lines"):
+            results = calibrator.with_lines(images, dims, fixed, position_m)
+        else:
+            results = [(r, None) for r in calibrator(images, dims, fixed, position_m)]
+        for t, (r, found) in zip(chunk, results):
+            out[t] = _Calibrated(r, reasons[t], found)
         done[0] += len(chunk)
         _report(progress, "keyframes", min(done[0], total), total)
     return out
@@ -226,6 +245,7 @@ def _calibrate_keyframes(source: FrameSource, scan_: Scan, shot: Shot, anchor: i
                 return
 
     if saved is not None:
+        # Without its pixels: the user has settled this frame, and the network does not argue with them.
         results[anchor] = _Calibrated(saved, chosen.get(anchor, "incident"))
         dims = saved.dimensions
         if saved.camera is not None:
@@ -261,9 +281,11 @@ def _calibrate_keyframes(source: FrameSource, scan_: Scan, shot: Shot, anchor: i
 # --- assembling the track ---------------------------------------------------------
 
 
-def _sources(n: int, solution: ShotSolution) -> list[str]:
+def _sources(n: int, solution: ShotSolution, seen: set[int] = frozenset()) -> list[str]:
     """``keyframe`` / ``tracked`` / ``extrapolated`` / ``interpolated``
-    for each frame, from which keyframes its stretch of linked flow holds."""
+    for each frame, from which keyframes its stretch of linked flow holds.
+    Frames whose own lines hold the camera (``seen``) check the flow like
+    keyframes do."""
     comp = np.zeros(n, dtype=np.int64)
     for t in range(1, n):
         comp[t] = comp[t - 1] + (0 if solution.linked[t - 1] else 1)
@@ -273,7 +295,10 @@ def _sources(n: int, solution: ShotSolution) -> list[str]:
         if t in anchors:
             out.append("keyframe")
             continue
-        same = [a for a in anchors if comp[a] == comp[t]]
+        if t in seen:
+            out.append("tracked")
+            continue
+        same = [a for a in anchors | seen if comp[a] == comp[t]]
         left = any(a < t for a in same)
         right = any(a > t for a in same)
         out.append("tracked" if left and right else "extrapolated" if left or right else "interpolated")
@@ -291,7 +316,7 @@ def _round(m: np.ndarray, digits: int = 9) -> list[list[float]]:
 
 
 def _frames(scan_: Scan, shot: Shot, solution: ShotSolution, motion: list[FrameMotion],
-            settings: TrackingSettings) -> list[TrackedFrame]:
+            settings: TrackingSettings, seen: set[int] = frozenset()) -> list[TrackedFrame]:
     w, h = scan_.width, scan_.height
     p0 = scan_.position(shot.first_frame)
     n = shot.last_frame - shot.first_frame + 1
@@ -301,7 +326,7 @@ def _frames(scan_: Scan, shot: Shot, solution: ShotSolution, motion: list[FrameM
     tilt = np.array([c.tilt_deg for c in cams])
     log_f = np.log(solution.focals)
     pan_rate, tilt_rate, zoom_rate = _rates(pan, times), _rates(tilt, times), _rates(log_f, times)
-    kinds = _sources(n, solution)
+    kinds = _sources(n, solution, seen)
     out = []
     for t, cam in enumerate(cams):
         sr = solution.rotation_sigma[t]
@@ -342,6 +367,64 @@ def _movement(frames: list[TrackedFrame], motion: list[FrameMotion], static: boo
         max_zoom_rate_s=round(float(max(abs(f.zoom_rate_s) for f in frames)), 6),
         kinds=kinds,
     )
+
+
+#: A frame's own lines hold the camera when they lie on this many markings.
+SEEN_MARKINGS = 3
+#: A fit to the lines is kept when at least this share of the paint the
+#: network named lies on its marking. Below it the names are wrong, as on
+#: footage unlike what the network learned from (44% on the Veo clip; no
+#: validation clip was under 80%), and the keyframes alone are better.
+LINES_SUPPORT = 0.8
+RESCUED = ("No frame of this shot could be calibrated reliably on its own: the camera comes from fitting the painted "
+           "lines of all of them together. Check the pitch before relying on it.")
+
+
+def _named(frame: PreparedFrame, probability: float = 0.5) -> int:
+    """The line pixels the network gives a name."""
+    probs = frame.evidence.probs
+    return int((probs.max(axis=1) >= probability).sum()) if len(probs) else 0
+
+
+def _fit_lines(solution: ShotSolution | None, calibrated: dict[int, _Calibrated], anchors: list[Anchor],
+               motions: list[PairMotion | None], times: Sequence[float], dims: PitchDimensions | None, width: int,
+               height: int, settings: TrackingSettings, known_size: tuple[bool, bool]
+               ) -> tuple[ShotLines, list[Anchor], bool] | None:
+    """The shot fitted to its frames' lines: from the track, or, without one,
+    from the weak calibrations (``rescued``)."""
+    found = {t: c.found for t, c in calibrated.items() if c.found is not None}
+    if settings.lines is None or not found:
+        return None
+    n = len(times)
+    enough = LINES_SUPPORT * max(sum(_named(f) for f in found.values()), 1)
+    if solution is not None and dims is not None:
+        fitted = fit_shot_lines(solution, found, anchors, motions, dims, width, height, settings.solve,
+                                settings.lines, known_size)
+        return None if fitted is None or fitted.total_support < enough else (fitted, anchors, False)
+    weak = [Anchor(t, t, c.calibration) for t, c in calibrated.items() if c.calibration is not None]
+    got = rescue_shot(n, width, height, times, weak, found, motions, dims or PitchDimensions(), settings.solve,
+                      settings.lines, known_size, settings.rescue)
+    if got is None or got[0].total_support < enough:
+        return None
+    return *got, True
+
+
+def _apart_from_saved(saved: KeyframeCalibration, anchor: int, calibrated: dict[int, _Calibrated],
+                      anchors: list[Anchor], motions: list[PairMotion | None], times: Sequence[float],
+                      dims: PitchDimensions | None, width: int, height: int, settings: TrackingSettings) -> float | None:
+    """How far the saved calibration lies from where the other frames put the
+    pitch by themselves (``CameraTrack.saved_apart_px``): their keyframes and
+    lines, fitted without it. ``None`` when they cannot say."""
+    others = [a for a in anchors if a.t != anchor]
+    alone = solve_shot(len(times), width, height, times, others, motions, settings.solve) if others else None
+    got = None if alone is None else _fit_lines(alone, {t: c for t, c in calibrated.items() if t != anchor}, others,
+                                                motions, times, dims, width, height, settings, (True, True))
+    if got is None:
+        return None
+    camera = got[0].solution.camera(anchor, width, height)
+    apart = marking_distances(saved.homography, saved.lens_k, saved.dimensions, camera.ground_homography(), width,
+                              height, camera.lens_k, got[0].dimensions)
+    return round(float(min(apart.max(), 1e6)) * WORKING_WIDTH / width, 2) if len(apart) else None
 
 
 def track_shot(source: FrameSource, scan_: Scan, shot: Shot, anchor_index: int, calibrator: KeyframeCalibrator,
@@ -396,22 +479,40 @@ def track_shot(source: FrameSource, scan_: Scan, shot: Shot, anchor_index: int, 
                 disagreement_px=None if miss is None or not np.isfinite(miss) else round(float(miss), 3), note=note))
         return out
 
-    if not anchors:
+    solution = fitted = None
+    solve_ms = 0.0
+    rescued = False
+    keep = {anchor} if saved is not None else set()
+    # One call with no steps inside it: ``total`` 0 says so.
+    _report(progress, "solve", 0, 0)
+    tick = time.perf_counter()
+    if anchors:
+        solution = solve_shot(n, w, h, times, anchors, motions, settings.solve, keep)
+    if solution is not None or not anchors:
+        # A saved calibration was made for its pitch size: it is not fitted again.
+        known = (True, True) if saved is not None else getattr(calibrator, "known_size", (False, False))
+        got = _fit_lines(solution, calibrated, anchors, motions, times, dims, w, h, settings, known)
+        if got is not None:
+            fitted, anchors, rescued = got
+            solution, dims = fitted.solution, fitted.dimensions
+            if rescued:
+                solution.anchors = sorted(a.t for a in anchors)
+                warnings = [RESCUED]
+    apart = None
+    if fitted is not None and saved is not None and saved.lens_measured:
+        apart = _apart_from_saved(saved, anchor, calibrated, anchors, motions, times, dims, w, h, settings)
+    solve_ms = (time.perf_counter() - tick) * 1000
+    if not anchors and solution is None:
         return CameraTrack(status="failed", shot=shot, dimensions=dims, keyframes=keyframe_list(None),
                            warnings=warnings + ["No frame of this shot was calibrated reliably, so the camera cannot "
                                                 "be tracked. Calibrate the incident frame and save it, then try again."],
                            timings_ms={**scan_.timings_ms, "keyframes": round(keyframes_ms, 1)}, **base)
-    # One call with no steps inside it: ``total`` 0 says so.
-    _report(progress, "solve", 0, 0)
-    tick = time.perf_counter()
-    keep = {anchor} if saved is not None else set()
-    solution = solve_shot(n, w, h, times, anchors, motions, settings.solve, keep)
-    solve_ms = (time.perf_counter() - tick) * 1000
     if solution is None:
         return CameraTrack(status="failed", shot=shot, dimensions=dims, keyframes=keyframe_list(None),
                            warnings=warnings + ["No camera could be recovered from the keyframes."],
                            timings_ms={**scan_.timings_ms, "keyframes": round(keyframes_ms, 1)}, **base)
-    frames = _frames(scan_, shot, solution, motion, settings)
+    seen = set() if fitted is None else {t for t, s in fitted.support.items() if len(s.markings) >= SEEN_MARKINGS}
+    frames = _frames(scan_, shot, solution, motion, settings, seen)
     movement = _movement(frames, motion, static)
     warnings += _warnings(frames, solution, static, base["repeated_frames"], w, settings)
     return CameraTrack(
@@ -419,6 +520,12 @@ def track_shot(source: FrameSource, scan_: Scan, shot: Shot, anchor_index: int, 
         position_m=tuple(round(float(v), 4) for v in solution.centre),
         position_sigma_m=tuple(round(float(v), 4) for v in solution.centre_sigma),
         movement=movement, keyframes=keyframe_list(solution), frames=frames, warnings=warnings,
+        lines=None if fitted is None else TrackLines(rescued=rescued, frames=[
+            LineFrame(index=shot.first_frame + t, points=s.points, markings=len(s.markings),
+                      named=_named(calibrated[t].found),
+                      rms_px=None if s.rms_px is None else round(s.rms_px, 3))
+            for t, s in sorted(fitted.support.items())]),
+        saved_apart_px=apart,
         timings_ms={**scan_.timings_ms, "keyframes": round(keyframes_ms, 1), "solve": round(solve_ms, 1)}, **base)
 
 

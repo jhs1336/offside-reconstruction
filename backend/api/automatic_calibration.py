@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from backend.vision.calibration.validation import Detections
     from backend.vision.calibration.camera_tracking.keyframes import HybridKeyframes
     from backend.vision.calibration.hybrid_calibration import HybridCalibrator, PreparedFrame
+    from backend.vision.calibration.hybrid_calibration.calibrator import ShotView
 
 #: Frames whose detector output is kept for refitting.
 CACHE_SIZE = 8
@@ -217,6 +218,16 @@ class AutomaticCalibrationService:
             else:
                 self._classical.move_to_end(key)
             return found
+
+    def calibrate_from_shot(self, key: str, frame_path: Path, view: ShotView,
+                            line_filter: LineColourFilter | None = None) -> HybridCalibration:
+        """The frame's calibration as the camera fitted to the whole shot's
+        lines sees it (``hybrid_calibration.calibrator.hold_prepared``)."""
+        from backend.vision.calibration.hybrid_calibration.calibrator import hold_prepared
+
+        frame = self.prepare(key, frame_path, line_filter)
+        calibrator = self._load()
+        return hold_prepared(frame, view, calibrator.settings, calibrator.rules)
 
     def calibrate(self, key: str, frame_path: Path, dimensions: PitchDimensions,
                   corrections: Sequence[CalibrationPoint] = (), swap_ends: bool = False,

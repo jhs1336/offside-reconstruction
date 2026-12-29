@@ -96,7 +96,7 @@ function inTeams(work: Work): readonly Check[] {
     .filter((c, i) => i < MOST || c.key === work.current);
 }
 /** Asked by a doubt beside the answer already, with its own buttons. */
-const ASKS: Readonly<Record<string, Check['what']>> = { pitch_low: 'pitch', unseen_more: 'unseen', faint_ball: 'ball' };
+const ASKS: Readonly<Record<string, Check['what']>> = { pitch_low: 'pitch', pitch_apart: 'pitch', unseen_more: 'unseen', faint_ball: 'ball' };
 /** What could change the answer looked at, then what raises the score. */
 function inOffside(work: Work): readonly Check[] {
   const { quality, attacker: a, result } = work;

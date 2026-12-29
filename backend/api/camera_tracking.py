@@ -21,6 +21,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -31,12 +32,15 @@ from backend.vision.calibration.camera_tracking import (
     KeyframeSettings,
     ReaderFrames,
     TrackingSettings,
+    camera_at,
     ground_start,
+    holds_firmly,
     keyframe_from_mapping,
     track_incident,
 )
 from backend.vision.calibration.camera_tracking.draw import frame_overlay
 from backend.vision.calibration.camera_tracking.keyframes import KeyframeCalibrator
+from backend.vision.calibration.camera_tracking.models import CameraTrack, TrackedFrame
 from backend.vision.video import FrameNotFoundError
 
 from .automatic_calibration import AutomaticCalibrationUnavailable
@@ -57,6 +61,9 @@ from .jobs import JobCancelled
 from .model_use import ModelUse
 from .stage_cache import NO_CACHE, StageCache
 from .video_registry import VideoEntry, VideoNotFoundError, VideoRegistry
+
+if TYPE_CHECKING:
+    from backend.vision.calibration.hybrid_calibration.calibrator import ShotView
 
 router = APIRouter(tags=["camera tracking"])
 
@@ -180,11 +187,9 @@ def _stale(store: IncidentStore, record: CameraTrackRecord) -> bool:
     return calibration.updated_at != record.calibration_updated_at
 
 
-def incident_track_start(store: IncidentStore, incident: IncidentRecord, dims: PitchDimensions
-                         ) -> np.ndarray | None:
-    """Where the incident's camera track puts the pitch in the incident
-    frame (pitch to undistorted image, for ``dims``), as a start for
-    calibrating that frame; ``None`` unless the track can be trusted there:
+def _independent_track(store: IncidentStore, incident: IncidentRecord) -> tuple[CameraTrack, TrackedFrame] | None:
+    """The incident's camera track and its incident frame; ``None`` unless
+    the track can be trusted there as evidence of its own:
 
     - it is the latest track of this incident's video, and not stale (the
       saved calibration has not changed since);
@@ -205,7 +210,33 @@ def incident_track_start(store: IncidentStore, incident: IncidentRecord, dims: P
     anchor = next((k for k in track.keyframes if k.index == track.incident_frame), None)
     if anchor is not None and anchor.source == "saved":
         return None
-    return ground_start(track, frame, dims)
+    return track, frame
+
+
+def incident_track_start(store: IncidentStore, incident: IncidentRecord, dims: PitchDimensions
+                         ) -> np.ndarray | None:
+    """Where the incident's camera track puts the pitch in the incident
+    frame (pitch to undistorted image, for ``dims``), as a start for
+    calibrating that frame; ``None`` without a track to trust there
+    (``_independent_track``)."""
+    found = _independent_track(store, incident)
+    return None if found is None else ground_start(*found, dims)
+
+
+def incident_shot_view(store: IncidentStore, incident: IncidentRecord) -> ShotView | None:
+    """Where the camera fitted to the painted lines of the whole shot sees
+    the pitch in the incident frame; ``None`` without such a track, or when
+    it was not fitted to lines (one from before that was done)."""
+    from backend.vision.calibration.hybrid_calibration.calibrator import ShotView
+
+    found = _independent_track(store, incident)
+    if found is None or found[0].lines is None or found[0].dimensions is None:
+        return None
+    track, frame = found
+    camera = camera_at(track, frame)
+    spread = float(np.linalg.norm(track.position_sigma_m)) if track.position_sigma_m is not None else 1.0
+    return ShotView(camera.ground_homography(), camera.lens_k, track.dimensions, track.position_m, max(spread, 0.1),
+                    firm=holds_firmly(track, frame))
 
 
 @router.post("/api/incidents/{incident_id}/camera-track", status_code=status.HTTP_202_ACCEPTED,

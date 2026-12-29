@@ -314,6 +314,12 @@ class FakeAutomatic:
         self.start_names: list[str | None] = []
         #: The drawn line corrections each call was given: line ID and pitch z of its first end.
         self.lines: list[list[tuple[str, float]]] = []
+        #: What the camera fitted to the shot's lines was given as, per call.
+        self.views: list = []
+
+    def calibrate_from_shot(self, key, frame_path, view, line_filter=None) -> HybridCalibration:
+        self.views.append(view)
+        return self._fit(PitchDimensions(), []).model_copy(update={"hypothesis": "track", "confidence": "low"})
 
     def status(self) -> AutomaticCalibrationStatus:
         return AutomaticCalibrationStatus(available=self.available, model="fake.pt",
@@ -508,7 +514,7 @@ def test_save_refuses_a_failed_automatic_calibration(client: TestClient) -> None
 
 
 def _store_track(client: TestClient, incident: dict, anchor: str | None = None,
-                 calibration_updated_at=None) -> None:
+                 calibration_updated_at=None, lines=None, saved_apart_px=None) -> None:
     """A camera track of the incident in which ``CAMERA`` films the incident
     frame; ``anchor`` is the source of the incident frame's keyframe."""
     from datetime import datetime, timezone
@@ -523,7 +529,8 @@ def _store_track(client: TestClient, incident: dict, anchor: str | None = None,
                                                          reason="incident")]
     track = CameraTrack(status="ok", image_width=160, image_height=120, window=(0, 4), incident_frame=0,
                         dimensions=PitchDimensions(), position_m=tuple(CAMERA.centre), keyframes=keyframes,
-                        frames=[frame])
+                        frames=[frame], lines=lines, position_sigma_m=(0.1, 0.1, 0.1),
+                        saved_apart_px=saved_apart_px)
     video_id = incident["video"]["video_id"]
     client.app.state.incident_store.save_camera_track(CameraTrackRecord(  # type: ignore[attr-defined]
         incident_id=incident["id"], created_at=datetime.now(timezone.utc), video_id=video_id,
@@ -566,6 +573,68 @@ def test_a_low_rated_frame_starts_again_from_a_trusted_camera_track(client: Test
         fake.track_starts.clear()
         client.post(url, json=body)
         assert fake.track_starts == [None], (confidence, body)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_low_rated_frame_takes_the_camera_fitted_to_its_shots_lines(client: TestClient) -> None:
+    from backend.api.calibration import SHOT_NOTE
+    from backend.vision.calibration.camera_tracking.models import LineFrame, TrackLines
+
+    fake = _automatic(client, confidence="low")
+    incident = _incident(client)
+    url = f"/api/incidents/{incident['id']}/calibration/automatic"
+    _store_track(client, incident, lines=TrackLines(frames=[LineFrame(index=0, points=80, named=82, markings=4, rms_px=0.6)]))
+    held = client.post(url, json={}).json()
+    (view,), fake.views = fake.views, []
+    assert np.allclose(view.homography, CAMERA.ground_homography()) and view.centre == tuple(CAMERA.centre)
+    assert view.firm
+    assert held["hypothesis"] == "track" and held["warnings"] == [SHOT_NOTE] and fake.track_starts == [None]
+    saved = client.put(f"/api/incidents/{incident['id']}/calibration", json={"method": "automatic", "points": []})
+    assert saved.status_code == 200 and saved.json()["automatic"]["hypothesis"] == "track"
+
+    # The user's own marks are followed instead: the frame is fitted through them, from the track.
+    _store_track(client, incident, calibration_updated_at=saved.json()["updated_at"], lines=TrackLines(frames=[]))
+    fake.views.clear()
+    fake.track_starts.clear()
+    client.post(url, json={"points": _points(IDS[:1])})
+    assert fake.views == [] and len(fake.track_starts) == 2
+    # Nor is it asked when the frame does well alone.
+    fake.confidence = "medium"
+    client.post(url, json={})
+    assert fake.views == []
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_an_automatic_pitch_that_the_frames_around_put_elsewhere_is_asked_about(client: TestClient) -> None:
+    from backend.api.selection import pitch_apart
+
+    fake = _automatic(client, confidence="medium")
+    incident = _incident(client)
+    store = client.app.state.incident_store  # type: ignore[attr-defined]
+
+    def save(**body) -> None:
+        url = f"/api/incidents/{incident['id']}/calibration"
+        assert client.put(url, json={"method": "automatic", "points": [], **body}).status_code == 200
+
+    def said(px: float | None, stale: bool = False) -> float | None:
+        record = store.get_calibration(incident["id"])
+        _store_track(client, incident, calibration_updated_at=None if stale else record.updated_at, saved_apart_px=px)
+        return pitch_apart(store, incident["id"], record)
+
+    save()
+    assert said(14.0) == 14.0
+    assert said(8.0) is None and said(None) is None
+    assert said(14.0, stale=True) is None  # of an earlier calibration
+    quality = client.get(f"/api/incidents/{incident['id']}/quality").json()
+    assert "apart" not in {f["code"] for s in quality["stages"] for f in s["factors"]}
+    said(14.0)
+    quality = client.get(f"/api/incidents/{incident['id']}/quality").json()
+    pitch = next(s for s in quality["stages"] if s["stage"] == "pitch")
+    assert pitch["factors"][0]["code"] in ("apart", "no_camera") and "apart" in {f["code"] for f in pitch["factors"]}
+    # The user's own marks say where the pitch is.
+    save(points=_points(IDS[:1]))
+    assert said(14.0) is None
+    fake.confidence = "high"
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")

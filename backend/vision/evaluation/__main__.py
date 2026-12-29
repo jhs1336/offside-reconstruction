@@ -352,6 +352,10 @@ def main(argv: list[str] | None = None) -> int:
     from .track_start_benchmark import add_arguments as _track_start_arguments
 
     _track_start_arguments(tst)
+    slt = sub.add_parser("shot-lines", help="Does fitting a shot's painted lines together calibrate more of its frames?")
+    from .shot_lines_benchmark import add_arguments as _shot_lines_arguments
+
+    _shot_lines_arguments(slt)
     from .pose_benchmark import add_parser as _pose_parser
 
     _pose_parser(sub)
@@ -413,6 +417,10 @@ def main(argv: list[str] | None = None) -> int:
         from .track_start_benchmark import main as _track_start
 
         return _track_start(args)
+    if args.command == "shot-lines":
+        from .shot_lines_benchmark import main as _shot_lines
+
+        return _shot_lines(args)
     if args.command == "ground-positions":
         from .ground_position_benchmark import main as _ground
 

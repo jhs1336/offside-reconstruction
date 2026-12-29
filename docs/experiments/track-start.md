@@ -3,7 +3,7 @@
 **Date:** 2026-12-01
 **Scope:** the Calibration tab calibrates the incident frame on its own. Where that frame shows little of the pitch (say, only the 18-yard line and the arc), the automatic fit is rated low and can be hundreds of pixels off, while the [camera track](camera-tracking.md) of the same shot still knows roughly where the camera points. This adds the track's prediction as one more start for the frame's own fit.
 **Code:** `fit_prepared(..., track_start=...)` and `pipeline.moved_px` in [`hybrid_calibration`](../../backend/vision/calibration/hybrid_calibration); `camera_tracking.ground_start`; the trust checks in [`backend/api/camera_tracking.py`](../../backend/api/camera_tracking.py) (`incident_track_start`) and their use in [`backend/api/calibration.py`](../../backend/api/calibration.py); benchmark in [`backend/vision/evaluation/track_start_benchmark.py`](../../backend/vision/evaluation/track_start_benchmark.py).
-**Status:** implemented and tested; used by the app.
+**Status:** implemented and tested. Since 2026-12-28 a weak frame is [calibrated as the camera fitted to the whole shot sees it](shot-lines.md); starting from the track, as described here, is still used with the user's corrections and with tracks made before.
 
 ## Question
 

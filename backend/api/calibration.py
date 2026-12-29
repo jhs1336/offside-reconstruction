@@ -30,10 +30,15 @@ fix the camera's distance when the view has little perspective.
 
 When the frame's own automatic fit is rated low or fails, and the
 incident's camera track can be trusted at the frame
-(``camera_tracking.incident_track_start``), the frame is fitted again with
-the track's prediction as one more start. That result is used only when the
-track's start wins on the frame's own evidence and the fit stays near it; it
-is then labelled (``hypothesis`` ``"track"`` and a leading warning).
+(``camera_tracking.incident_track_start``), the frame is calibrated with
+what the track knows. Where the track was fitted to the painted lines of the
+whole shot (``camera_tracking.shot_lines``), the frame's calibration is what
+that camera sees; its own few lines are part of that fit already
+(docs/experiments/shot-lines.md). With the user's corrections, or an older
+track, the frame is fitted again with the track's prediction as one more start,
+and that result is used only when the track's start wins on the frame's own
+evidence and the fit stays near it. Either is labelled (``hypothesis``
+``"track"`` and a leading warning).
 """
 
 from __future__ import annotations
@@ -85,7 +90,7 @@ from .calibration_models import (
     SolveRequest,
 )
 from .calibration_validation import automatic_validation, debug_png, manual_validation, record_mapping, stored
-from .camera_tracking import incident_track_start
+from .camera_tracking import incident_shot_view, incident_track_start
 from .field_settings import football_for, line_filter_for, pitch_for
 from .incident_models import IncidentRecord
 from .incident_store import IncidentNotFoundError, IncidentStore, now_utc
@@ -96,6 +101,9 @@ _UNPROCESSABLE = 422
 #: camera track (see ``_calibrate_automatically``).
 TRACK_START_NOTE = ("Started from the camera track: this frame alone could not place the pitch reliably, so the fit "
                     "began where the camera track puts it and then followed this frame's painted lines.")
+#: Leads those of one taken from the camera fitted to the whole shot's lines.
+SHOT_NOTE = ("Taken from the frames around it: this frame alone could not place the pitch reliably, so it is where the "
+             "camera fitted to the painted lines of all of them together sees it.")
 #: Ends the warnings of a low-rated one that the camera track did not better.
 TRACK_TRIED_NOTE = ("The camera track was tried as a start too, but this frame's own lines agree more with the fit "
                     "it had without it.")
@@ -372,6 +380,12 @@ def _calibrate_automatically(
         else:
             result = service.calibrate(incident.id, frame, dimensions, corrections, swap_ends=swap_ends,
                                        camera_prior=prior, line_filter=line_filter, known_size=known, lines=lines)
+        marked = bool(corrections or lines)
+        view = incident_shot_view(store, incident) if _poor(result) and not (swap_ends or on_football or marked) else None
+        if view is not None:
+            held = service.calibrate_from_shot(incident.id, frame, view, line_filter)
+            if held.status == "ok":
+                return held.model_copy(update={"warnings": [SHOT_NOTE, *held.warnings]}), corrections, lines
         if _poor(result) and not swap_ends and not on_football:
             start = incident_track_start(store, incident, dimensions)
             if start is not None:

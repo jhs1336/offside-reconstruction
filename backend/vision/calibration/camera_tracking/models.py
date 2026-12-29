@@ -162,6 +162,28 @@ class MovementSummary(_Model):
     kinds: dict[str, int] = {}
 
 
+class LineFrame(_Model):
+    """How one frame's painted lines agree with the shot's camera."""
+
+    index: int
+    #: Line pixels lying on their named marking, out of those the network
+    #: named; on how many markings; and their RMS distance (px at 960 wide).
+    points: int
+    named: int
+    markings: int
+    rms_px: float | None = None
+
+
+class TrackLines(_Model):
+    """The camera was fitted to the painted lines of these frames together
+    (``shot_lines``)."""
+
+    frames: list[LineFrame]
+    #: No frame could be calibrated reliably alone: the shot rests on their
+    #: lines taken together.
+    rescued: bool = False
+
+
 class CameraTrack(_Model):
     status: Literal["ok", "failed"]
     image_width: int
@@ -183,6 +205,12 @@ class CameraTrack(_Model):
     movement: MovementSummary | None = None
     keyframes: list[TrackKeyframe] = []
     frames: list[TrackedFrame] = []
+    #: ``None``: the track rests on the keyframes' own calibrations alone.
+    lines: TrackLines | None = None
+    #: Where the frames around it alone put the pitch in the incident frame,
+    #: against its saved automatic calibration: the distance of the worst
+    #: marking in view (px at 960 wide). ``None``: not worked out.
+    saved_apart_px: float | None = None
     #: Frames the source repeats (identical to the one before), which
     #: show no new instant.
     repeated_frames: list[int] = []
@@ -205,6 +233,25 @@ def camera_at(track: CameraTrack, frame: TrackedFrame) -> Camera:
         raise ValueError("The track has no camera.")
     return Camera(frame.focal_px, np.array(frame.rotation_world_to_camera), np.array(track.position_m),
                   track.image_width, track.image_height, frame.lens_k)
+
+
+#: The share of the named paint that must lie on its marking, over the shot and
+#: in the frame itself, for the shot's camera to be relied on in a frame that
+#: cannot be calibrated alone (chosen in docs/experiments/shot-lines.md).
+FIRM_SHOT = 0.95
+FIRM_FRAME = 0.9
+
+
+def holds_firmly(track: CameraTrack, frame: TrackedFrame) -> bool:
+    """Whether the paint of the whole shot, and of ``frame``, lies where the
+    shot's camera puts the markings. Not said of a rescued shot: the experiment
+    held too few of them."""
+    if track.lines is None or track.lines.rescued:
+        return False
+    own = next((f for f in track.lines.frames if f.index == frame.index), None)
+    named = sum(f.named for f in track.lines.frames)
+    return (own is not None and own.named > 0 and own.points >= FIRM_FRAME * own.named
+            and sum(f.points for f in track.lines.frames) >= FIRM_SHOT * named)
 
 
 def ground_start(track: CameraTrack, frame: TrackedFrame, dims: PitchDimensions) -> np.ndarray:

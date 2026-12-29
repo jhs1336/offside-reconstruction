@@ -38,7 +38,7 @@ from ..semantic_markings.models import SemanticDetection
 from . import evidence
 from .evidence import REFERENCE_WIDTH, Evidence
 from .fit import Corrections, correction_errors, line_correction_errors
-from .lens import distort
+from .lens import distort, undistort
 from .models import (
     Confidence,
     CorrectionResidual,
@@ -47,8 +47,8 @@ from .models import (
     LineCorrectionResidual,
     MarkingEvidence,
 )
-from .pipeline import FrameFit, HybridSettings, anchors_for, fit_frame, moved_px
-from .verify import AGREE_PX, CONTRADICT_PX, MARKING_MIN_POINTS, SUPPORT_PX, Assessment, visible_pitch
+from .pipeline import Candidate, FrameFit, HybridSettings, anchors_for, fit_frame, moved_px, score
+from .verify import AGREE_PX, CONTRADICT_PX, MARKING_MIN_POINTS, SUPPORT_PX, Assessment, assess, visible_pitch
 
 #: Spacing of samples when drawing template markings (m).
 DRAW_STEP_M = 0.5
@@ -515,6 +515,68 @@ def fit_prepared(frame: PreparedFrame, dims: PitchDimensions = DEFAULT_PITCH,
         update["camera"] = model
         timings["camera"] = round((time.perf_counter() - tick) * 1000, 1)
     return result.model_copy(update={**update, "timings_ms": timings})
+
+
+@dataclass(frozen=True)
+class ShotView:
+    """Where a camera fitted to the lines of the whole shot
+    (``camera_tracking.shot_lines``) sees the pitch in one of its frames."""
+
+    #: Pitch ``(x, z, 1)`` of size ``dimensions`` to the undistorted image.
+    homography: np.ndarray
+    lens_k: float
+    dimensions: PitchDimensions
+    #: The camera's centre (world m) and how far it may be off.
+    centre: tuple[float, float, float]
+    centre_sigma_m: float = 0.5
+    #: Whether what holds it was enough, in the experiment, to rely on it.
+    firm: bool = False
+
+
+#: How closely the camera of a held frame keeps to the shot's mapping (px at
+#: 960 wide).
+HELD_SIGMA_PX = 0.5
+
+
+def hold_prepared(frame: PreparedFrame, view: ShotView, settings: HybridSettings = HybridSettings(),
+                  rules: ConfidenceRules = ConfidenceRules(), start_name: str = "track") -> HybridCalibration:
+    """The frame's calibration as the shot sees it: nothing is fitted again.
+
+    For a frame that shows too little to be calibrated alone. Its own line
+    pixels were part of the shot's fit already; fitting it once more on them
+    alone would only let it slide along whatever they leave free. The frame's
+    evidence is still measured against the result, as for any other, but the
+    rating is the shot's: what one frame's lines pin down says little about a
+    camera that all of them hold."""
+    from ..camera_model.solve import GroundSamples
+    from .fit import refine
+    from .template import to_pitch
+
+    tick = time.perf_counter()
+    w, hgt = frame.detection.image_width, frame.detection.image_height
+    h, dims = np.asarray(view.homography, np.float64), view.dimensions
+    # One evaluation moves nothing: it gives the residuals and what they say of the uncertainty.
+    still = replace(settings.fit, max_evaluations=1)
+    result = refine(h, frame.evidence, frame.detection, still, dims, k0=view.lens_k, gates=settings.fit.gates_px[-1:])
+    if result is None:
+        ff = None
+    else:
+        ff = FrameFit(Candidate(start_name, result, score(result, frame.detection)),
+                      assess(result, frame.detection, frame.field), {})
+    out = describe(ff, frame.detection, frame.field, settings, rules)
+    if ff is None:
+        return out
+    grid = np.stack(np.meshgrid(np.linspace(0.05, 0.95, 9) * w, np.linspace(0.05, 0.95, 7) * hgt), -1).reshape(-1, 2)
+    pitch, front = to_pitch(h, undistort(grid, view.lens_k, w, hgt))
+    on = front & (pitch[:, 0] > -5) & (pitch[:, 0] < dims.length + 5) & (pitch[:, 1] > -5) & (pitch[:, 1] < dims.width + 5)
+    samples = GroundSamples(np.column_stack([pitch[on, 0], np.zeros(on.sum()), pitch[on, 1]]), grid[on],
+                            HELD_SIGMA_PX * w / REFERENCE_WIDTH) if on.sum() >= 4 else None
+    camera, _ = camera_for_hybrid(result, dims, frame.detection, frame.evidence, frame.field,
+                                  prior=CameraPrior(view.centre, view.centre_sigma_m, ("track",)),
+                                  ground_rating="medium" if view.firm else "low", samples=samples)
+    return out.model_copy(update={
+        "confidence": "medium" if view.firm else "low", "camera": camera, "warnings": [],
+        "timings_ms": {**frame.timings_ms, "fit": round((time.perf_counter() - tick) * 1000, 1)}})
 
 
 def calibrate_from(bgr: np.ndarray, probs: np.ndarray, scale: tuple[float, float], detection: SemanticDetection,

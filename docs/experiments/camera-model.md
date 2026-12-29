@@ -182,12 +182,11 @@ The five Leicester–Arsenal frames (1280×720), automatic calibration through t
 
 - **Mostly they agree.** All five come from one broadcast camera.
   - **Height, distance and focal length:** the cameras put it 13.5–14.3 m high and 30.1–32.7 m behind the near touchline, with focal lengths of 3,934–4,143 px. The homography-only estimates of step 3 spread over 12.3–14.4 m and 26–34 m.
-- **One disagreement, unexplained.** Along the pitch, the penalty-area views put the camera at 48.7–48.9 m and the midfield views at 52.6–52.7 m. Each claims to be within a metre, so the 3.8 m difference is beyond the stated uncertainty: one kind of view is biased. These frames cannot tell which. Candidates:
+- **One disagreement, explained since** ([shot-lines.md](shot-lines.md#why-two-views-put-one-camera-38-m-apart)): the midfield views are right, and a single penalty-area frame cannot tell the camera's position from its zoom and lens. As it stood then: along the pitch, the penalty-area views put the camera at 48.7–48.9 m and the midfield views at 52.6–52.7 m. Each claims to be within a metre, so the 3.8 m difference is beyond the stated uncertainty: one kind of view is biased. These frames cannot tell which. Candidates:
   - the assumed principal point;
   - the one-coefficient lens (the midfield frames need *k* ≈ 0.04–0.05, the penalty-area frames 0.015–0.02);
   - the assumed 105 m length. Penalty-area views place the camera relative to a goal line, midfield views relative to the halfway line, at half the assumed length.
 
-  A known camera position, for instance from the stadium's plans, would settle it.
 - **Goal frames.** The penalty-area views used both posts and the crossbar of the near goal, within 1.4–2.9 px RMS. The midfield views show no goal.
 - **Against the manual calibration.** The manual calibration of `inc_db1ea…` (ten clicks, seven kept as inliers) gives 3,947 px ± 4%, at 47.8 m along, 13.0 m high and 29.0 m behind. That is within the uncertainty of the automatic camera for the same frame.
 
@@ -226,7 +225,7 @@ A broadcast camera pans, tilts and zooms but stays where it is. When other incid
 
 - **Assumed intrinsics.** The principal point is fixed at the frame centre, with square pixels and no skew. A broadcast camera's principal point can be off-centre by a few pixels, and a frame cropped off-centre would break the assumption badly.
 - **Lens.** One radial coefficient, centred, as for the hybrid.
-- **Bias the uncertainty does not show.** On the incident frames, two kinds of view put the same camera 3.8 m apart along the pitch, each claiming under a metre (see above). The reported uncertainties come from the fit; they cannot include a wrong assumption.
+- **Bias the uncertainty does not show.** A single penalty-area frame puts the camera about 4 m off along the pitch, which only fitting [several frames of a shot together](shot-lines.md) corrects. On the incident frames, two kinds of view put the same camera 3.8 m apart along the pitch, each claiming under a metre (see above). The reported uncertainties come from the fit; they cannot include a wrong assumption.
 - **Goal frames** help only where the network finds them, and the network's goal lines are good to about 1–2 px. A goalkeeper or the net in front of a post can pull a line off; the robust loss and the 3–6 px rating thresholds catch most of that.
 - **The prior from other frames** assumes they come from the same camera. The three-sigma check guards against a different camera, not against a camera that moved slightly.
 - **Downstream use is still to come.** Nothing in the project projects players yet. When something does, it should map positions through `camera_of(record.camera)`, lens included, and carry the reported uncertainties.

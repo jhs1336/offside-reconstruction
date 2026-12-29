@@ -196,7 +196,7 @@ class ErrorInputs:
     #: What is known against the calibration, beyond its errors (``doubts``):
     #: marks placed by hand that nothing checks, or that disagree; or an
     #: automatic one with a low rating, or made from next to no markings.
-    pitch: Literal["unchecked", "poor", "thin", "low"] | None = None
+    pitch: Literal["unchecked", "poor", "thin", "low", "apart"] | None = None
 
 
 @dataclass(frozen=True)

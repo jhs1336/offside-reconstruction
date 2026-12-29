@@ -44,9 +44,17 @@ _PITCH_LOW: Table = ((2.0, 0.0), (3.5, 0.29), (6.0, 0.47), (8.0, 0.63))
 #: which is the fit's own, does not cover it.
 PITCH_HOLDS = {"high": 0.95, "medium": 0.94}
 _PITCH_LOW_HOLDS: Table = ((2.0, 0.03), (3.5, 0.35), (6.0, 0.60), (8.0, 0.83))
-#: From the frames around it, when this one alone would not do.
-PITCH_FROM_TRACK = 0.74
-PITCH_FROM_TRACK_HOLDS = 0.83
+#: From the frames around it, when this one alone would not do: by the camera
+#: fitted to all their lines, where those hold it ``firm`` and where they are
+#: ``loose`` (GSR valid and test, 751 frames; docs/experiments/shot-lines.md);
+#: and by this frame's own fit from there, as before that and with the user's
+#: marks (``start``; docs/experiments/track-start.md).
+PITCH_FROM_TRACK = {"firm": 0.90, "loose": 0.80, "start": 0.74}
+PITCH_FROM_TRACK_HOLDS = {"firm": 0.97, "loose": 0.90, "start": 0.83}
+#: One rated high or medium that the frames around it disagree with (GSR valid
+#: and test, 108 frames; docs/experiments/second-opinion.md).
+PITCH_APART = 0.56
+PITCH_APART_HOLDS = 0.78
 #: By its camera's rating.
 CAMERA_RATED = {"good": 0.90, "usable": 0.77, "poor": 0.47}
 #: A pitch from the user's own marks, by how they agree. Assumed.

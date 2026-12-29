@@ -89,6 +89,7 @@ export function Settle({ work, doubt }: WorkProps & { readonly doubt: Doubt }) {
           default: return goTo('pitch', 'Pitch');
         }
       case 'pitch_low':
+      case 'pitch_apart':
         return [act('Confirm pitch', () => people.change(() => confirmFound(id, 'pitch'))), goTo('pitch', 'Pitch')];
       default:
         return goTo('pitch', 'Pitch');

@@ -56,10 +56,11 @@ def test_marks_that_nothing_checks_or_that_disagree_allow_no_verdict(pitch) -> N
     assert r.attackers[0].margin_m == answer().attackers[0].margin_m
 
 
-def test_a_low_rated_automatic_pitch_is_only_pointed_out() -> None:
-    r = answer(errors=ErrorInputs(pitch="low"))
+@pytest.mark.parametrize("pitch", ["low", "apart"])
+def test_a_doubtful_automatic_pitch_is_only_pointed_out(pitch) -> None:
+    r = answer(errors=ErrorInputs(pitch=pitch))
     assert said(r) == {"beyond": "offside", "behind": "onside"}
-    assert [(d.code, d.withholds) for d in r.doubts] == [("pitch_low", "none")] and codes(r, "beyond") == []
+    assert [(d.code, d.withholds) for d in r.doubts] == [(f"pitch_{pitch}", "none")] and codes(r, "beyond") == []
 
 
 def test_what_could_only_be_nearer_the_goal_withholds_an_offside_position_alone() -> None:

@@ -34,7 +34,7 @@ import math
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 
@@ -44,6 +44,9 @@ from ..hybrid_calibration.lens import undistort
 from ..models import PitchDimensions
 from .models import FrameMotion
 from .source import WORKING_WIDTH
+
+if TYPE_CHECKING:
+    from ..hybrid_calibration.calibrator import PreparedFrame
 
 #: Priority of the reasons for choosing a keyframe, highest first.
 #: ``anchor`` stands in for ``incident`` in a shot with no incident.
@@ -187,7 +190,10 @@ class KeyframeCalibrator(Protocol):
     """Calibrates frames (RGB, source size). ``dims`` is the pitch size to
     use (``None``: the default, measured from the frame where it can be),
     held fixed when ``fixed_size``; ``position_m`` is where the camera is
-    expected (a prior that also decides which end of the pitch is which)."""
+    expected (a prior that also decides which end of the pitch is which).
+
+    One that also has ``with_lines`` (see :class:`HybridKeyframes`) lets the
+    shot be fitted to the frames' line pixels (``shot_lines``)."""
 
     def __call__(self, images: Sequence[np.ndarray], dims: PitchDimensions | None, fixed_size: bool,
                  position_m: tuple[float, float, float] | None) -> list[KeyframeCalibration | None]: ...
@@ -214,6 +220,14 @@ class HybridKeyframes:
 
     def __call__(self, images: Sequence[np.ndarray], dims: PitchDimensions | None, fixed_size: bool,
                  position_m: tuple[float, float, float] | None) -> list[KeyframeCalibration | None]:
+        return [c for c, _ in self.with_lines(images, dims, fixed_size, position_m)]
+
+    def with_lines(self, images: Sequence[np.ndarray], dims: PitchDimensions | None, fixed_size: bool,
+                   position_m: tuple[float, float, float] | None
+                   ) -> list[tuple[KeyframeCalibration | None, PreparedFrame]]:
+        """Each frame's calibration, if any, and what the detectors found in
+        it: line pixels are of use to the shot also where one frame's are too
+        few to calibrate it."""
         import cv2
 
         from ..camera_model.refine import CameraPrior
@@ -232,14 +246,14 @@ class HybridKeyframes:
         else:
             hybrid = known_size_settings(hybrid, *self.known_size)
         prior = None if position_m is None else CameraPrior(tuple(float(v) for v in position_m), 5.0, ("track",))
-        out: list[KeyframeCalibration | None] = []
+        out: list[tuple[KeyframeCalibration | None, PreparedFrame]] = []
         for start in range(0, len(images), self.batch):
             chunk = [apply_line_colours(cv2.cvtColor(np.ascontiguousarray(im), cv2.COLOR_RGB2BGR), self.line_colours)
                      for im in images[start:start + self.batch]]
             with self.lock or _NoLock():
                 for frame in (self.prepare or cal.prepare_batch)(chunk):
                     result = fit_prepared(frame, dims or DEFAULT_PITCH, hybrid, cal.rules, camera_prior=prior)
-                    out.append(keyframe_from_hybrid(result, self.settings))
+                    out.append((keyframe_from_hybrid(result, self.settings), frame))
         return out
 
 

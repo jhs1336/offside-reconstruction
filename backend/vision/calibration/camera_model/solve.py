@@ -251,13 +251,15 @@ def camera_for_hybrid(result: FitResult, base: PitchDimensions, detection: Seman
                       mask: np.ndarray | None = None, clicks: Sequence[Click] = (), prior: CameraPrior | None = None,
                       given_focal_px: float | None = None, settings: CameraSettings = AUTOMATIC_SETTINGS,
                       rules: QualityRules = QualityRules(), ground_rating: str | None = None,
-                      line_clicks: Sequence[LineClick] = ()) -> tuple[CameraModel, CameraFit | None]:
+                      line_clicks: Sequence[LineClick] = (), samples: GroundSamples | None = None
+                      ) -> tuple[CameraModel, CameraFit | None]:
     """The camera behind a hybrid automatic calibration. ``base`` is the
     pitch size the hybrid was given (its priors' centre), used when
     ``settings.fit_pitch_size``; otherwise the camera keeps the hybrid's
     fitted size. ``clicks`` are the user's corrections, on the ground or the
     goal frame, and ``line_clicks`` the straight lines they drew over;
-    ``ground_rating`` is the hybrid's confidence."""
+    ``ground_rating`` is the hybrid's confidence. ``samples`` hold the camera
+    to a mapping that knows more than this frame does."""
     size = settings.fit_pitch_size
     return _solve(result.homography, result.k, result.width, result.height, base if size else result.dimensions,
                   result=result,
@@ -265,7 +267,7 @@ def camera_for_hybrid(result: FitResult, base: PitchDimensions, detection: Seman
                   given_focal_px=given_focal_px, settings=settings, rules=rules, lens=True, size=size,
                   click_sigma_px=None, robust_clicks=False, dims=result.dimensions,
                   homography_for_agreement=result.homography, ground_rating=ground_rating,
-                  line_clicks=line_clicks)
+                  line_clicks=line_clicks, samples=samples)
 
 
 #: Manual clicks are placed by eye: about this precise (px at 960 wide).

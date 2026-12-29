@@ -103,8 +103,8 @@ function automaticVerdict(confidence: AutomaticCalibration['confidence'], v: Cal
   if (v?.acceptance.decision === 'accepted' || (v == null && confidence === 'high')) {
     return { tone: 'ok', title: 'Fits well', text: 'Every check passed.' };
   }
-  // Its rating is this frame's alone; started from the frames around it, three in four are within 10 px (docs/experiments/track-start.md).
-  if (confidence === 'low' && from === 'track') return { tone: 'warn', title: 'Check the lines', text: 'This frame alone left some doubt, so the frames around it were used too. Compare the blue lines with the painted ones.' };
+  // Placed with the frames around it, nearly nine in ten are within 10 px (docs/experiments/shot-lines.md).
+  if (from === 'track' && confidence !== 'high') return { tone: 'warn', title: 'Check the lines', text: 'This frame alone left some doubt, so the frames around it were used too. Compare the blue lines with the painted ones.' };
   if (confidence === 'low') return { tone: 'bad', title: 'Probably off', text: `${tried ? 'The frames around it did not settle it either. ' : ''}Draw along the painted lines that the blue ones miss, or place them all by hand.` };
   return { tone: 'warn', title: 'Check the lines', text: 'Compare the blue lines with the painted ones before you go on. Where one is off, draw along the painted line.' };
 }

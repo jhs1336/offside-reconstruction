@@ -78,6 +78,7 @@ from backend.vision.teams.models import TEAM_LABELS
 from . import answers, workspace
 from . import selection as selection_api
 from .bodies import _stale_reason
+from .calibration import SHOT_NOTE
 from .calibration_models import CalibrationRecord
 from .incident_models import IncidentRecord
 from .incident_store import CAMERA_TRACK_NAME, IncidentNotFoundError, IncidentStore
@@ -196,8 +197,9 @@ def _of_the_moment(f: _Found, moment: PipelineStage, other: SuggestedMoment | No
     return out
 
 
-def _of_the_pitch(calibration: CalibrationRecord | None, off: bool, confirmed: bool) -> list[Factor]:
-    """``off``: its camera does not follow its own lines."""
+def _of_the_pitch(calibration: CalibrationRecord | None, off: bool, confirmed: bool, apart: bool = False) -> list[Factor]:
+    """``off``: its camera does not follow its own lines. ``apart``: the
+    frames around it place the pitch differently."""
     if calibration is None:
         return []
     out, automatic = [], calibration.automatic
@@ -208,7 +210,7 @@ def _of_the_pitch(calibration: CalibrationRecord | None, off: bool, confirmed: b
     if automatic is not None:
         rating, by_user = automatic.confidence or "low", bool(automatic.corrections or automatic.line_corrections)
         if automatic.hypothesis == "track":
-            out.append(Factor(code="from_track", score=min(1.0, scores.PITCH_FROM_TRACK * surer), basis="measured",
+            out.append(Factor(code="from_track", score=min(1.0, scores.PITCH_FROM_TRACK[_from_track(automatic)] * surer), basis="measured",
                               text="Placed with the help of the frames around this one" + said))
         else:
             n = automatic.quality.markings_seen if automatic.quality is not None and not by_user else None
@@ -234,6 +236,9 @@ def _of_the_pitch(calibration: CalibrationRecord | None, off: bool, confirmed: b
         out.append(Factor(code="camera", score=scores.CAMERA_RATED[camera.quality.rating], basis="measured", text={
             "good": "Heights above the pitch are reliable", "usable": "Heights above the pitch are less certain",
             "poor": "Heights above the pitch are not reliable"}[camera.quality.rating]))
+    if apart:
+        out.append(Factor(code="apart", score=scores.looked(scores.PITCH_APART, confirmed), basis="measured",
+                          text="The frames around this one place the pitch differently" + said))
     if off:
         out.append(Factor(code="own_lines", score=0.4, basis="assumed", text="Its camera does not follow its own lines"))
     return out
@@ -476,6 +481,24 @@ def _of_the_answer(f: _Found) -> list[Factor]:
 # --- the reconstruction as a whole ----------------------------------------------------------
 
 
+def _from_track(automatic) -> str:
+    """How the frames around it placed the pitch (``scores.PITCH_FROM_TRACK``)."""
+    if SHOT_NOTE not in automatic.warnings:
+        return "start"
+    return "firm" if automatic.confidence == "medium" else "loose"
+
+
+def _holds(f: _Found) -> float:
+    """``_pitch_holds`` of the incident's, with what the frames around it say."""
+    if _apart(f.store, f.incident.id, f.ctx.calibration):
+        return scores.PITCH_APART_HOLDS
+    return _pitch_holds(f.ctx.calibration)
+
+
+def _apart(store: IncidentStore, incident_id: str, calibration: CalibrationRecord | None) -> bool:
+    return selection_api.pitch_apart(store, incident_id, calibration) is not None
+
+
 def _pitch_holds(calibration: CalibrationRecord) -> float:
     """How likely it is the right pitch, and not fitted to the wrong lines, by itself."""
     automatic = calibration.automatic
@@ -486,7 +509,7 @@ def _pitch_holds(calibration: CalibrationRecord) -> float:
     if marked:  # does it go where the user says it does?
         return scores.PITCH_BY_HAND_HOLDS["fair"] if all(c.followed for c in marked) else scores.PITCH_MISSES_MARKS
     if automatic.hypothesis == "track":
-        return scores.PITCH_FROM_TRACK_HOLDS
+        return scores.PITCH_FROM_TRACK_HOLDS[_from_track(automatic)]
     return scores.pitch(automatic.confidence or "low", automatic.quality.markings_seen if automatic.quality is not None else None)[1]
 
 
@@ -615,7 +638,7 @@ def _to_check(f: _Found, a: AttackerMargin | None) -> list[Check]:
     said = {c.what for c in f.ctx.record.confirmed}
     risks = _of_the_line(f, [a], lambda by: _changes(a, by), nearer=not _behind(a))
     if against_the_pitch(f.ctx.calibration) not in NOT_BY_EYE:
-        risks.append(Risk("pitch", "pitch", _pitch_holds(f.ctx.calibration), ""))
+        risks.append(Risk("pitch", "pitch", _holds(f), ""))
     right: dict[tuple[str, str | None], float] = {}
     for r in risks:
         right[_asked_as(r)] = right.get(_asked_as(r), 1.0) * r.right
@@ -682,7 +705,7 @@ def _of_everything(f: _Found, bodies: list[Factor]) -> tuple[Combined | None, li
     result = f.answer.result
     # Further than whoever is known best there: for them it would matter.
     reach = min(a.uncertainty.range_m for a in f.attackers)
-    holds = scores.looked(_pitch_holds(f.ctx.calibration), selection_api.pitch_confirmed(f.ctx.record, f.ctx.calibration) is not None)
+    holds = scores.looked(_holds(f), selection_api.pitch_confirmed(f.ctx.record, f.ctx.calibration) is not None)
     risks = [Risk("pitch", "pitch", holds, "The pitch was hard to place" if holds < scores.SURE else "The pitch lines are not certain"),
              *_of_the_line(f, f.attackers, lambda by: by is None or abs(by) > reach, nearer=True),
              *(r for r in _misfits(bodies) if r.key == result.line.key)]
@@ -745,7 +768,8 @@ def assess(store: IncidentStore, videos, incident_id: str, answer: Callable[[], 
     stages: list[StageQuality] = [
         stage_quality("moment", _of_the_moment(f, moment, other)),
         stage_quality("pitch", _of_the_pitch(calibration, ctx is not None and own_lines(ctx) is not None, selection_api.pitch_confirmed(
-            ctx.record if ctx is not None else _get(store.get_selection, incident_id), calibration) is not None)),
+            ctx.record if ctx is not None else _get(store.get_selection, incident_id), calibration) is not None,
+            _apart(store, incident_id, calibration))),
         stage_quality("people", _of_the_people(f)),
         stage_quality("teams", _of_the_teams(f), matters=not by_user),
         stage_quality("feet", _of_the_feet(f)),

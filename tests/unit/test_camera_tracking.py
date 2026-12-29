@@ -31,6 +31,7 @@ from backend.vision.calibration.camera_tracking import (
     classify,
     detect_boundaries,
     graphics_mask,
+    holds_firmly,
     image_motion,
     interpolate_poses,
     is_static,
@@ -426,6 +427,105 @@ def test_a_shot_that_cannot_be_calibrated_fails_with_a_reason(clip):
     assert track.status == "failed" and track.frames == []
     assert any("could be calibrated" in w or "calibrated reliably" in w for w in track.warnings)
     assert all(k.status == "failed" for k in track.keyframes)
+
+
+class LineCalibrator(TruthCalibrator):
+    """Also reports the frames' line pixels, as the hybrid calibrator does."""
+
+    def __init__(self, *args, confidence: str = "high", **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.confidence = confidence
+
+    def with_lines(self, images, dims, fixed, position):
+        from dataclasses import replace
+
+        out = []
+        for im, cal in zip(images, self(images, dims, fixed, position)):
+            cam = self.cameras[self.index[id(im)]]
+            if cal is not None and self.confidence == "low":
+                cal = replace(cal, confidence="low", reliable=False)
+            out.append((cal, self.found(cam)))
+        return out
+
+    @staticmethod
+    def found(cam: Camera):
+        """Drawn at 960 wide, the synthetic evidence's size, and scaled."""
+        from dataclasses import replace
+
+        from backend.vision.calibration.hybrid_calibration.calibrator import PreparedFrame
+        from tests.unit.test_hybrid_calibration import synthetic_detection, synthetic_evidence
+
+        unit = 960 / cam.width
+        h = Camera(cam.focal_px * unit, cam.rotation, cam.centre, 960, 540, cam.lens_k).ground_homography()
+        evidence = synthetic_evidence(h, cam.lens_k, noise=0.3)
+        detection = synthetic_detection(h, cam.lens_k)
+        keypoints = [k.model_copy(update={"u": k.u / unit, "v": k.v / unit}) for k in detection.keypoints]
+        return PreparedFrame(detection.model_copy(update={"image_width": cam.width, "image_height": cam.height,
+                                                          "keypoints": keypoints}),
+                             replace(evidence, points=evidence.points / unit), None, {})
+
+
+def test_the_shots_lines_sharpen_the_track(clip):
+    images, truth = clip
+    settings = TrackingSettings(before_s=5, after_s=5)
+    errors = {}
+    for kind in (TruthCalibrator, LineCalibrator):
+        track = track_incident(ArrayFrames(images), 22, kind(images, truth, px=3.0), settings)
+        errors[kind] = np.median([_pitch_error(camera_at(track, f), truth[f.index]) for f in track.frames])
+        assert (track.lines is None) is (kind is TruthCalibrator)
+    assert errors[LineCalibrator] < 0.6 * errors[TruthCalibrator]
+    assert not track.lines.rescued and len(track.lines.frames) == len(track.keyframes)
+    assert all(f.points > 50 and f.markings >= 2 and f.rms_px < 1.0 for f in track.lines.frames)
+    assert holds_firmly(track, track.frames[22])
+
+
+def test_the_frames_around_say_when_they_disagree_with_a_saved_calibration(clip):
+    images, truth = clip
+    settings = TrackingSettings(before_s=5, after_s=5)
+    right = truth[22].ground_homography()
+    # The pitch 2 m along, as with one line taken for another: a track through it follows the user.
+    slid = right @ np.array([[1.0, 0, 2.0], [0, 1, 0], [0, 0, 1]])
+    apart = {}
+    for name, h, measured in (("right", right, True), ("slid", slid, True), ("by hand", right, False)):
+        saved = keyframe_from_mapping(h, 0.02, W, H, DEFAULT_PITCH, None, lens_measured=measured)
+        track = track_incident(ArrayFrames(images), 22, LineCalibrator(images, truth), settings, saved=saved)
+        assert track.status == "ok"
+        apart[name] = track.saved_apart_px
+    assert apart["right"] < 6 and apart["slid"] > 20
+    assert apart["by hand"] is None  # one without a lens is not held against these
+
+
+def test_lines_the_network_misnames_are_left_out(clip):
+    """As on footage it never learned from: the names contradict the keyframes."""
+    from dataclasses import replace
+
+    images, truth = clip
+
+    class Misnaming(LineCalibrator):
+        @staticmethod
+        def found(cam):
+            frame = LineCalibrator.found(cam)
+            probs = np.roll(frame.evidence.probs, 7, axis=1)
+            blank = frame.detection.model_copy(update={"keypoints": []})
+            return replace(frame, evidence=replace(frame.evidence, probs=probs), detection=blank)
+
+    settings = TrackingSettings(before_s=5, after_s=5)
+    track = track_incident(ArrayFrames(images), 22, Misnaming(images, truth), settings)
+    plain = track_incident(ArrayFrames(images), 22, TruthCalibrator(images, truth), settings)
+    assert track.status == "ok" and track.lines is None and track.position_m == plain.position_m
+
+
+def test_a_shot_of_weak_frames_rests_on_all_their_lines_together(clip):
+    images, truth = clip
+    calibrator = LineCalibrator(images, truth, px=2.0, confidence="low")
+    track = track_incident(ArrayFrames(images), 22, calibrator, TrackingSettings(before_s=5, after_s=5))
+    assert track.status == "ok" and track.lines.rescued
+    assert any("fitting the painted lines" in w for w in track.warnings)
+    assert np.median([_pitch_error(camera_at(track, f), truth[f.index]) for f in track.frames]) < 2.0
+    assert {k.status for k in track.keyframes} == {"unreliable"} and not holds_firmly(track, track.frames[22])
+    # Without their lines there is nothing to rest on.
+    alone = track_incident(ArrayFrames(images), 22, calibrator, TrackingSettings(before_s=5, after_s=5, lines=None))
+    assert alone.status == "failed"
 
 
 def test_boundaries_model_round_trip():

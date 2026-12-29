@@ -143,11 +143,14 @@ def tracked_ball_px(ctx: selection_api.Context, selection: OffsideSelection) -> 
     return point.uncertainty_px
 
 
-def _errors(incident: IncidentRecord, ctx: selection_api.Context, selection: OffsideSelection, other_frame: float) -> ErrorInputs:
+def _errors(store: IncidentStore, incident: IncidentRecord, ctx: selection_api.Context, selection: OffsideSelection,
+            other_frame: float) -> ErrorInputs:
     """What the saved records say about the calculation's errors."""
     timing, camera = incident.timing, ctx.calibration.camera
     known = camera.uncertainty if camera is not None else None
     pitch = against_the_pitch(ctx.calibration)
+    if pitch is None and selection_api.pitch_apart(store, ctx.incident_id, ctx.calibration) is not None:
+        pitch = "apart"
     confirmed = pitch not in NOT_BY_EYE and selection_api.pitch_confirmed(ctx.record, ctx.calibration) is not None
     if confirmed:
         pitch = None  # it asks to compare the lines, which the user has done
@@ -204,7 +207,7 @@ def _estimate(store: IncidentStore, incident: IncidentRecord, ctx: selection_api
         second_last=choices.second_last, counted=choices.counted, parts={p.key: MeasuredPart(p.part, p.image) for p in choices.parts},
         boundary_x_m=choices.boundary_x_m, camera=ctx.projector.camera)
     inputs = offside_inputs(selection, scene, moment, meshes, corrections)
-    errors = _errors(incident, ctx, selection, other_frame)
+    errors = _errors(store, incident, ctx, selection, other_frame)
     result = offside_result(inputs, selection, scene, meshes, errors, corrections)
     if result is not None:
         unfound = [Unfound(m.id, m.pitch_m, m.team) for m in selection_api.missing_of(ctx)]
