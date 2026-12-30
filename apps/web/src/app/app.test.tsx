@@ -1486,3 +1486,46 @@ describe('the passes of a search', () => {
     expect(screen.queryByRole('button', { name: 'See where it goes' })).not.toBeInTheDocument();
   });
 });
+
+describe('a version of the app that offers less', () => {
+  const offers = (more: object) => {
+    have.fails = { 'GET /api/features': [200, { edition: 'website', open_local_files: true, uploads: true, keeps_projects: true, longest_search_s: null, ball_action_spotter: false, developer_tools: true, ...more }] };
+  };
+  const WORKBENCH = /^Workbench/;
+  const GOES = /deleted at the end of your visit/;
+  it('leaves nothing out when the backend does not say', async () => {
+    open('#/');
+    expect(await screen.findByRole('link', { name: WORKBENCH })).toBeInTheDocument();
+    expect(screen.queryByText(GOES)).toBeNull();
+    location.hash = '#/new';
+    expect(await screen.findByRole('textbox', { name: 'Or give the file’s path' })).toBeInTheDocument();
+    expect(calls).toContain('GET /api/videos');
+  });
+  it('says that nothing is kept, and does not lead to the workbench', async () => {
+    offers({ keeps_projects: false, developer_tools: false });
+    open('#/');
+    expect(await screen.findByText(GOES)).toBeInTheDocument();
+    expect(await screen.findByText('Through ball')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: WORKBENCH })).toBeNull();
+  });
+  it('does not ask for the videos of a computer it cannot open them from', async () => {
+    offers({ open_local_files: false });
+    open('#/new');
+    expect(await screen.findByText(/Videos cannot be added here yet/)).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(calls).not.toContain('GET /api/videos');
+  });
+  it('searches the whole video only when it is short enough', async () => {
+    have.video = true; // 700 frames, 28 seconds
+    scanned = { scan: { id: 'scan_1', state: 'done', first_time_s: 0, last_time_s: 20, whole_video: false, progress: { done_frames: 1, total_frames: 1, remaining_s: null }, shown: 0, passes: 0 }, record: { warnings: [] }, cuts: [], touches: [], passes: [] };
+    const where = async () => [...(await screen.findByRole('combobox', { name: 'Where to look' })).querySelectorAll('option')].map((o) => o.textContent);
+    const either = ['5 seconds either side', '15 seconds either side'];
+    offers({ longest_search_s: 30 });
+    const { unmount } = open(`#/incident/${ID}/moment`);
+    expect(await where()).toEqual([...either, 'The whole video']);
+    unmount();
+    offers({ longest_search_s: 20 });
+    open(`#/incident/${ID}/moment`);
+    await waitFor(async () => expect(await where()).toEqual(either));
+  });
+});

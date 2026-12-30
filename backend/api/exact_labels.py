@@ -5,17 +5,22 @@
 - ``GET /api/labels/exact/{item}/frames/{frame}``: one frame's JPEG;
 - ``PUT /api/labels/exact/{item}`` keeps an answer, ``DELETE`` takes it back.
 
+Each takes ``?set=score`` (the moments the contact frame is scored on, the
+default) or ``?set=train`` (those it is fitted on).
+
 What an item was made from (the detector's frame, the dataset's) is not sent:
 it would steer the answer.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
 
-from backend.vision.passes.exact import ExactAnswer, ExactLabels
+from backend.vision.passes.exact import FOLDERS, ExactAnswer, ExactLabels, ExactSet
 
 router = APIRouter(prefix="/api/labels/exact", tags=["contact labels"])
 
@@ -36,31 +41,38 @@ class ExactMoment(_Model):
 
 
 class ExactMoments(_Model):
+    #: How many answers are enough (``None``: all are wanted).
+    goal: int | None = None
     moments: list[ExactMoment]
 
 
-def _labels(request: Request) -> ExactLabels:
-    labels = getattr(request.app.state, "exact_labels", None)
-    if labels is None:
-        labels = request.app.state.exact_labels = ExactLabels()
-    return labels
+def _labels(request: Request, set: ExactSet = "score") -> ExactLabels:  # noqa: A002 - the address's own word
+    kept = getattr(request.app.state, "exact_labels", None)
+    if kept is None:
+        kept = request.app.state.exact_labels = {}
+    if set not in kept:
+        kept[set] = ExactLabels(FOLDERS[set])
+    return kept[set]
+
+
+Labels = Annotated[ExactLabels, Depends(_labels)]
 
 
 def _moments(labels: ExactLabels) -> ExactMoments:
     answers = labels.answers()
-    return ExactMoments(moments=[ExactMoment(id=i.id, first=i.first, last=i.last, width=i.width, height=i.height,
+    return ExactMoments(goal=labels.goal(), moments=[ExactMoment(id=i.id, first=i.first, last=i.last, width=i.width, height=i.height,
                                              at=i.at, answer=answers.get(i.id)) for i in labels.queue()])
 
 
 @router.get("")
-def exact_moments(request: Request) -> ExactMoments:
-    return _moments(_labels(request))
+def exact_moments(labels: Labels) -> ExactMoments:
+    return _moments(labels)
 
 
 @router.get("/{item}/frames/{frame}", response_class=FileResponse)
-def exact_frame(item: str, frame: int, request: Request) -> FileResponse:
+def exact_frame(item: str, frame: int, labels: Labels) -> FileResponse:
     try:
-        path = _labels(request).frame_path(item, frame)
+        path = labels.frame_path(item, frame)
     except KeyError:
         path = None
     if path is None or not path.is_file():
@@ -68,8 +80,7 @@ def exact_frame(item: str, frame: int, request: Request) -> FileResponse:
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400, immutable"})
 
 
-def _keep(request: Request, item: str, answer: ExactAnswer | None) -> ExactMoments:
-    labels = _labels(request)
+def _keep(labels: ExactLabels, item: str, answer: ExactAnswer | None) -> ExactMoments:
     try:
         labels.answer(item, answer)
     except KeyError:
@@ -80,10 +91,10 @@ def _keep(request: Request, item: str, answer: ExactAnswer | None) -> ExactMomen
 
 
 @router.put("/{item}")
-def put_exact(item: str, body: ExactAnswer, request: Request) -> ExactMoments:
-    return _keep(request, item, body)
+def put_exact(item: str, body: ExactAnswer, labels: Labels) -> ExactMoments:
+    return _keep(labels, item, body)
 
 
 @router.delete("/{item}")
-def delete_exact(item: str, request: Request) -> ExactMoments:
-    return _keep(request, item, None)
+def delete_exact(item: str, labels: Labels) -> ExactMoments:
+    return _keep(labels, item, None)

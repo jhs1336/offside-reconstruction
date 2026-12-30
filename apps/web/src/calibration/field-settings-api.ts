@@ -5,6 +5,7 @@
  * detectors see the frame as recorded; without a size, manual fits measure
  * what their points and lines pin down. A save changes only what it sends.
  */
+import { apiUrl } from '../api-url';
 import { requestJson } from '../video/api';
 
 /** Colours as `#rrggbb`; `tolerance` is how far (CIELAB ΔE) a pixel may be from one. */
@@ -113,7 +114,7 @@ export function sampleLineColour(incidentId: string, u: number, v: number): Prom
 /** The frame as the detectors would see it with `filter`, saved or not. */
 export function lineColourPreviewUrl(incidentId: string, filter: LineColourFilter): string {
   const colours = filter.colours.map((c) => c.replace('#', '')).join(',');
-  return `${coloursUrl(incidentId)}/preview.jpg?colours=${colours}&tolerance=${filter.tolerance}`;
+  return apiUrl(`${coloursUrl(incidentId)}/preview.jpg?colours=${colours}&tolerance=${filter.tolerance}`);
 }
 
 /** Short key that changes whenever the filter does, for refitting. */

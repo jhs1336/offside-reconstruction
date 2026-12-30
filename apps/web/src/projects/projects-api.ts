@@ -3,6 +3,7 @@
  * takes a model runs in the background: starting it answers at once with a
  * job, which is then asked about until it has ended.
  */
+import { apiUrl } from '../api-url';
 import type { BodyApproach, BodyPeople } from '../bodies/bodies-api';
 import { isUnreachable, requestJson } from '../video/api';
 
@@ -140,7 +141,7 @@ export const putBack = (id: string) => requestJson<readonly DeletedProject[]>(`$
 export const deleteForGood = (id: string) => requestJson<readonly DeletedProject[]>(deletedUrl(id), { method: 'DELETE' });
 
 /** Everything of a project as one file. */
-export const exportUrl = (projectId: string, video: boolean) => `${projectUrl(projectId)}/export?video=${video}`;
+export const exportUrl = (projectId: string, video: boolean) => apiUrl(`${projectUrl(projectId)}/export?video=${video}`);
 
 export interface ImportedProject {
   readonly project_id: string;

@@ -25,8 +25,10 @@ def client(tmp_path: Path):
     labels.save_queue([item("x001", 100), item("x002", 300), item("x003", 101, repeats="x001")])
     (tmp_path / "exact" / "frames" / "x001").mkdir(parents=True)
     Image.new("RGB", (64, 36)).save(tmp_path / "exact" / "frames" / "x001" / "102.jpg")
+    training = ExactLabels(tmp_path / "exact-train")
+    training.save_queue([item("t001", 100), item("t002", 300)], goal=1)
     with TestClient(app) as c:
-        app.state.exact_labels = labels
+        app.state.exact_labels = {"score": labels, "train": training}
         yield c, labels
 
 
@@ -57,3 +59,14 @@ def test_answers_are_kept_checked_and_taken_back(client) -> None:
         labels.save_queue([item("x001", 500)])
     assert c.delete("/api/labels/exact/x001").json()["moments"][0]["answer"] is None
     assert [i.id for i, _ in load_exact(labels.root)] == ["x002", "x003"] and own_agreement(load_exact(labels.root)) == []
+
+
+def test_the_training_moments_are_kept_apart_and_say_how_many_are_enough(client) -> None:
+    c, labels = client
+    listed = c.get("/api/labels/exact?set=train").json()
+    assert (listed["goal"], [m["id"] for m in listed["moments"]]) == (1, ["t001", "t002"])
+    assert c.get("/api/labels/exact").json()["goal"] is None
+    said = c.put("/api/labels/exact/t001?set=train", json={"verdict": "frame", "frame": 101}).json()
+    assert (said["goal"], said["moments"][0]["answer"]["frame"]) == (1, 101)
+    assert labels.answers() == {} and c.put("/api/labels/exact/t001", json={"verdict": "nobody"}).status_code == 404
+    assert c.get("/api/labels/exact?set=other").status_code == 422

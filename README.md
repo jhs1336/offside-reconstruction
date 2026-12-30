@@ -137,6 +137,7 @@ Interactive API docs, with every route, are at `http://127.0.0.1:8000/docs` (Swa
 | `OFFSIDE_CACHE_GB` | `5` | How large the cache may grow; `0` turns it off |
 | `OFFSIDE_VIDEOS_DIR` | `data/videos/` | Where each video's ground settings and pass searches are saved |
 | `OFFSIDE_GROUND_POSE` | `rtmpose-l-halpe26` | The [ground positions](#ground-positions)' pose network; `synthpose-b` is the one used before |
+| `OFFSIDE_EDITION` | none: everything | What the app offers: `website` or `desktop` ([below](#website-and-desktop-app)) |
 | `OFFSIDE_DEV_TOOLS_KEY` | none: off | Turns on the [developer tools](#developer-tools), and opens them. The only one that can also be in a `.env` file |
 
 ## Running the frontend
@@ -156,6 +157,23 @@ The app is at <http://localhost:5173/>: an incident from the video to the answer
 The earlier interface is still there for testing: [`docs/workbench.md`](./docs/workbench.md).
 
 **Note**: Run the backend and frontend in two terminals. The dev server forwards `/api` to the backend at `http://127.0.0.1:8000`, set in [`apps/web/vite.config.ts`](./apps/web/vite.config.ts).
+
+## Website and desktop app
+
+Both are this same code. [`backend/api/features.py`](./backend/api/features.py) lists what each one offers; the backend refuses the rest, and the interface asks it (`GET /api/features`) and leaves the rest out. Neither is released yet.
+
+| | From the repository | `website` | `desktop` |
+| --- | --- | --- | --- |
+| Opens videos from folders | yes | no | yes |
+| Takes uploads | yes | yes | no |
+| Keeps projects | yes | no: deleted when it stops | yes |
+| Longest pass search | whole match | 30 seconds | whole match |
+| Ball-action spotter | if installed | no | no |
+| Labelling and developer tools | yes | no | no |
+
+What only one of them needs is in [`deploy/website`](./deploy/website/README.md) (the backend on Modal) and [`deploy/desktop`](./deploy/desktop/README.md) (one command that starts the backend and the built interface).
+
+When the interface and the backend are at different addresses, set `VITE_API_URL` to the backend's while building the interface.
 
 ## Using the app
 

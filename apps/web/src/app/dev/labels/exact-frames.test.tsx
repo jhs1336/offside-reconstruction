@@ -6,20 +6,23 @@ import { ExactFrames } from './ExactFrames';
 const moment = (id: string, first: number, answer: ExactAnswer | null = null): ExactMoment => ({ id, first, last: first + 8, width: 1920, height: 1080, at: [900, 500], answer });
 let kept: ExactMoment[];
 let sent: string[];
+let goal: number | null;
 let refuse = false;
 beforeEach(() => {
   kept = [moment('x001', 100, { verdict: 'frame', frame: 103 }), moment('x002', 200), moment('x003', 300)];
   sent = [];
+  goal = null;
   refuse = false;
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === 'PUT') {
       if (refuse) return new Response(JSON.stringify({ detail: 'The disk is full.' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
       const answer = JSON.parse(String(init.body)) as ExactAnswer;
-      sent.push(`${url.split('/').at(-1)} ${answer.verdict} ${answer.frame}`);
-      kept = kept.map((m) => (url.endsWith(m.id) ? { ...m, answer } : m));
+      const [id, set] = url.split('/').at(-1)!.split('?set=');
+      sent.push(`${set === 'train' ? '' : `${set}: `}${id} ${answer.verdict} ${answer.frame}`);
+      kept = kept.map((m) => (id === m.id ? { ...m, answer } : m));
     }
-    return new Response(JSON.stringify({ moments: kept }), { headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify({ moments: kept, goal }), { headers: { 'Content-Type': 'application/json' } });
   }));
 });
 afterEach(() => {
@@ -76,6 +79,29 @@ describe('marking exact frames', () => {
     kept = [];
     render(<ExactFrames active />);
     expect(await screen.findByText(/There are none to mark yet/)).toBeInTheDocument();
+  });
+  it('says when enough are marked, and goes on with the rest', async () => {
+    goal = 2;
+    render(<ExactFrames active />);
+    expect(await screen.findByText('1 of 2')).toBeInTheDocument();
+    expect(screen.queryByText('That is enough.')).not.toBeInTheDocument();
+    press('Enter');
+    expect(await screen.findByText('That is enough.')).toBeInTheDocument();
+    expect(screen.getByText(/1 more are there/)).toBeInTheDocument();
+    press('Enter');
+    expect(await screen.findByText('All of them are marked.')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Passes marked' })).toHaveValue(2);
+    expect(screen.queryByText('That is enough.')).not.toBeInTheDocument();
+  });
+  it('keeps the passes to learn from and those to check with apart', async () => {
+    render(<ExactFrames active />);
+    await screen.findByText('1 of 3');
+    expect(screen.getByRole('button', { name: 'Training' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Checking' }));
+    expect(await screen.findByText(/It never learns from them/)).toBeInTheDocument();
+    await screen.findByText('1 of 3');
+    press('Enter');
+    await waitFor(() => expect(sent).toEqual(['score: x002 frame 204']));
   });
   it('finds the next open one, from the start again if need be', () => {
     const [a, b, c] = kept;

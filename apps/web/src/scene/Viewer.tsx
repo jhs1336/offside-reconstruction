@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { apiUrl } from '../api-url';
 import { useLoadedImage } from '../calibration/use-loaded-image';
 import { MarginPanel } from '../offside/MarginPanel';
 import type { OffsideStatus } from '../offside/offside-api';
@@ -245,7 +246,7 @@ function SceneViewer({ incidentId, active }: { readonly incidentId: string; read
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [expanded, active]);
-  const frameSrc = useLoadedImage(scene?.frame_url ?? `/api/incidents/${encodeURIComponent(incidentId)}/frame`);
+  const frameSrc = useLoadedImage(apiUrl(scene?.frame_url ?? `/api/incidents/${encodeURIComponent(incidentId)}/frame`));
   const bodies = useMemo(() => worldBodies(scene?.world ?? null, state.meshes), [scene, state.meshes]);
 
   // Corrected in another tab since: the live scene is built again on coming back to this one.

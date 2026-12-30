@@ -6,6 +6,7 @@
  * annotations and calibration clicks. Masks are COCO run-length encoding:
  * runs alternate 0, 1, 0, … over the pixels column by column.
  */
+import { apiUrl } from '../api-url';
 import { requestJson } from '../video/api';
 
 export type DetectionClass = 'player' | 'goalkeeper' | 'referee' | 'other_person' | 'person' | 'ball';
@@ -181,5 +182,5 @@ export function resetRole(incidentId: string, detectionId: string): Promise<Dete
 }
 
 export function detectionDebugUrl(incidentId: string, createdAt: string): string {
-  return `${incidentDetectionUrl(incidentId)}/debug.png?t=${encodeURIComponent(createdAt)}`;
+  return apiUrl(`${incidentDetectionUrl(incidentId)}/debug.png?t=${encodeURIComponent(createdAt)}`);
 }

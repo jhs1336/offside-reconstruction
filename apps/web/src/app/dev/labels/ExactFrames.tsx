@@ -1,13 +1,14 @@
 /**
  * Marking the exact frame of a pass, one after another: go to the frame where
- * the foot is on the ball, press Enter, and the next one opens. It is what the
- * frame the app picks by itself is scored on.
+ * the foot is on the ball, press Enter, and the next one opens. There are two
+ * sets: what picks the frame in the app is fitted on one (training) and scored
+ * on the other (checking).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { exactFrameUrl, listExact, nextOpen, saveExact, type ExactAnswer, type ExactMoment } from '../../../labels/exact-labels-api';
+import { exactFrameUrl, listExact, nextOpen, saveExact, type ExactAnswer, type ExactMoment, type ExactMoments, type ExactSet } from '../../../labels/exact-labels-api';
 import { messageOf } from '../../format';
 import { Picture, type PictureHandle } from '../../incident/Picture';
-import { Button, Facts, Section } from '../../ui/controls';
+import { Button, Facts, Section, Segments } from '../../ui/controls';
 import { Problem } from '../ui';
 import { useKeys } from './use-keys';
 
@@ -16,20 +17,21 @@ const ROUND = 100;
 const SMALL = [150, 180] as const;
 
 /** Load the pictures of a moment ahead, so that stepping never waits. */
-function useAhead(moments: readonly (ExactMoment | undefined)[]) {
+function useAhead(set: ExactSet, moments: readonly (ExactMoment | undefined)[]) {
   const held = useRef<HTMLImageElement[]>([]);
   const key = moments.map((m) => m?.id ?? '').join('|');
   useEffect(() => {
     held.current = moments.flatMap((m) => (m === undefined ? [] : Array.from({ length: m.last - m.first + 1 }, (_, i) => {
       const image = new Image();
-      image.src = exactFrameUrl(m.id, m.first + i);
+      image.src = exactFrameUrl(set, m.id, m.first + i);
       return image;
     })));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the moments with these ids
   }, [key]);
 }
 
-function Marking({ moment: m, active, busy, onAnswer, onBack }: {
+function Marking({ set, moment: m, active, busy, onAnswer, onBack }: {
+  readonly set: ExactSet;
   readonly moment: ExactMoment;
   readonly active: boolean;
   readonly busy: boolean;
@@ -63,14 +65,14 @@ function Marking({ moment: m, active, busy, onAnswer, onBack }: {
   return (
     <>
       <div className="dev-label__picture">
-        <Picture ref={picture} src={exactFrameUrl(m.id, frame)} width={m.width} height={m.height} label={`Frame ${frame - m.first + 1} of ${frames.length}`} />
+        <Picture ref={picture} src={exactFrameUrl(set, m.id, frame)} width={m.width} height={m.height} label={`Frame ${frame - m.first + 1} of ${frames.length}`} />
         <footer className="frames" aria-label="Frames">
           <ol>
             {frames.map((f) => (
               <li key={f}>
                 <button type="button" aria-label={`Frame ${f - m.first + 1}`} aria-pressed={f === frame} data-chosen={m.answer?.frame === f || undefined} onClick={() => go(f)}>
                   <svg viewBox={`${m.at[0] - SMALL[0] / 2} ${m.at[1] - SMALL[1] / 2} ${SMALL[0]} ${SMALL[1]}`} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-                    <image href={exactFrameUrl(m.id, f)} width={m.width} height={m.height} />
+                    <image href={exactFrameUrl(set, m.id, f)} width={m.width} height={m.height} />
                   </svg>
                   <span>{f - m.first + 1}</span>
                 </button>
@@ -93,39 +95,50 @@ function Marking({ moment: m, active, busy, onAnswer, onBack }: {
           {onBack ? <Button kind="quiet" onClick={onBack}>Back to the one before</Button> : null}
         </Section>
         <Section title="Keys">
-          <Facts rows={[['â† â†’', 'a frame, five with Shift'], ['Enter', 'this frame'], ['N', 'nobody plays it'], ['U', 'cannot tell'], ['Backspace', 'the one before']]} />
+          <Facts rows={[['← →', 'a frame, five with Shift'], ['Enter', 'this frame'], ['N', 'nobody plays it'], ['U', 'cannot tell'], ['Backspace', 'the one before']]} />
         </Section>
       </aside>
     </>
   );
 }
 
+const SETS = [['train', 'Training'], ['score', 'Checking']] as const;
+const WHAT: Record<ExactSet, string> = {
+  train: 'The app learns to pick the frame from these. They come in random order, so you can stop at any point.',
+  score: 'What the app picks is checked against these. It never learns from them. Some come twice, on purpose.',
+};
+
 export function ExactFrames({ active }: { readonly active: boolean }) {
-  const [moments, setMoments] = useState<readonly ExactMoment[] | null>(null);
+  const [set, setSet] = useState<ExactSet>('train');
+  return <Marked key={set} set={set} active={active} onSet={setSet} />;
+}
+
+function Marked({ set, active, onSet }: { readonly set: ExactSet; readonly active: boolean; readonly onSet: (set: ExactSet) => void }) {
+  const [listed, setListed] = useState<ExactMoments | null>(null);
   const [at, setAt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const waiting = active && moments === null;
+  const waiting = active && listed === null;
   useEffect(() => {
     if (!waiting) return;
     const controller = new AbortController();
-    listExact(controller.signal).then((all) => {
-      setMoments(all);
-      setAt(nextOpen(all, all.length - 1) ?? 0);
+    listExact(set, controller.signal).then((now) => {
+      setListed(now);
+      setAt(nextOpen(now.moments, now.moments.length - 1) ?? 0);
     }, (err: unknown) => { if (!controller.signal.aborted) setError(messageOf(err)); });
     return () => controller.abort();
-  }, [waiting]);
-  const all = moments ?? [];
+  }, [waiting, set]);
+  const all = listed?.moments ?? [];
   const m = all[at];
   const then = nextOpen(all, at);
-  useAhead(active ? [m, then === null || then === at ? undefined : all[then]] : []);
+  useAhead(set, active ? [m, then === null || then === at ? undefined : all[then]] : []);
   const answer = async (said: ExactAnswer) => {
     setBusy(true);
     setError(null);
     try {
-      const now = await saveExact(m.id, said);
-      setMoments(now);
-      setAt(nextOpen(now, at) ?? at);
+      const now = await saveExact(set, m.id, said);
+      setListed(now);
+      setAt(nextOpen(now.moments, at) ?? at);
     } catch (err) {
       setError(`Not saved: ${messageOf(err)}`);
     } finally {
@@ -133,19 +146,23 @@ export function ExactFrames({ active }: { readonly active: boolean }) {
     }
   };
   const done = all.filter((x) => x.answer !== null).length;
+  const goal = listed?.goal ?? all.length;
   return (
     <div className="dev-label" style={{ gridTemplateColumns: '180px minmax(0, 1fr) 300px' }}>
       <aside style={{ border: 0, borderRight: '1px solid var(--edge)' }}>
-        <Section title="Passes" aside={<span className="count">{done} of {all.length}</span>}>
-          {all.length > 0 ? <div className="working"><progress aria-label="Passes marked" value={done} max={all.length} /></div> : null}
-          {moments !== null && all.length === 0 ? <p className="note">There are none to mark yet. They are made with â€œevaluation pass-reliability queueâ€.</p> : null}
+        <Section title="Passes" aside={<span className="count">{done} of {goal}</span>}>
+          <Segments label="Which passes" value={set} options={SETS} disabled={busy} onChange={onSet} />
+          <p className="note">{WHAT[set]}</p>
+          {all.length > 0 ? <div className="working"><progress aria-label="Passes marked" value={Math.min(done, goal)} max={goal} /></div> : null}
+          {listed !== null && all.length === 0 ? <p className="note">There are none to mark yet. They are made with “evaluation {set === 'train' ? 'contact-marks' : 'pass-reliability'} queue”.</p> : null}
           {all.length > 0 && done === all.length ? <p className="note"><b>All of them are marked.</b> Thank you.</p> : null}
-          {all.length > 0 ? <p className="note">Every answer is saved at once: stop whenever you like. Some come twice, on purpose.</p> : null}
+          {done >= goal && done < all.length ? <p className="note"><b>That is enough.</b> Thank you. {all.length - done} more are there if you want to go on: each one still helps.</p> : null}
+          {all.length > 0 ? <p className="note">Every answer is saved at once.</p> : null}
           <Problem text={error} />
         </Section>
       </aside>
-      {m === undefined ? <div className="pictures"><p className="picture__wait">{moments === null && error === null ? 'Looking for passes to mark' : ''}</p></div>
-        : <Marking key={m.id} moment={m} active={active} busy={busy} onAnswer={(said) => void answer(said)} onBack={at > 0 ? () => setAt(at - 1) : null} />}
+      {m === undefined ? <div className="pictures"><p className="picture__wait">{listed === null && error === null ? 'Looking for passes to mark' : ''}</p></div>
+        : <Marking key={m.id} set={set} moment={m} active={active} busy={busy} onAnswer={(said) => void answer(said)} onBack={at > 0 ? () => setAt(at - 1) : null} />}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 /** What the user decided once they had seen the answer, and the page that says so (`backend/api/verdict.py`, `report.py`). */
+import { apiUrl } from '../api-url';
 import { requestJson } from '../video/api';
 import type { Classification } from './offside-api';
 
@@ -32,7 +33,7 @@ export async function makeReport(id: string, footage: Blob, scene: Blob | null, 
   body.append('footage', footage, 'footage.png');
   if (scene !== null) body.append('scene', scene, 'scene.png');
   body.append('names', JSON.stringify(names));
-  const response = await fetch(`/api/incidents/${encodeURIComponent(id)}/report`, { method: 'POST', body });
+  const response = await fetch(apiUrl(`/api/incidents/${encodeURIComponent(id)}/report`), { method: 'POST', body });
   if (response.ok) return response.blob();
   const problem = (await response.json().catch(() => null)) as { readonly detail?: unknown } | null;
   throw new Error(typeof problem?.detail === 'string' ? problem.detail : 'The report could not be made.');

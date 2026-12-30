@@ -68,6 +68,7 @@ from .camera_tracking import start_camera_track
 from .camera_tracking_models import CameraTrackRequest
 from .detection import detect_incident
 from .dev_files import InUseError, TrashError, UnknownFileError
+from .features import features_of, needs_local_files
 from .gpu import bodies_aside, drop_bodies
 from .ground_positions import estimate_ground_positions, estimate_track_positions
 from .incident_models import CreateIncidentRequest, IncidentRecord
@@ -371,6 +372,10 @@ def add_video(project_id: str, request: Request,
     project = _project(request, project_id)
     if (file is None) == (path is None):
         raise HTTPException(422, "Send either file (an upload) or path (a video on this machine).")
+    if path is not None:
+        needs_local_files(request)
+    elif not features_of(request.app).uploads:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Videos cannot be uploaded here. Open one from its folder.")
     roots: list[Path] = request.app.state.media_roots
 
     def check(candidate: Path) -> None:

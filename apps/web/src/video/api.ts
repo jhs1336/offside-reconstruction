@@ -5,6 +5,7 @@
  * Frames are always identified by their integer PTS. `*_s` values are for
  * display only.
  */
+import { apiUrl } from '../api-url';
 
 export interface Rational {
   readonly numerator: number;
@@ -94,7 +95,7 @@ async function errorDetail(response: Response): Promise<string> {
 export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, init);
+    response = await fetch(apiUrl(url), init);
   } catch (err) {
     if (init?.signal?.aborted) throw err;
     throw new ApiError(UNREACHABLE, 0);
@@ -138,9 +139,9 @@ export function frameImageUrl(id: string, pts: number, options: FrameImageOption
   if (options.maxWidth !== undefined) params.set('max_width', String(options.maxWidth));
   if (options.quality !== undefined) params.set('quality', String(options.quality));
   const query = params.toString();
-  return `${videoUrl(id)}/frames/${pts}/image${query ? `?${query}` : ''}`;
+  return apiUrl(`${videoUrl(id)}/frames/${pts}/image${query ? `?${query}` : ''}`);
 }
 
 export function frameThumbnailUrl(id: string, pts: number, size = 240): string {
-  return `${videoUrl(id)}/frames/${pts}/thumbnail?size=${size}`;
+  return apiUrl(`${videoUrl(id)}/frames/${pts}/thumbnail?size=${size}`);
 }

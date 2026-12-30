@@ -175,6 +175,11 @@ or the annotated ball (``pass_detection_benchmark``).
 near a pass in three whole matches (SN-PCBAS-2026), and counts the passes it
 misses, makes up, and picks rightly by itself (``pass_reliability_benchmark``).
 
+    uv run python -m backend.vision.evaluation contact-marks fetch|find|queue
+
+``contact-marks`` lines up passes of training matches whose exact frame is to
+be marked by hand, for the frame model to learn from (``contact_marks``).
+
     uv run python -m backend.vision.evaluation pass-receiver [--split valid|test] [--fit] [--pipeline] [--report FILE]
 
 ``pass-receiver`` scores whom a pass is for (``passes.receiver``) on passes
@@ -361,6 +366,10 @@ def main(argv: list[str] | None = None) -> int:
     from .pass_reliability_benchmark import add_arguments as _pass_reliability_arguments
 
     _pass_reliability_arguments(prl)
+    cmk = sub.add_parser("contact-marks", help="Line up passes whose exact frame is to be marked by hand, to learn from.")
+    from .contact_marks import add_arguments as _contact_marks_arguments
+
+    _contact_marks_arguments(cmk)
     rcv = sub.add_parser("pass-receiver", help="Score whom a pass is for, on SoccerNet GSR.")
     from .receiver_benchmark import add_arguments as _receiver_arguments
 
@@ -425,6 +434,10 @@ def main(argv: list[str] | None = None) -> int:
         from .pass_detection_benchmark import main as _pass_detection
 
         return _pass_detection(args)
+    if args.command == "contact-marks":
+        from .contact_marks import main as _contact_marks
+
+        return _contact_marks(args)
     if args.command == "pass-reliability":
         from .pass_reliability_benchmark import main as _pass_reliability
 

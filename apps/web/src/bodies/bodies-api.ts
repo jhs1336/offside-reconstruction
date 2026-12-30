@@ -24,6 +24,7 @@
  * score), and each mesh vertex its body part's confidence (`_CONFIDENCE`
  * in the glTF file).
  */
+import { apiUrl } from '../api-url';
 import type { Point2, Vector3 } from '../selection/selection-api';
 import { requestJson } from '../video/api';
 import type { WorldTransform } from '../world/world-api';
@@ -513,7 +514,7 @@ export function reconstructBodies(
 
 /** The meshes of one reconstruction; `version` (its time) defeats the browser cache. */
 export function bodyMeshUrl(incidentId: string, approach: BodyApproach, version: string): string {
-  return `${bodiesUrl(incidentId)}/${approach}.glb?v=${encodeURIComponent(version)}`;
+  return apiUrl(`${bodiesUrl(incidentId)}/${approach}.glb?v=${encodeURIComponent(version)}`);
 }
 
 export const PROMPT_LABEL: Record<PromptMode, string> = {

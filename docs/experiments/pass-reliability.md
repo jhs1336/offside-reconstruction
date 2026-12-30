@@ -86,7 +86,7 @@ Three changes, chosen on the ten training matches with each scored by a model of
 
 ## The exact frame: to be marked by hand
 
-`evaluation pass-reliability queue` lined up 100 moments of the validation matches: 75 passes both have, 15 only ours has, 10 only the labels have. 20 come twice, to show how closely a person agrees with themselves. They are marked in the developer tools (**Labels**, **Exact frame of a pass**), which never say what a moment was made from. Then:
+`evaluation pass-reliability queue` lined up 100 moments of the validation matches: 75 passes both have, 15 only ours has, 10 only the labels have. 20 come twice, to show how closely a person agrees with themselves. They are marked in the developer tools (**Labels**, **Exact frame of a pass**, **Checking**), which never say what a moment was made from. The set beside it, **Training**, is from other matches and is what the frame model is to be fitted on ([contact-frame-data.md](./contact-frame-data.md)). Then:
 
 1. `evaluation pass-reliability frames` scores our frame against them.
 2. The frame percentages, which the app shows under each frame, are corrected by them.

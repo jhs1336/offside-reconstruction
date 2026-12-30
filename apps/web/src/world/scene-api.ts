@@ -4,6 +4,7 @@
  * own (the selection's people and roles, the bodies' meshes, the frame it
  * shows), what each part came from, and what does not fit.
  */
+import { apiUrl } from '../api-url';
 import type { BodyApproach } from '../bodies/bodies-api';
 import type { OffsideStatus } from '../offside/offside-api';
 import type { OffsideSelection } from '../selection/selection-api';
@@ -125,11 +126,11 @@ export interface SceneListEntry {
 }
 
 export function finalSceneUrl(incidentId: string, approach: SceneApproach = 'auto'): string {
-  return `/api/incidents/${encodeURIComponent(incidentId)}/scene?approach=${approach}`;
+  return apiUrl(`/api/incidents/${encodeURIComponent(incidentId)}/scene?approach=${approach}`);
 }
 
 export function storedSceneUrl(incidentId: string): string {
-  return `/api/incidents/${encodeURIComponent(incidentId)}/scene/stored`;
+  return apiUrl(`/api/incidents/${encodeURIComponent(incidentId)}/scene/stored`);
 }
 
 /** The scene as the incident's saved inputs give it now. */

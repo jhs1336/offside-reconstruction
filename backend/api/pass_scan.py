@@ -41,6 +41,7 @@ from backend.vision.passes.scoring import default_model
 from backend.vision.passes.spotter import Spotter, SpotterUnavailable, release_shared
 from backend.vision.video import FrameCache, FrameReader
 
+from .features import check_search_length
 from .gpu import bodies_aside, give_back
 from .incident_store import now_utc
 from .pass_scan_models import (
@@ -286,6 +287,12 @@ def _entry(request: Request, video_id: str) -> VideoEntry:
     return entry
 
 
+def _seconds(entry: VideoEntry, first: int, last: int) -> float:
+    """How long the video takes from one frame to another."""
+    index = entry.reader.index
+    return float(index.seconds_of(index.pts_at(last)) - index.seconds_of(index.pts_at(first)))
+
+
 def _record(request: Request, video_id: str, scan_id: str) -> PassScanRecord:
     try:
         return _store(request).get_scan(video_id, scan_id)
@@ -366,6 +373,7 @@ def start_pass_scan(video_id: str, body: PassScanRequest, request: Request) -> P
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That PTS is not a frame of this video.") from None
     if last - first < 10:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose a stretch of at least ten frames.")
+    check_search_length(request, lambda: _seconds(entry, first, last))
     record = PassScanRecord(id=new_scan_id(), video_id=entry.id, file_name=entry.path.name, created_at=now_utc(),
                             request=body, first_frame_index=first, last_frame_index=last,
                             chunk_frames=service.settings.chunk_frames)
@@ -432,6 +440,7 @@ def resume_pass_scan(video_id: str, scan_id: str, request: Request) -> PassScanS
     if service.busy():
         raise HTTPException(status.HTTP_409_CONFLICT, "A scan is already running; stop it or wait for it.")
     entry = _entry(request, video_id)
+    check_search_length(request, lambda: _seconds(entry, record.first_frame_index, record.last_frame_index))
     service.start(_store(request), entry, record)
     return _status(request, record)
 

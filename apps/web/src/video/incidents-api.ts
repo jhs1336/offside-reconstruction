@@ -3,6 +3,7 @@
  * and PTS; the backend works out every timing value from its own frame
  * index, so no rounded browser time is ever stored.
  */
+import { apiUrl } from '../api-url';
 import { requestJson, type Rational, type VideoSummary } from './api';
 
 const BASE = '/api/incidents';
@@ -159,5 +160,5 @@ export function verifyIncident(id: string, videoId: string): Promise<IncidentVer
 }
 
 export function incidentFrameUrl(id: string): string {
-  return `${incidentUrl(id)}/frame`;
+  return apiUrl(`${incidentUrl(id)}/frame`);
 }

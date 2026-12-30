@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { isActive, refinedFrame, type PassPerson, type PassRecord } from '../../passes/pass-scan-api';
 import { frameImageUrl, frameThumbnailUrl } from '../../video/api';
 import { DevSlot } from '../dev/slots';
+import { useFeatures } from '../features';
 import { clock, duration, plural } from '../format';
 import { Picture, CloseUp } from '../incident/Picture';
 import { lookOf } from '../people';
@@ -23,10 +24,12 @@ export function MomentList({ moment: m }: { readonly moment: Moment }) {
   const [range, setRange] = useState<string>(String(RANGES[0]));
   const [unlikely, setUnlikely] = useState(false);
   const { scans, found } = m;
+  const longest = useFeatures()?.longest_search_s ?? null;
   if (m.timeline === null) return <Section title="Passes"><p className="note">Opening the video.</p></Section>;
   const pts = m.timeline.pts;
   const frames = (seconds: number) => Math.round(seconds / m.frameSeconds);
   const [first, last] = range === 'all' ? [0, m.count - 1] : [Math.max(0, m.frame - frames(Number(range))), Math.min(m.count - 1, m.frame + frames(Number(range)))];
+  const whole = longest === null || m.time(m.count - 1) - m.time(0) <= longest;
   const start = () => void scans.start(range === 'all' ? { players: true } : { start_pts: pts[first], end_pts: pts[last], players: true });
   const scan = scans.status?.scan ?? null;
   const running = scan !== null && isActive(scan.state);
@@ -44,7 +47,7 @@ export function MomentList({ moment: m }: { readonly moment: Moment }) {
           </>
         ) : (
           <div className="ask-scan">
-            <Select label="Where to look" value={range} onChange={setRange} options={[...RANGES.map((s) => [String(s), `${s} seconds either side`] as const), ['all', 'The whole video'] as const]} />
+            <Select label="Where to look" value={range} onChange={setRange} options={[...RANGES.map((s) => [String(s), `${s} seconds either side`] as const), ...(whole ? [['all', 'The whole video'] as const] : [])]} />
             <Button onClick={start} disabled={scans.busy}>{scan === null ? 'Find passes' : 'Search again'}</Button>
             <p className="note">Looks {range === 'all' ? 'through all of it' : `from ${clock(m.time(first), 0)} to ${clock(m.time(last), 0)}`} and takes about {duration((last - first) * (scans.pace ?? SCAN_S))}. You can go on meanwhile.</p>
           </div>

@@ -57,7 +57,7 @@ import numpy as np
 from ..ball.models import BallTrack
 from ..passes.exact import DEFAULT_EXACT
 from ..passes.interaction import PersonPose
-from ..passes.models import ScanChunk
+from ..passes.models import ScanChunk, TouchRecord
 from ..passes.pipeline import Evidence
 from ..passes.spotter import SpotterScores
 from .pcbas import DEFAULT_PCBAS_CACHE, FPS, Action, Match, match_names, read_match, read_video
@@ -457,6 +457,13 @@ SHOWN, BEFORE = 25, (8, 16)
 CUT = (960, 540)
 
 
+def ball_at(touch: TouchRecord) -> tuple[float, float] | None:
+    """Where the ball is in the touch's frame, if it is known."""
+    if touch.refinement is None:
+        return touch.point
+    return next((f.ball for f in touch.refinement.frames if f.frame_index == touch.frame_index), None)
+
+
 def queue_items(scored: list[dict], chunks: dict[str, ScanChunk], matches: dict[str, Match], seed: int = SEED) -> list[dict]:
     """The moments to mark, in the order to mark them: ``match``, the first of
     its frames, where the ball is, what it was made from, and the place in the
@@ -468,10 +475,7 @@ def queue_items(scored: list[dict], chunks: dict[str, ScanChunk], matches: dict[
         touches = {t.frame_index: t for t in chunks[s["window"]].touches}
         for r in s["rows"]:
             touch = touches.get(r.get("ours"))
-            ball = None
-            if touch is not None:
-                ball = next((f.ball for f in touch.refinement.frames if f.frame_index == touch.frame_index), None) \
-                    if touch.refinement is not None else touch.point
+            ball = ball_at(touch) if touch is not None else None
             about = {"window": s["window"], "ours": r.get("ours"), "touch": touch.id if touch is not None else None}
             if r.get("how") == "found" and ball is not None:
                 kinds["found"].append({"match": name, "frame": r["ours"], "at": ball, "about": about | {"theirs": r["frame"], "kind": "found"}})

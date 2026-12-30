@@ -9,7 +9,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from backend.vision.video import (
     FrameDecodeError,
@@ -20,6 +20,7 @@ from backend.vision.video import (
     thumbnail,
 )
 
+from .features import needs_local_files
 from .media import MediaAccessError, MediaPathError, list_video_files, resolve_local_path
 from .schemas import FramePtsList, FrameRef, RegisterVideoRequest, VideoDetails, VideoFile, VideoSummary
 from .video_registry import VideoEntry, VideoNotFoundError, VideoNotReadyError, VideoRegistry
@@ -108,7 +109,7 @@ def _parse_time(raw: str) -> Decimal:
     return seconds.quantize(_TIME_QUANTUM)
 
 
-@router.get("")
+@router.get("", dependencies=[Depends(needs_local_files)])
 def list_videos(request: Request) -> list[VideoFile]:
     """The video files in the allowed media folders, to choose one to open."""
     roots = request.app.state.media_roots
@@ -125,7 +126,7 @@ def list_videos(request: Request) -> list[VideoFile]:
     return out
 
 
-@router.post("", status_code=status.HTTP_202_ACCEPTED)
+@router.post("", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(needs_local_files)])
 def register_video(body: RegisterVideoRequest, request: Request) -> VideoSummary:
     """Start probing a video. Poll ``GET /api/videos/{id}`` until it is ready."""
     try:

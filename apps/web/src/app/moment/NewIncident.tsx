@@ -4,6 +4,7 @@ import { requestJson } from '../../video/api';
 import { createIncident, listIncidents } from '../../video/incidents-api';
 import { useVideoLoader } from '../../video/use-video-loader';
 import { DevSlot } from '../dev/slots';
+import { useFeatures } from '../features';
 import { fileSize, messageOf, videoName } from '../format';
 import { STEPS } from '../incident/steps';
 import { go } from '../route';
@@ -19,6 +20,24 @@ interface VideoFile {
 }
 
 function ChooseVideo() {
+  const features = useFeatures();
+  if (features?.open_local_files) return <VideosHere />;
+  return (
+    <div className="page">
+      <header className="page__head">
+        <IconButton icon="back" label="All incidents" onClick={() => go({ screen: 'library' })} />
+        <h1>Choose a video</h1>
+      </header>
+      <main className="page__body page__body--narrow">
+        {features === null ? <Working label="Looking for videos" /> : <p className="note">Videos cannot be added here yet. To open an incident exported from the app, use Import project in the list of incidents.</p>}
+      </main>
+      <Tips />
+    </div>
+  );
+}
+
+/** Those in the folders of the computer the backend is on. */
+function VideosHere() {
   const [files, setFiles] = useState<readonly VideoFile[] | null>(null);
   /** Videos with incidents: their folders come first. */
   const [used, setUsed] = useState<ReadonlySet<string>>(new Set());

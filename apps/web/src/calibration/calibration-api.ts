@@ -19,6 +19,7 @@
  * its errors against the frame's detected lines and landmarks and the
  * clicks, and whether it may be accepted without a person checking it.
  */
+import { apiUrl } from '../api-url';
 import { requestJson } from '../video/api';
 
 export type Point2 = readonly [number, number];
@@ -580,7 +581,7 @@ export function solveIncidentCalibration(
 
 /** The saved calibration's debug image (PNG); `version` defeats the browser cache. */
 export function calibrationDebugUrl(incidentId: string, version = ''): string {
-  return `${calibrationUrl(incidentId)}/debug.png${version ? `?v=${encodeURIComponent(version)}` : ''}`;
+  return apiUrl(`${calibrationUrl(incidentId)}/debug.png${version ? `?v=${encodeURIComponent(version)}` : ''}`);
 }
 
 export function getCalibration(incidentId: string, signal?: AbortSignal): Promise<CalibrationRecord> {

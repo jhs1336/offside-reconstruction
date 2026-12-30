@@ -1,8 +1,10 @@
 /** Every incident, by the video it is from. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiUrl } from '../../api-url';
 import { deleteForGood, deleteIncident, importProject, listDeleted, putBack, renameIncident, type DeletedProject, type ImportedProject } from '../../projects/projects-api';
 import { listScenes, type SceneListEntry } from '../../world/scene-api';
 import { listIncidents, type IncidentSummary } from '../../video/incidents-api';
+import { useFeatures } from '../features';
 import { clock, DECISION, fileSize, messageOf, plural, videoName, whenText } from '../format';
 import { listReplaced } from '../incident/plan';
 import { STEPS } from '../incident/steps';
@@ -41,7 +43,7 @@ function Card({ entry: { incident: i, done }, older, onRename, onDelete }: {
   return (
     <>
       <button type="button" className="card" onClick={() => go({ screen: 'incident', id: i.id, step: null })}>
-        <img src={`/api/incidents/${encodeURIComponent(i.id)}/thumbnail?size=480`} alt="" loading="lazy" decoding="async" />
+        <img src={apiUrl(`/api/incidents/${encodeURIComponent(i.id)}/thumbnail?size=480`)} alt="" loading="lazy" decoding="async" />
         <span className="card__text">
           <strong>{i.name ?? clock(i.time_s)}</strong>
           <small data-decision={i.decision ?? undefined}>{i.decision ? `Decided: ${DECISION[i.decision]}` : STATE[done]}</small>
@@ -98,6 +100,7 @@ function Deleted({ all, busy, onBack, onGone }: {
 }
 
 export function Library() {
+  const features = useFeatures();
   const [entries, setEntries] = useState<readonly Entry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [find, setFind] = useState('');
@@ -197,6 +200,7 @@ export function Library() {
         <Button kind="main" onClick={() => go({ screen: 'new', video: null, at: null })}>New incident</Button>
       </header>
       <main className="page__body">
+        {features?.keeps_projects === false ? <p className="note">Incidents are deleted at the end of your visit. Export one to keep it.</p> : null}
         {importing !== null ? <Working label={`Importing ${importing}`} /> : null}
         {importError !== null ? <Alert tone="bad" title="The project was not imported"><p>{importError}</p></Alert> : null}
         {imported !== null ? (
@@ -234,7 +238,7 @@ export function Library() {
           if (undo?.id === id) setUndo(null);
           await deleteForGood(id);
         })} />
-        <footer className="page__foot"><a href="workbench.html">Workbench: every tool and measurement</a></footer>
+        {features?.developer_tools ? <footer className="page__foot"><a href="workbench.html">Workbench: every tool and measurement</a></footer> : null}
       </main>
     </div>
   );

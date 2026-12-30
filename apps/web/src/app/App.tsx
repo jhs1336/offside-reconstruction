@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { FeaturesContext, useLoadedFeatures } from './features';
 import { Workspace } from './incident/Workspace';
 import { Library } from './library/Library';
 import { NewIncident } from './moment/NewIncident';
@@ -23,6 +24,7 @@ export function App() {
   /** Goes up to open the screen afresh. */
   const [round, setRound] = useState(0);
   const again = () => setRound((n) => n + 1);
+  const features = useLoadedFeatures();
   return (
     <Boundary
       key={`${route.screen} ${route.screen === 'incident' ? route.id : ''} ${round}`}
@@ -38,7 +40,7 @@ export function App() {
         </div>
       )}
     >
-      <Screen route={route} onAgain={again} />
+      <FeaturesContext value={features}><Screen route={route} onAgain={again} /></FeaturesContext>
     </Boundary>
   );
 }
