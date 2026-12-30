@@ -22,10 +22,12 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import closing
 from datetime import datetime, timezone
 
 import numpy as np
 
+from ..ahead import ahead
 from ..tracking.gmc import SparseFlowGmc
 from ..tracking.models import FrameTime
 from .detector import BallDetector, fuse
@@ -166,7 +168,6 @@ def track_ball(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: BallDet
     warnings: list[str] = []
     size = (0, 0)
     done = 0
-    resets = 0
 
     # Frame k is detected once frame k+1 has arrived (a temporal detector
     # looks at both neighbours), so keep three frames in hand.
@@ -193,22 +194,26 @@ def track_ball(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: BallDet
         if progress is not None:
             progress(done, (total or 0) + (2 * second.frames + 1 if second is not None and total else 0))
 
-    for when, image in frames:
-        size = (image.shape[1], image.shape[0])
-        cut = when.frame_index in cut_frames and bool(window)
-        if cut:
-            gmc.reset()
-            resets += 1
-        boxes = np.asarray(people.get(when.frame_index, ()) if people else (), float).reshape(-1, 4)
-        estimate = gmc.apply(image, boxes)
-        warp = estimate.affine if estimate.ok and not cut and window else None
-        window.append((when, image, warp, cut))
-        if len(window) >= 2:
-            # The newest frame is the following frame of the one before it,
-            # unless a cut lies between them.
-            process(len(window) - 2, None if cut or not temporal else image)
-        if len(window) > 2:
-            window.pop(0)
+    def moved() -> Iterable[tuple[FrameTime, np.ndarray, np.ndarray | None, bool]]:
+        """Each frame with the camera's motion since the one before."""
+        for n, (when, image) in enumerate(frames):
+            cut = when.frame_index in cut_frames and n > 0
+            if cut:
+                gmc.reset()
+            boxes = np.asarray(people.get(when.frame_index, ()) if people else (), float).reshape(-1, 4)
+            estimate = gmc.apply(image, boxes)
+            yield when, image, estimate.affine if estimate.ok and not cut and n > 0 else None, cut
+
+    with closing(ahead(moved())) as coming:
+        for when, image, warp, cut in coming:
+            size = (image.shape[1], image.shape[0])
+            window.append((when, image, warp, cut))
+            if len(window) >= 2:
+                # The newest frame is the following frame of the one before it,
+                # unless a cut lies between them.
+                process(len(window) - 2, None if cut or not temporal else image)
+            if len(window) > 2:
+                window.pop(0)
     if not window:
         raise ValueError("No frames to track.")
     process(len(window) - 1, None)
@@ -236,6 +241,7 @@ def track_ball(frames: Iterable[tuple[FrameTime, np.ndarray]], detector: BallDet
                 tracker.step(*step)
             track_points = points_of(tracker.finish(), times, settings)
     segments = segments_of(track_points)
+    resets = sum(cut for _, _, cut in steps)
     if resets:
         warnings.append(f"The picture cut to another view {resets} time{'s' if resets > 1 else ''}; "
                         "the ball is not followed across a cut.")

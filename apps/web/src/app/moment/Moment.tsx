@@ -1,6 +1,6 @@
 /** The Moment step: the passes found, the frame large, and the frames round it. */
 import { useState, type ReactNode } from 'react';
-import { actionLabel, isActive, PART_LABEL, refinedFrame, visibleTouches, type PassPerson, type PassRecord, type TouchRecord } from '../../passes/pass-scan-api';
+import { isActive, refinedFrame, type PassPerson, type PassRecord } from '../../passes/pass-scan-api';
 import { frameImageUrl, frameThumbnailUrl } from '../../video/api';
 import { DevSlot } from '../dev/slots';
 import { clock, duration, plural } from '../format';
@@ -8,16 +8,12 @@ import { Picture, CloseUp } from '../incident/Picture';
 import { lookOf } from '../people';
 import { Button, Facts, IconButton, Section, Select, Working } from '../ui/controls';
 import { Icon } from '../ui/Icon';
+import { sureOf, wordsOf } from './use-found';
 import type { Moment } from './use-moment';
 
-/** Seconds a scan takes for each frame, roughly. */
+/** Seconds a search takes for each frame, until this video's own searches tell: measured on real ones. */
 const SCAN_S = 0.3;
 const RANGES = [5, 15] as const;
-
-function touchWords(t: TouchRecord): string {
-  const what = t.action ? actionLabel(t.action) : t.kind === 'pass' ? 'Pass' : 'Touch';
-  return t.part !== null ? `${what}, ${PART_LABEL[t.part] ?? t.part}` : what;
-}
 
 const CAME: Readonly<Record<PassRecord['outcome'], string>> = { received: 'to a teammate', opponent: 'an opponent got it', unseen: 'not seen to arrive' };
 const Shirt = ({ of }: { readonly of: PassPerson }) => (of.colour === null ? null : <i className="swatch" style={{ background: lookOf(of.colour)?.fill }} />);
@@ -26,73 +22,61 @@ const Shirt = ({ of }: { readonly of: PassPerson }) => (of.colour === null ? nul
 export function MomentList({ moment: m }: { readonly moment: Moment }) {
   const [range, setRange] = useState<string>(String(RANGES[0]));
   const [unlikely, setUnlikely] = useState(false);
-  const { scans } = m;
+  const { scans, found } = m;
   if (m.timeline === null) return <Section title="Passes"><p className="note">Opening the video.</p></Section>;
   const pts = m.timeline.pts;
   const frames = (seconds: number) => Math.round(seconds / m.frameSeconds);
-  const spanOf = (r: string): [number, number] =>
-    r === 'all' ? [0, m.count - 1] : [Math.max(0, m.frame - frames(Number(r))), Math.min(m.count - 1, m.frame + frames(Number(r)))];
-  const span = spanOf(range);
-  const start = () => {
-    const [first, last] = span;
-    void scans.start(range === 'all' ? { players: true } : { start_pts: pts[first], end_pts: pts[last], players: true });
-  };
-  const status = scans.status;
-  const scan = status?.scan ?? null;
+  const [first, last] = range === 'all' ? [0, m.count - 1] : [Math.max(0, m.frame - frames(Number(range))), Math.min(m.count - 1, m.frame + frames(Number(range)))];
+  const start = () => void scans.start(range === 'all' ? { players: true } : { start_pts: pts[first], end_pts: pts[last], players: true });
+  const scan = scans.status?.scan ?? null;
   const running = scan !== null && isActive(scan.state);
-  const all = visibleTouches(status?.touches ?? [], { passesOnly: false, lowConfidence: true });
-  // Before the passes were told from other touches, every likely touch was one.
-  const first = (t: TouchRecord) => (m.passes === null ? t.shown : m.passOf.get(t.id)?.shown === true);
-  const touches = unlikely ? all : all.filter(first);
-  const more = all.filter((t) => !first(t)).length;
-  const form = (
-    <div className="ask-scan">
-      <Select label="Where to look" value={range} onChange={setRange} options={[...RANGES.map((s) => [String(s), `${s} seconds either side`] as const), ['all', 'The whole video'] as const]} />
-      <Button onClick={start} disabled={scans.busy}>{scan === null ? 'Find passes' : 'Search again'}</Button>
-      <p className="note">Looks {range === 'all' ? 'through all of it' : `from ${clock(m.time(span[0]), 0)} to ${clock(m.time(span[1]), 0)}`} and takes about {duration((span[1] - span[0]) * SCAN_S)}. You can go on meanwhile.</p>
-    </div>
-  );
+  const likely = found.filter((f) => f.likely);
+  const shown = unlikely ? found : likely;
+  const more = found.length - likely.length;
   return (
     <>
       <Section title="Find passes">
         {scan === null ? <p className="note">Go to the pass yourself, or have the passes near here found for you.</p> : null}
-        {running && scan !== null ? (
+        {running ? (
           <>
             <Working label={scan.state === 'stopping' ? 'Stopping' : scan.progress.share == null ? 'Getting ready' : 'Looking for passes'} usual={scan.progress.remaining_s !== null ? `${duration(scan.progress.remaining_s)} left` : undefined} value={scan.progress.share ?? undefined} max={1} />
             <Button kind="quiet" disabled={scans.busy || scan.state === 'stopping'} onClick={() => void scans.stop()}>Stop</Button>
           </>
-        ) : form}
+        ) : (
+          <div className="ask-scan">
+            <Select label="Where to look" value={range} onChange={setRange} options={[...RANGES.map((s) => [String(s), `${s} seconds either side`] as const), ['all', 'The whole video'] as const]} />
+            <Button onClick={start} disabled={scans.busy}>{scan === null ? 'Find passes' : 'Search again'}</Button>
+            <p className="note">Looks {range === 'all' ? 'through all of it' : `from ${clock(m.time(first), 0)} to ${clock(m.time(last), 0)}`} and takes about {duration((last - first) * (scans.pace ?? SCAN_S))}. You can go on meanwhile.</p>
+          </div>
+        )}
+        {scan !== null && !running && scan.state !== 'done' ? (
+          <div className="actions">
+            <p className="note">{scan.state === 'failed' ? `It did not finish: ${scan.error ?? 'unknown reason'}` : `Stopped after ${Math.round((100 * scan.progress.done_frames) / Math.max(1, scan.progress.total_frames))}%.`}</p>
+            <Button disabled={scans.busy} onClick={() => void scans.resume()}>Go on</Button>
+          </div>
+        ) : null}
         {scans.error ? <p className="note"><em>{scans.error}</em></p> : null}
       </Section>
-      {scan !== null ? (
-        <Section title={scans.scans.length > 1 ? 'Passes found' : `${scan.state === 'done' ? 'Found' : 'Looking'} in ${scan.whole_video ? 'the whole video' : `${clock(scan.first_time_s ?? 0, 0)} to ${clock(scan.last_time_s ?? 0, 0)}`}`}>
-          {scans.scans.length > 1 ? (
-            <Select label="Which search" value={scans.selectedId ?? ''} onChange={(id) => scans.select(id)} options={scans.scans.map((s, i) => [s.id, `${s.whole_video ? 'Whole video' : `${clock(s.first_time_s ?? 0, 0)} to ${clock(s.last_time_s ?? 0, 0)}`}, ${s.shown} found${scans.scans.slice(0, i).some((n) => n.first_frame_index === s.first_frame_index && n.last_frame_index === s.last_frame_index) ? ', earlier' : ''}`] as const)} />
-          ) : null}
-          {!running && scan.state !== 'done' ? (
-            <div className="actions">
-              <p className="note">{scan.state === 'failed' ? `It did not finish: ${scan.error ?? 'unknown reason'}` : `Stopped after ${Math.round((100 * scan.progress.done_frames) / Math.max(1, scan.progress.total_frames))}%.`}</p>
-              <Button disabled={scans.busy} onClick={() => void scans.resume()}>Go on</Button>
-            </div>
-          ) : null}
-          {touches.length > 0 ? (
+      {scan !== null || found.length > 0 ? (
+        <Section title="Passes found" aside={likely.length > 0 ? <span className="count">{likely.length}</span> : undefined}>
+          {shown.length > 0 ? (
             <ul className="touches">
-              {touches.map((t) => {
-                const pass = m.passOf.get(t.id);
-                return <li key={t.id}>
-                  <button type="button" aria-pressed={t.id === m.chosen?.touch.id} onClick={() => m.choose(t)}>
+              {shown.map((it) => {
+                const { touch: t, pass } = it;
+                return <li key={`${it.scanId} ${t.id}`}>
+                  <button type="button" aria-pressed={t.id === m.chosen?.touch.id && it.scanId === m.chosen.scanId} onClick={() => m.choose(it)}>
                     <img src={frameThumbnailUrl(m.videoId!, pts[Math.min(t.frame_index, pts.length - 1)], 200)} alt="" loading="lazy" />
                     <span>
                       <b>{clock(m.time(t.frame_index))}{pass ? <Shirt of={pass.passer} /> : null}</b>
-                      {pass && !t.action ? `Pass${t.part !== null ? `, ${PART_LABEL[t.part] ?? t.part}` : ''}` : touchWords(t)}
-                      <small>{pass ? `${CAME[pass.outcome]}, ` : ''}{Math.round((pass ?? t).confidence * 100)}% sure</small>
+                      {wordsOf(it)}
+                      <small>{pass ? `${CAME[pass.outcome]}, ` : ''}{Math.round(sureOf(it) * 100)}% sure</small>
                     </span>
                   </button>
                 </li>;
               })}
             </ul>
-          ) : scan.state === 'done' ? <p className="note">No pass was found there.</p> : null}
-          {more > 0 ? <Button kind="quiet" onClick={() => setUnlikely(!unlikely)}>{m.passes === null ? (unlikely ? 'Hide the unlikely ones' : `Show ${plural(more, 'unlikely one')}`) : unlikely ? 'Only the likely passes' : `Show ${plural(more, 'other touch', 'other touches')}`}</Button> : null}
+          ) : running ? <p className="note">None yet.</p> : scan?.state === 'done' ? <p className="note">No pass was found there.</p> : null}
+          {more > 0 ? <Button kind="quiet" onClick={() => setUnlikely(!unlikely)}>{unlikely ? 'Only the likely passes' : `Show ${plural(more, 'other touch', 'other touches')}`}</Button> : null}
         </Section>
       ) : null}
     </>
@@ -206,7 +190,7 @@ export function MomentDetails({ moment: m, chosenFrame, note, onNote, onUse, bus
             <span data-chosen={off === 0 || undefined}>{off === 0 ? <><Icon name="check" />Chosen</> : `${plural(Math.abs(off), 'frame')} ${off < 0 ? 'before' : 'after'}`}</span>
           )}
         </div>
-        <p className="note">Choose the first frame where the ball leaves the passer’s foot. Someone sprinting covers about {Math.round((8 * m.frameSeconds * 100) / 5) * 5} cm in one frame.</p>
+        <p className="note">Choose the frame where the foot is on the ball: the middle one if several show it. Someone sprinting covers about {Math.round((8 * m.frameSeconds * 100) / 5) * 5} cm in one frame.</p>
         {chosenFrame !== null && off !== 0 ? (
           <div className="actions">
             <Button disabled={!m.settled || busy} onClick={onUse} tip="Starts a new incident at this frame. This one is kept.">Use this frame</Button>
@@ -250,7 +234,7 @@ export function Frames({ moment: m, chosenFrame }: { readonly moment: Moment; re
         <output>{clock(m.time(m.frame))}</output>
         <div className="clip">
           <i className="clip__here" style={{ left: share(m.strip[0] ?? 0), width: share((m.strip.at(-1) ?? 0) - (m.strip[0] ?? 0)) }} />
-          {(m.scans.status?.touches ?? []).filter((t) => (m.passes === null ? t.shown : m.passOf.get(t.id)?.shown)).map((t) => <i key={t.id} className="clip__touch" style={{ left: share(t.frame_index) }} />)}
+          {m.found.filter((f) => f.likely).map((f) => <i key={`${f.scanId} ${f.touch.id}`} className="clip__touch" style={{ left: share(f.touch.frame_index) }} />)}
           {chosenFrame !== null ? <i className="clip__chosen" style={{ left: share(chosenFrame) }} /> : null}
           <b style={{ left: share(m.frame) }} />
           <input type="range" aria-label="Go through the video" min={0} max={last} step={1} value={m.frame} aria-valuetext={clock(m.time(m.frame))} onChange={(e) => m.goTo(Number(e.target.value))} />

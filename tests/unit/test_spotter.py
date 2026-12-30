@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend.vision.passes.scoring import SPOTTER_ALONE_WEIGHT, contact_frame
+from backend.vision.passes.scoring import SPOTTER_ALONE_WEIGHT, contact_frame, hand_model
 from backend.vision.passes.spotter import (
     ACTIONS,
     COLUMNS,
@@ -137,7 +137,12 @@ def test_the_spotter_gives_the_frame_the_action_and_touches_of_its_own() -> None
     assert kick.frame == plain.frame + 1 and kick.frame_source == "spotter"
     assert kick.action == "PASS" and kick.kind == "pass" and kick.confidence > plain.confidence
     assert alone.frame == 45 and alone.event is None and alone.frame_source == "spotter"
-    assert alone.action == "DRIVE" and alone.kind == "touch" and alone.confidence == pytest.approx(0.7 * SPOTTER_ALONE_WEIGHT)
+    assert alone.action == "DRIVE" and alone.kind == "touch"
+    # How likely it is one: as measured on whole matches, or a share of the score where that is not known.
+    surer = find_touches(o, rule="spotter", spotter=scores_with({45: (DRIVE, 0.95)}))[-1]
+    assert surer.frame == 45 and 0.3 < alone.confidence < surer.confidence and surer.confidence > 0.6
+    by_hand = find_touches(o, rule="spotter", spotter=s, model=hand_model(False, True))[-1]
+    assert by_hand.frame == 45 and by_hand.confidence == pytest.approx(0.7 * SPOTTER_ALONE_WEIGHT)
     assert alone.point is not None  # the ball was seen at 45
     # With another rule the spotter's peak informs the score but not the frame.
     kick2 = find_touches(o, rule="trajectory", spotter=s)[0]

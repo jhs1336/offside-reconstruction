@@ -24,6 +24,7 @@ choose (``POST /api/incidents`` with ``candidate``).
 
 from __future__ import annotations
 
+import statistics
 import threading
 import time
 from collections.abc import Callable
@@ -68,14 +69,13 @@ class _Stopped(Exception):
 
 class _ChunkShare:
     """How much of a chunk is done, from what ``scan_chunk`` reports. The
-    chunk's cuts come first, then the actions, then each stretch between
-    close-ups: its ball, people and passes. How long each takes was measured
-    on ten seconds of broadcast (cuts 13%, actions 19%, ball 22%, people 41%,
-    passes 5%)."""
+    chunk's actions come first (the cuts are looked for beside them), then each
+    stretch between close-ups: its ball, people and passes. How long each takes
+    was measured on ten seconds of broadcast."""
 
-    CUTS, ACTIONS = 0.13, 0.19
+    ACTIONS = 0.15
     #: Where each part of a stretch starts, and how much of it that is.
-    PARTS = {"ball": (0.0, 0.32), "people": (0.32, 0.61), "passes": (0.93, 0.07)}
+    PARTS = {"ball": (0.0, 0.60), "people": (0.60, 0.30), "passes": (0.90, 0.10)}
 
     def __init__(self) -> None:
         self._stage = ""
@@ -85,7 +85,7 @@ class _ChunkShare:
     def at(self, stage: str, done: int, total: int) -> float:
         part = done / total if total > 0 else 1.0
         if stage == "actions":
-            return self.CUTS + self.ACTIONS * part
+            return self.ACTIONS * part
         start, size = self.PARTS[stage]
         if stage == "ball":
             if self._stage not in ("ball", ""):
@@ -94,7 +94,7 @@ class _ChunkShare:
             part = 1.0
         self._stage = stage
         within = self._from + (self._to - self._from) * (start + size * part)
-        return self.CUTS + self.ACTIONS + (1 - self.CUTS - self.ACTIONS) * within
+        return self.ACTIONS + (1 - self.ACTIONS) * within
 
 
 @dataclass
@@ -209,7 +209,7 @@ class PassScanService:
             fps = source.frame_rate or 25.0
             model = default_model(players is not None and estimator is not None, with_spotter=spotter is not None)
             frame_model = default_frame_model()
-            record.settings = {"scan": _settings_dict(self.settings), "ball_threshold": threshold,
+            record.settings = {"search": SEARCH, "scan": _settings_dict(self.settings), "ball_threshold": threshold,
                                "touch_model": model.provenance, "frame_model": frame_model.provenance,
                                "spotter": spotter.provenance if spotter is not None else None}
             store.save_scan(record)
@@ -227,7 +227,7 @@ class PassScanService:
                         raise _Stopped
                     here = chunk_share.at(stage, done, total)
                     each = (sum(job.chunk_seconds) / len(job.chunk_seconds) if job.chunk_seconds
-                            else (time.perf_counter() - started) / (here * size))
+                            else (time.perf_counter() - started) / max(here * size, 1e-6))
                     job.progress = job.progress.model_copy(update={
                         "stage": stage, "stage_done": done, "stage_total": total,
                         "share": round((before + here * size) / frames, 4),
@@ -382,8 +382,32 @@ def list_pass_scans(video_id: str, request: Request) -> PassScanList:
         entry = None
     store = _store(request)
     jobs = _service(request).views()  # before any file is read
-    return PassScanList(scans=[_summary(r, jobs.get(r.id), store.chunks(video_id, r.id), entry)
-                               for r in store.list_scans(video_id)])
+    found = [(r, store.chunks(video_id, r.id)) for r in store.list_scans(video_id)]
+    return PassScanList(scans=[_summary(r, jobs.get(r.id), c, entry) for r, c in found],
+                        seconds_per_frame=_pace(found))
+
+
+#: The way of searching, kept with each search: how long the ones made the same
+#: way took tells how long the next will.
+SEARCH = 2
+#: The last so many searches say how long the next one takes, those of at least
+#: so many frames: a short one is mostly what does not depend on its length.
+PACE_SCANS, PACE_FRAMES = 5, 100
+
+
+def _pace(found: list[tuple[PassScanRecord, list[ScanChunk]]]) -> float | None:
+    """Seconds a frame, over the last searches made the way they are now."""
+    paces = []
+    for record, scan_chunks in found:
+        if record.settings.get("search") != SEARCH:
+            continue  # another way of searching took another time
+        done = [c for c in scan_chunks if c.elapsed_s]
+        frames = sum(c.last_frame_index - c.first_frame_index + 1 for c in done)
+        if frames >= PACE_FRAMES:
+            paces.append(sum(c.elapsed_s for c in done) / frames)
+        if len(paces) == PACE_SCANS:
+            break
+    return round(statistics.median(paces), 3) if paces else None
 
 
 @router.get("/{video_id}/pass-scans/{scan_id}")

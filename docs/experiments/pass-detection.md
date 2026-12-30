@@ -149,6 +149,8 @@ For every person detected in the frames either side of the contact, the pose net
 
 ### The scan (`pipeline.py`, `api/pass_scan.py`)
 
+Since 2026-12-29 a scan takes less than half the time, and is measured on whole matches: [pass-reliability.md](./pass-reliability.md). The costs below are from before.
+
 A scan runs in chunks of 750 frames (30 s at 25 fps), each with 50 frames of overlap either side, so no break at a chunk's edge lacks its path; only touches inside the chunk are kept. Each chunk is saved as soon as it is done, which is what makes stop and resume work. For each chunk:
 
 1. **Cuts:** the camera-tracking scan (cheap).

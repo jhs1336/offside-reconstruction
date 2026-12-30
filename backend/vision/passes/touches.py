@@ -21,7 +21,7 @@ import numpy as np
 
 from .interaction import InteractionSettings, PersonPose, interact
 from .refine import FrameModel, RefineSettings, refine
-from .scoring import SPOTTER_RADIUS, FrameRule, Touch, TouchModel, score, spotter_touch
+from .scoring import SPOTTER_RADIUS, FrameRule, Touch, TouchModel, default_model, score, spotter_touch
 from .spotter import SpotterScores
 from .trajectory import BallObservations, TrajectoryEvent, TrajectorySettings, detect_events
 
@@ -99,12 +99,13 @@ def find_touches(observations: BallObservations, people: People = None,
             touch = score(event, found, model, rule, evidence)
         touches.append(touch)
     if spotter is not None:
+        alone = (model or default_model(True, with_spotter=True)).alone
         for p in spotter_peaks(spotter, touches, spotter_alone_min):
             point = nearest_ball(ball, p)
             found = None
             if people is not None and not callable(people) and point is not None:
                 found = interact(float(p), point, (0.0, 0.0), people, warps, ball, interaction)
-            touches.append(spotter_touch(p, spotter.evidence(p, 0), point, found))
+            touches.append(spotter_touch(p, spotter.evidence(p, 0), point, found, alone))
     return sorted(touches, key=lambda t: t.frame)
 
 

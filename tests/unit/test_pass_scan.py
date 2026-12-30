@@ -12,7 +12,8 @@ import pytest
 
 from backend.vision.calibration.camera_tracking.source import ArrayFrames
 from backend.vision.ground_positions.skeleton import KEYPOINTS
-from backend.vision.passes.pipeline import ScanSettings, close_up, scan_chunk, shots_of, stretches
+from backend.vision.passes.eyes import close_up, spot
+from backend.vision.passes.pipeline import ScanSettings, chunks, scan_chunk, shots_of, stretches
 
 W, H, N, KICK, ARRIVES = 640, 360, 70, 20, 45
 #: Feet (x, y), kit and class; red 0 plays it, red 1 gets it.
@@ -109,6 +110,17 @@ def test_who_played_it_to_whom_and_the_way_it_went(video) -> None:
         assert b.at_contact == pytest.approx(b.point, abs=3)
 
 
+def test_what_looks_like_a_pass_is_offered_whoever_got_it(video) -> None:
+    chunk = scan(video, Players(), Feet())
+    of = {p.touch_id: p.confidence for p in chunk.passes}
+    assert of and len(chunk.touches) > 0
+    for t in chunk.touches:
+        assert t.pass_confidence == max(of.get(t.id, 0.0), t.confidence if t.kind == "pass" else 0.0)
+        assert t.likely_pass == (t.pass_confidence >= 0.3)
+    # Without the players nobody can say what is a pass.
+    assert all(t.pass_confidence is None and t.likely_pass is None for t in scan(video).touches)
+
+
 def test_the_people_are_looked_at_only_where_it_helps(video) -> None:
     players = Players()
     chunk = scan(video, players, Feet(), close_up_height=None)
@@ -126,6 +138,67 @@ def test_a_close_up_is_not_searched(video) -> None:
     assert not close_up(video, 0, N - 1, Players(), 0.45) and close_up(video, 5, 5, Players(scale=4), 0.45)
 
 
+def test_only_the_people_near_the_ball_have_their_keypoints_estimated(video) -> None:
+    asked: list[np.ndarray] = []
+
+    class Few(Feet):
+        def estimate(self, image, found) -> np.ndarray:
+            asked.extend(found)
+            return super().estimate(image, found)
+
+    chunk = scan(video, Players(), Few())
+    everyone = {tuple(b) for b in boxes()}
+    assert {tuple(b) for b in asked} < everyone and tuple(boxes()[0]) in {tuple(b) for b in asked}
+    assert any(p.passer.box == pytest.approx(boxes()[0]) for p in chunk.passes)
+
+
+def test_a_last_chunk_of_next_to_nothing_goes_with_the_one_before() -> None:
+    assert chunks(0, 750, 750) == [(0, 750)] and chunks(0, 849, 750) == [(0, 749), (750, 849)]
+    assert chunks(0, 59, 25) == [(0, 24), (25, 49), (50, 59)] and chunks(5, 9, 750) == [(5, 9)]
+
+
+def test_a_cut_is_found_and_the_motion_only_measured_where_the_colours_change(video, monkeypatch) -> None:
+    from backend.vision.calibration.camera_tracking import pipeline
+    from backend.vision.passes.cuts import find_cuts
+
+    scans, real = [], pipeline.scan
+    monkeypatch.setattr(pipeline, "scan", lambda *a, **k: scans.append(a[1:3]) or real(*a, **k))
+    assert find_cuts(video, 0, 40) == [] and scans == []
+    rng = np.random.default_rng(1)
+    elsewhere = [cv2.GaussianBlur(rng.integers(0, 255, (H, W, 3), dtype=np.uint8), (0, 0), 3)] * 20
+    assert find_cuts(ArrayFrames([video.image(f) for f in range(20)] + elsewhere), 0, 39) == [20] and scans == [(0, 39)]
+
+
+def test_the_colours_never_rule_out_a_shot_the_motion_would_have_found() -> None:
+    """Over drawn colours that jump, fade, flash and drift, with any motion."""
+    from backend.vision.calibration.camera_tracking.flow import PairMotion
+    from backend.vision.calibration.camera_tracking.shots import detect_boundaries
+    from backend.vision.passes.cuts import may_begin
+
+    rng = np.random.default_rng(4)
+    found = ruled_out = 0
+    for _ in range(300):
+        n = int(rng.integers(20, 90))
+        scenes = rng.dirichlet(np.full(12, rng.choice([0.4, 3.0, 30.0])), 3)
+        at, length, share = int(rng.integers(3, n - 3)), int(rng.choice([1, 1, 4, 9])), np.zeros(n)
+        share[at:] = np.minimum(np.arange(n - at) + 1, length) / length
+        if rng.random() < 0.2:
+            share[at + 1:] = 0  # a flash
+        hists = [(((1 - k) * scenes[0] + k * scenes[1]) * rng.normal(1, rng.choice([0.01, 0.1]), 12).clip(0.1)).astype(np.float32) for k in share]
+        hists = [h / h.sum() for h in hists]
+        motions = [None]
+        for _ in range(n - 1):
+            m = PairMotion.__new__(PairMotion)
+            ok = bool(rng.random() < rng.choice([0.2, 0.95]))
+            for name, value in {"ok": ok, "corners": 100, "followed": int(rng.integers(0, 100)), "compensated_difference": float(rng.exponential(5))}.items():
+                object.__setattr__(m, name, value)
+            motions.append(m)
+        there = bool(detect_boundaries(list(range(n)), hists, motions))
+        assert may_begin(hists) or not there
+        found, ruled_out = found + there, ruled_out + (not may_begin(hists))
+    assert found > 40 and ruled_out > 40
+
+
 def test_shots_and_the_stretches_left_of_them() -> None:
     shots = shots_of(0, 99, [30, 60, 0, 200])
     assert shots == [(0, 29), (30, 59), (60, 99)]
@@ -136,7 +209,6 @@ def test_shots_and_the_stretches_left_of_them() -> None:
 def test_the_spotter_always_sees_a_whole_window(video) -> None:
     """Given less than its window it scores lower, so a short stretch is seen
     with the frames either side, and at the video's ends with those there are."""
-    from backend.vision.passes.pipeline import spot
     from backend.vision.passes.spotter import COLUMNS, Spotter
 
     seen: list[list[int]] = []

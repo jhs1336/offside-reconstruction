@@ -21,10 +21,10 @@ For each chunk:
    the whole chunk, close-ups too, and never less than one of its own
    windows (``spot``): with fewer frames it scores the same touch far lower.
 3. **Breaks** in its detected path (``trajectory``).
-4. **People** are detected, and their keypoints estimated, only in the
-   frames around each break and each strong spotter peak
-   (``people_frames`` either side; further back for an onset): the
-   expensive part runs where it matters.
+4. **People** are detected only in the frames around each break and each
+   strong spotter peak (``people_frames`` either side; further back for an
+   onset), and only those near the ball have their keypoints estimated
+   (``near``): the expensive part runs where it matters.
 5. **Stage 1**: each break is scored as a **touch** (a candidate), and
    each spotter peak with no break near it becomes one
    (``touches.find_touches``).
@@ -43,16 +43,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from ..ball.models import BallTrack
-from ..ball.pipeline import track_ball
-from ..detection import PERSON_CLASSES
-from ..teams.colours import describe, hex_colour
-from ..tracking import source_frames
+from ..teams.colours import hex_colour
+from .eyes import Eyes
 from .faint import FaintSettings, add_faint
 from .interaction import InteractionSettings, PersonPose
 from .linking import LinkSettings, Pass, find_passes, flight_frames, team_of, two_kits
@@ -67,10 +64,11 @@ from .models import (
     SpotterRecord,
     TouchRecord,
 )
+from .near import MARGIN, ball_near
 from .receiver import ReceiverSettings
 from .refine import FrameModel, RefineSettings
 from .scoring import DEFAULT_THRESHOLD, FrameRule, Touch, TouchModel
-from .spotter import STRIDE, Spotter, SpotterScores
+from .spotter import Spotter, SpotterScores
 from .touches import ONSET_BACK_FRAMES, SPOTTER_ALONE_MIN, find_touches, refine_touches
 from .trajectory import BallObservations, TrajectorySettings, detect_events, to_reference
 
@@ -114,20 +112,12 @@ OPTIONS = 3
 
 
 def chunks(first: int, last: int, size: int) -> list[tuple[int, int]]:
-    return [(a, min(a + size - 1, last)) for a in range(first, last + 1, size)]
-
-
-def find_cuts(source, first: int, last: int) -> list[int]:
-    """First frames of new shots within ``first..last`` (a transition's
-    frames belong to neither shot, so both ends start one)."""
-    from ..calibration.camera_tracking.pipeline import scan
-
-    out = set()
-    for b in scan(source, first, last).boundaries:
-        for frame in (b.last_frame + 1, b.first_frame):
-            if first < frame <= last:
-                out.add(int(frame))
-    return sorted(out)
+    """``first..last`` in parts of ``size``; a last one of next to nothing goes
+    with the one before it."""
+    out = [(a, min(a + size - 1, last)) for a in range(first, last + 1, size)]
+    if len(out) > 1 and out[-1][1] - out[-1][0] + 1 < size // 10:
+        out[-2:] = [(out[-2][0], last)]
+    return out
 
 
 def observations_of(track: BallTrack, first: int, last: int, fps: float) -> BallObservations:
@@ -163,6 +153,11 @@ def ball_candidates(track: BallTrack, first: int, last: int) -> list[np.ndarray]
     return out
 
 
+def _reach(settings: ScanSettings) -> int:
+    """Frames either side of a break whose people are needed."""
+    return max(settings.people_frames, settings.refine.radius + 1)
+
+
 def people_frames_for(events, first: int, last: int, settings: ScanSettings,
                       peaks: list[int] = ()) -> list[int]:
     """Frames (offsets from ``first``) whose people are needed: around
@@ -171,7 +166,7 @@ def people_frames_for(events, first: int, last: int, settings: ScanSettings,
     wanted = set()
     centres = [(int(np.floor(e.time + 0.5)), ONSET_BACK_FRAMES if e.onset else 0) for e in events]
     centres += [(p, 0) for p in peaks]
-    reach = max(settings.people_frames, settings.refine.radius + 1)
+    reach = _reach(settings)
     for centre, back in centres:
         for k in range(centre - reach - back, centre + reach + 1):
             if 0 <= k <= last - first:
@@ -179,35 +174,9 @@ def people_frames_for(events, first: int, last: int, settings: ScanSettings,
     return sorted(wanted)
 
 
-def detect_people(image: np.ndarray, detector, estimator=None) -> list[PersonPose]:
-    """The people of a frame, with their clothes' colours, and their keypoints
-    given an ``estimator``."""
-    detections = [d for d in detector.detect(image).detections if d.class_name in PERSON_CLASSES]
-    if not detections:
-        return []
-    boxes = np.array([d.box.as_list() for d in detections], float)
-    poses = estimator.estimate(image, boxes) if estimator is not None else [None] * len(boxes)
-    colours = describe(image, boxes)
-    return [PersonPose(None, b, p, d.class_name, d.confidence, *((look, swatch) if ok else (None, None)))
-            for b, p, d, look, swatch, ok in zip(boxes, poses, detections, colours.features, colours.swatches,
-                                                 colours.valid)]
-
-
 def shots_of(first: int, last: int, cuts: Sequence[int]) -> list[tuple[int, int]]:
     starts = [first, *(c for c in sorted(set(cuts)) if first < c <= last)]
     return list(zip(starts, [s - 1 for s in starts[1:]] + [last]))
-
-
-def close_up(source, first: int, last: int, detector, height: float) -> bool:
-    """Whether a shot shows people far larger than players in play, in each
-    of three frames of it. One without anybody is not taken for one."""
-    for f in sorted({first + round(share * (last - first)) for share in (1 / 6, 1 / 2, 5 / 6)}):
-        image = source.image(f)
-        tall = [(d.box.y_max - d.box.y_min) / image.shape[0] for d in detector.detect(image).detections
-                if d.class_name in PERSON_CLASSES and d.confidence >= 0.4]
-        if not tall or float(np.median(tall)) < height:
-            return False
-    return True
 
 
 def stretches(shots: Sequence[tuple[int, int]], left_out: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -313,21 +282,19 @@ def _swatches(people: dict[int, list[PersonPose]], kits: np.ndarray | None) -> t
     return tuple(hex_colour(np.median(w, axis=0)) if w else None for w in worn)
 
 
-def spot(source, first: int, last: int, spotter: Spotter, progress: Progress | None = None) -> SpotterScores:
-    """The spotter's scores for frames ``first..last``. A stretch shorter than
-    its window is seen with the video's frames either side: padded with
-    nothing instead, a pass it scored 0.99 in a longer stretch came to 0.35."""
-    short = max(spotter.clip * STRIDE - (last - first + 1), 0)
-    end = len(source) - 1
-    a = max(first - (short + 1) // 2, 0)
-    b = min(max(last + short // 2, a + spotter.clip * STRIDE - 1) if short else last, end)
-    a = max(min(a, b - spotter.clip * STRIDE + 1), 0) if short else a
-    stream = spotter.stream(a)
-    for f in range(a, b + 1):
-        stream.push(source.image(f))
-        if progress is not None:
-            progress("actions", f - a + 1, b - a + 1)
-    return stream.finish().between(first, last)
+@dataclass(frozen=True)
+class Evidence:
+    """All that the networks saw in one stretch of a chunk, before anything is
+    made of it: enough to decide again with other settings or models."""
+
+    first_frame: int
+    track: BallTrack
+    #: By index from ``first_frame``; ``posed``: those looked at with keypoints
+    #: (round the breaks), the rest being of a ball's flight.
+    people: dict[int, list[PersonPose]]
+    posed: frozenset[int]
+    #: Indexed like ``people``.
+    spotter: SpotterScores | None
 
 
 @dataclass
@@ -344,15 +311,15 @@ class _Searched:
 def scan_chunk(source, first: int, last: int, bounds: tuple[int, int], ball_detector, player_detector, estimator,
                settings: ScanSettings = ScanSettings(), fps: float = 25.0, ball_threshold: float | None = None,
                model: TouchModel | None = None, progress: Progress | None = None,
-               lock=None, spotter: Spotter | None = None, frame_model: FrameModel | None = None) -> ScanChunk:
+               lock=None, spotter: Spotter | None = None, frame_model: FrameModel | None = None,
+               keep: Callable[[Evidence], None] | None = None) -> ScanChunk:
     """The touches and passes in frames ``first..last`` of ``source`` (a
     ``camera_tracking.FrameSource``), scanned with ``settings.overlap``
     frames either side within ``bounds`` (the whole scan's range).
     ``player_detector`` and ``estimator`` may be ``None`` (the trajectory
     alone, no passes), and ``spotter`` too. ``lock``: held while the people's
-    networks run."""
+    networks run. ``keep`` is given what was seen in each stretch."""
     start = time.perf_counter()
-    lock = lock if lock is not None else nullcontext()
     a = max(bounds[0], first - settings.overlap)
     b = min(bounds[1], last + settings.overlap)
 
@@ -360,32 +327,39 @@ def scan_chunk(source, first: int, last: int, bounds: tuple[int, int], ball_dete
         if progress is not None:
             progress(stage, done, count)
 
-    cuts = find_cuts(source, a, b) if b > a else []
+    with Eyes(source, ball_detector, player_detector, estimator, spotter, fps, ball_threshold, lock) as eyes:
+        return _scan(eyes, a, b, first, last, settings, model, frame_model, report, start, keep)
+
+
+def _scan(eyes: Eyes, a: int, b: int, first: int, last: int, settings: ScanSettings, model: TouchModel | None,
+          frame_model: FrameModel | None, report: Progress, start: float,
+          keep: Callable[[Evidence], None] | None = None) -> ScanChunk:
+    """Frames ``a..b`` searched; the touches in ``first..last`` of them."""
+    if b > a:
+        eyes.start_cuts(a, b)
+    # The spotter sees close-ups too: which shots are ones is known only after the cuts, found meanwhile.
+    scores = eyes.spot(a, b, lambda done, count: report("actions", done, count))
+    cuts = eyes.cuts(a, b)
     shots, left_out = shots_of(a, b, cuts), []
-    if player_detector is not None and settings.close_up_height is not None:
-        for shot in shots:
-            with lock:
-                if close_up(source, *shot, player_detector, settings.close_up_height):
-                    left_out.append(shot)
+    if eyes.player_detector is not None and settings.close_up_height is not None:
+        left_out = [shot for shot in shots if eyes.close_up(*shot, settings.close_up_height)]
     wide = stretches(shots, left_out)
-    scores = spot(source, a, b, spotter, report) if spotter is not None and wide else None
     total, before = sum(q - p + 1 for p, q in wide), 0
     report("ball", 0, total)
     found: list[_Searched] = []
     for p, q in wide:
-        found.append(_search(source, p, q, (first, last), [c for c in cuts if p < c <= q], ball_detector,
-                             player_detector, estimator, settings, fps, ball_threshold, model,
+        found.append(_search(eyes, p, q, (first, last), [c for c in cuts if p < c <= q], settings, model,
                              lambda stage, done, count, before=before: report(
                                  stage, *((before + done, total) if stage == "ball" else (done, count))),
-                             lock, scores.between(p, q) if scores is not None else None, frame_model))
+                             scores.between(p, q) if scores is not None else None, frame_model, keep))
         before += q - p + 1
     record = None
-    if scores is not None:
+    if scores is not None and wide:
         mine = scores.between(first, last).to_json()
         record = SpotterRecord(first_frame_index=mine["first_frame_index"], columns=mine["columns"],
                                probs=mine["probs"])
-    passes = None if any(s.passes is None for s in found) or player_detector is None or estimator is None else [
-        p for s in found for p in s.passes]
+    looked = eyes.player_detector is not None and eyes.estimator is not None
+    passes = None if any(s.passes is None for s in found) or not looked else [p for s in found for p in s.passes]
     return ScanChunk(first_frame_index=first, last_frame_index=last, touches=[t for s in found for t in s.touches],
                      passes=passes, cuts=[c for c in cuts if first <= c <= last],
                      close_ups=[(max(p, first), min(q, last)) for p, q in left_out if q >= first and p <= last],
@@ -394,35 +368,32 @@ def scan_chunk(source, first: int, last: int, bounds: tuple[int, int], ball_dete
                      warnings=sorted({w for s in found for w in s.warnings}), spotter=record)
 
 
-def _search(source, a: int, b: int, chunk: tuple[int, int], cuts: list[int], ball_detector, player_detector,
-            estimator, settings: ScanSettings, fps: float, ball_threshold: float | None, model: TouchModel | None,
-            report: Progress, lock, seen: SpotterScores | None, frame_model: FrameModel | None) -> _Searched:
+def _search(eyes: Eyes, a: int, b: int, chunk: tuple[int, int], cuts: list[int], settings: ScanSettings,
+            model: TouchModel | None, report: Progress, seen: SpotterScores | None, frame_model: FrameModel | None,
+            keep: Callable[[Evidence], None] | None = None) -> _Searched:
     """Frames ``a..b``, with the spotter's scores there (``seen``); only the touches whose stage 1 frame is in ``chunk``
     are kept (so that one found in two chunks' overlaps is kept once)."""
     scores = SpotterScores(0, seen.probs) if seen is not None else None  # indexed like the observations
-    track = track_ball(source_frames(source, a, b), ball_detector, fps=fps, cuts=cuts, total=b - a + 1,
-                       progress=lambda done, count: report("ball", done, count), threshold=ball_threshold)
-    observations = observations_of(track, a, b, fps)
+    track = eyes.ball(a, b, cuts, lambda done, count: report("ball", done, count))
+    observations = observations_of(track, a, b, eyes.fps)
     warnings = list(track.warnings)
     people: dict[int, list[PersonPose]] | None = None
-    looked = 0
 
-    def look(needed: list[int], pose: bool) -> None:
-        nonlocal looked
-        for n, k in enumerate(needed):
-            image = source.image(a + k)
-            with lock:
-                people[k] = detect_people(image, player_detector, estimator if pose else None)
-            looked += 1
-            report("people" if pose else "passes", n + 1, len(needed))
+    def look(needed: list[int], stage: str, near: dict[int, np.ndarray] | None) -> None:
+        reach = settings.interaction.max_distance + MARGIN
+        found = eyes.people([a + k for k in needed], None if near is None else {a + k: p for k, p in near.items()},
+                            reach, lambda done, count: report(stage, done, count))
+        people.update({f - a: here for f, here in found.items()})
 
-    if player_detector is not None and estimator is not None:
+    if eyes.player_detector is not None and eyes.estimator is not None:
         events = detect_events(observations, settings.trajectory)
         peaks = scores.peaks(settings.spotter_alone_min) if scores is not None else []
         people = {}
-        look(people_frames_for(events, 0, b - a, settings, peaks), pose=True)
+        needed = people_frames_for(events, 0, b - a, settings, peaks)
+        look(needed, "people", ball_near(needed, observations, events, _reach(settings) + ONSET_BACK_FRAMES))
     else:
         warnings.append("The players were not looked at: touches come from the ball's path alone.")
+    posed = frozenset(people or ())
     touches = find_touches(observations, people, settings.trajectory, settings.interaction, settings.rule, model,
                            spotter=scores, spotter_alone_min=settings.spotter_alone_min)
     if settings.stage2:
@@ -436,14 +407,24 @@ def _search(source, a: int, b: int, chunk: tuple[int, int], cuts: list[int], bal
     passes = None
     if people is not None:
         wanted = flight_frames(touches, len(observations), settings.flight_step, settings.link, settings.receiver, ours)
-        look([k for k in wanted if k not in people], pose=False)
+        look([k for k in wanted if k not in people], "passes", None)
         kits = two_kits(people, settings.link)
         shirts = _swatches(people, kits)
         faint = add_faint(observations, ball_candidates(track, a, b), settings.faint)
-        passes = [pass_record(p, touches[p.touch], a, source, observations, shirts, settings.threshold)
+        passes = [pass_record(p, touches[p.touch], a, eyes.source, observations, shirts, settings.threshold)
                   for p in find_passes(touches, observations, people, faint=faint, settings=settings.link,
                                        receiver=settings.receiver, only=ours, kits=kits)]
+    if keep is not None:
+        keep(Evidence(a, track, people or {}, posed, scores))
+    records = [touch_record(t, a, eyes.source, settings.threshold) for t in touches if ours(t)]
+    if passes is not None:
+        of = {p.touch_id: p.confidence for p in passes}
+        # Who got the ball often cannot be told of a throw-in, a cross or a crowd. On matches held out, offering what
+        # looks like a pass all the same found 88% of them instead of 80% (docs/experiments/pass-reliability.md).
+        sure = [max(of.get(t.id, 0.0), t.confidence if t.kind == "pass" else 0.0) for t in records]
+        records = [t.model_copy(update={"pass_confidence": s, "likely_pass": s >= settings.threshold})
+                   for t, s in zip(records, sure)]
     return _Searched(
-        touches=[touch_record(t, a, source, settings.threshold) for t in touches if ours(t)], passes=passes,
-        balls=[a + int(k) for k in np.flatnonzero(np.isfinite(observations.positions[:, 0]))], people_frames=looked,
-        warnings=warnings)
+        touches=records, passes=passes,
+        balls=[a + int(k) for k in np.flatnonzero(np.isfinite(observations.positions[:, 0]))],
+        people_frames=len(people or ()), warnings=warnings)

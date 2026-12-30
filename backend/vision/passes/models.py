@@ -7,9 +7,9 @@ Image points are source pixels of the touch's frame.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 SCHEMA_VERSION = 1
 
@@ -84,6 +84,12 @@ class TouchRecord(_Model):
     confidence: float
     shown: bool
     kind: Literal["pass", "touch"]
+    #: How likely it is a pass, and whether enough to be offered as one: the
+    #: ``PassRecord``'s confidence, or this touch's own when it looks like a pass
+    #: (``kind``), whatever was seen to come of it. ``None``: scanned before that
+    #: was looked at, or without the players.
+    pass_confidence: float | None = None
+    likely_pass: bool | None = None
     #: No detections before it (the ball appeared, already moving).
     onset: bool = False
     #: Who touched it and with what, when someone was near.
@@ -196,3 +202,10 @@ class ScanChunk(_Model):
     warnings: list[str] = []
     #: The ball-action spotter's scores (``None``: it did not run).
     spotter: SpotterRecord | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _of_a_stop(cls, data: Any) -> Any:
+        """For two days a chunk could be searched in part, from where the user
+        had stopped, and said which part."""
+        return {k: v for k, v in data.items() if k != "searched"} if isinstance(data, dict) else data

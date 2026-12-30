@@ -85,6 +85,7 @@ const scans = (change: Partial<PassScans> = {}): PassScans => ({
   scans: [status.scan],
   selectedId: status.scan.id,
   status,
+  pace: null,
   error: null,
   busy: false,
   select: vi.fn(),

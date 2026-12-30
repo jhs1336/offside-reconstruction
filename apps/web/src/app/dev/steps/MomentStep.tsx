@@ -157,13 +157,17 @@ function Points({ work }: { readonly work: Work }) {
 
 export function MomentStep({ work, moment: m }: { readonly work: Work | null; readonly moment: Moment }) {
   const touches = visibleTouches(m.scans.status?.touches ?? [], { passesOnly: false, lowConfidence: true });
+  const choose = (touch: TouchRecord) => {
+    const pass = m.scans.status?.passes?.find((p) => p.touch_id === touch.id) ?? null;
+    m.choose({ scanId: m.scans.selectedId!, touch, pass, likely: touch.shown });
+  };
   const chosen = m.chosen?.touch ?? null;
   return (
     <Columns>
       <Column><Frame work={work} moment={m} />{work !== null ? <Points work={work} /> : null}</Column>
       <Column wide={2}>
         <Section title="Every touch" aside={<span className="count">{touches.length > 0 ? plural(touches.length, 'touch', 'touches') : null}</span>}>
-          <Table label="Every touch" rows={touches} keyOf={(t) => t.id} current={chosen?.id} onPick={m.choose} none="No search has found any here yet." columns={[
+          <Table label="Every touch" rows={touches} keyOf={(t) => t.id} current={chosen?.id} onPick={choose} none="No search has found any here yet." columns={[
             { head: 'Time', cell: (t) => clock(m.time(t.frame_index)) },
             { head: 'Frame', right: true, cell: (t) => t.frame_index },
             { head: 'What', cell: (t) => `${t.action ? actionLabel(t.action) : t.kind}${t.onset ? ', from rest' : ''}` },

@@ -55,6 +55,9 @@ export interface TouchRecord {
   readonly confidence: number;
   readonly shown: boolean;
   readonly kind: TouchKind;
+  /** How likely it is a pass, and whether enough to offer it as one (null, or absent: not looked at). */
+  readonly pass_confidence?: number | null;
+  readonly likely_pass?: boolean | null;
   readonly onset: boolean;
   readonly part: string | null;
   readonly toucher_box: readonly [number, number, number, number] | null;
@@ -170,8 +173,14 @@ export function startPassScan(videoId: string, body: PassScanRequest): Promise<P
   return requestJson<PassScanStatus>(scansUrl(videoId), post(body));
 }
 
-export function listPassScans(videoId: string, signal?: AbortSignal): Promise<{ scans: PassScanSummary[] }> {
-  return requestJson<{ scans: PassScanSummary[] }>(scansUrl(videoId), { signal });
+export interface PassScanList {
+  readonly scans: PassScanSummary[];
+  /** How long a frame took in the last searches (null: none tell). */
+  readonly seconds_per_frame?: number | null;
+}
+
+export function listPassScans(videoId: string, signal?: AbortSignal): Promise<PassScanList> {
+  return requestJson<PassScanList>(scansUrl(videoId), { signal });
 }
 
 export function getPassScan(videoId: string, scanId: string, signal?: AbortSignal): Promise<PassScanStatus> {

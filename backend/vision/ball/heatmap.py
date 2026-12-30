@@ -92,13 +92,14 @@ def build_net(frames: int = 3, pretrained: bool = True):
     return BallNet()
 
 
-def normalise(images: list[np.ndarray]):
-    """RGB uint8 ``(H, W, 3)`` frames -> a ``(1, 3F, H, W)`` float tensor."""
+def normalise(images: list[np.ndarray], device: str = "cpu"):
+    """RGB uint8 ``(H, W, 3)`` frames -> a ``(1, 3F, H, W)`` float tensor, made
+    on ``device``: a graphics card is far quicker at it than the processor."""
     import torch
 
-    x = torch.from_numpy(np.concatenate(images, axis=2)).permute(2, 0, 1).float().div_(255)
-    mean = torch.tensor(MEAN * len(images))[:, None, None]
-    std = torch.tensor(STD * len(images))[:, None, None]
+    x = torch.cat([torch.from_numpy(np.array(image)).to(device).permute(2, 0, 1) for image in images]).float().div_(255)
+    mean = torch.tensor(MEAN * len(images), device=device)[:, None, None]
+    std = torch.tensor(STD * len(images), device=device)[:, None, None]
     return ((x - mean) / std)[None]
 
 
@@ -139,6 +140,9 @@ class HeatmapBallDetector:
         self._scale = scale
         self.keep_threshold = keep_threshold
         self._net = None
+        #: The last frames as the network takes them: each is looked at three
+        #: times, as the one before, the one itself and the one after.
+        self._ready: list[tuple[np.ndarray, object]] = []
         self._record: dict = {}
         self._lock = threading.Lock()
 
@@ -179,6 +183,14 @@ class HeatmapBallDetector:
                 "threshold": self._record.get("threshold"), "trained_on": self._record.get("trained_on"),
                 "device": self._device}
 
+    def _prepared(self, image: np.ndarray):
+        for held, x in self._ready:
+            if held is image:
+                return x
+        x = normalise([image], self._device)
+        self._ready.append((image, x))
+        return x
+
     def detect(self, image_rgb: np.ndarray, previous: np.ndarray | None = None,
                following: np.ndarray | None = None) -> np.ndarray:
         import cv2
@@ -194,12 +206,12 @@ class HeatmapBallDetector:
         if self._scale != 1.0:
             images = [cv2.resize(im, None, fx=self._scale, fy=self._scale, interpolation=cv2.INTER_AREA)
                       for im in images]
-        x = normalise(images)
-        h, w = x.shape[-2:]
-        ph, pw = (-h) % 32, (-w) % 32
-        x = F.pad(x, (0, pw, 0, ph))
         with self._lock, torch.no_grad():
-            x = x.to(self._device)
+            x = torch.cat([self._prepared(image) for image in images], dim=1)
+            del self._ready[:-3]
+            h, w = x.shape[-2:]
+            ph, pw = (-h) % 32, (-w) % 32
+            x = F.pad(x, (0, pw, 0, ph))
             with torch.autocast(device_type=self._device.split(":")[0], dtype=torch.bfloat16,
                                 enabled=self._device != "cpu"):
                 heat, offset, size = self._net(x)

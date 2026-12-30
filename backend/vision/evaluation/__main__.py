@@ -169,6 +169,12 @@ ball's path, and the players' feet and heads at them) against the
 contacts labelled by hand in the "Contact labels" view, on our ball track
 or the annotated ball (``pass_detection_benchmark``).
 
+    uv run python -m backend.vision.evaluation pass-reliability shift|run|score [--windows N] [--report FILE]
+
+``pass-reliability`` runs the app's own pass search where someone would stop
+near a pass in three whole matches (SN-PCBAS-2026), and counts the passes it
+misses, makes up, and picks rightly by itself (``pass_reliability_benchmark``).
+
     uv run python -m backend.vision.evaluation pass-receiver [--split valid|test] [--fit] [--pipeline] [--report FILE]
 
 ``pass-receiver`` scores whom a pass is for (``passes.receiver``) on passes
@@ -351,6 +357,10 @@ def main(argv: list[str] | None = None) -> int:
 
     _pass_arguments(pdt)
 
+    prl = sub.add_parser("pass-reliability", help="How often the pass search leaves nothing to correct, on whole matches.")
+    from .pass_reliability_benchmark import add_arguments as _pass_reliability_arguments
+
+    _pass_reliability_arguments(prl)
     rcv = sub.add_parser("pass-receiver", help="Score whom a pass is for, on SoccerNet GSR.")
     from .receiver_benchmark import add_arguments as _receiver_arguments
 
@@ -415,6 +425,10 @@ def main(argv: list[str] | None = None) -> int:
         from .pass_detection_benchmark import main as _pass_detection
 
         return _pass_detection(args)
+    if args.command == "pass-reliability":
+        from .pass_reliability_benchmark import main as _pass_reliability
+
+        return _pass_reliability(args)
     if args.command == "pass-receiver":
         from .receiver_benchmark import run as _receiver
 

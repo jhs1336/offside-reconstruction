@@ -113,6 +113,9 @@ class TouchModel:
     bias: float
     #: Where the weights come from (fitted on what, when; or hand-set).
     provenance: dict = field(default_factory=dict)
+    #: The same of a touch the spotter found with no break near it, from
+    #: ``ALONE_FEATURES`` (``None``: ``SPOTTER_ALONE_WEIGHT``).
+    alone: TouchModel | None = None
 
     def probability(self, x: np.ndarray) -> np.ndarray:
         z = ((np.atleast_2d(x) - self.mean) / self.scale) @ self.weights + self.bias
@@ -120,12 +123,14 @@ class TouchModel:
 
     def to_json(self) -> dict:
         return {"features": list(self.features), "mean": self.mean.tolist(), "scale": self.scale.tolist(),
-                "weights": self.weights.tolist(), "bias": self.bias, "provenance": self.provenance}
+                "weights": self.weights.tolist(), "bias": self.bias, "provenance": self.provenance,
+                **({"alone": self.alone.to_json()} if self.alone is not None else {})}
 
     @classmethod
     def from_json(cls, data: dict) -> TouchModel:
         return cls(tuple(data["features"]), np.array(data["mean"], float), np.array(data["scale"], float),
-                   np.array(data["weights"], float), float(data["bias"]), dict(data.get("provenance") or {}))
+                   np.array(data["weights"], float), float(data["bias"]), dict(data.get("provenance") or {}),
+                   cls.from_json(data["alone"]) if data.get("alone") else None)
 
 
 def fit_model(x: np.ndarray, y: np.ndarray, names: tuple[str, ...], l2: float = 1.0, provenance: dict | None = None,
@@ -281,16 +286,21 @@ def score(event: TrajectoryEvent, interaction: Interaction | None, model: TouchM
 #: the first three labelled clips only 1 of 6 was a contact, so they are
 #: hidden by default (below ``DEFAULT_THRESHOLD``), but kept.
 SPOTTER_ALONE_WEIGHT = 0.25
+ALONE_FEATURES = ("spotter_action", "spotter_pass")
 
 
 def spotter_touch(frame: int, spotter: SpotterEvidence, point: tuple[float, float] | None,
-                  interaction: Interaction | None) -> Touch:
+                  interaction: Interaction | None, model: TouchModel | None = None) -> Touch:
     """A touch the spotter found with no break in the ball's path near it
-    (the ball hidden, or not detected). Its confidence is the spotter's
-    "any action" score scaled by ``SPOTTER_ALONE_WEIGHT``."""
+    (the ball hidden, or not detected). ``model``: how likely it is one
+    (``TouchModel.alone``); without it, the spotter's "any action" score
+    scaled by ``SPOTTER_ALONE_WEIGHT``."""
     found = interaction is not None and np.isfinite(interaction.distance)
+    seen = spotter_features(spotter)
+    confidence = (spotter.action * SPOTTER_ALONE_WEIGHT if model is None
+                  else float(model.probability(np.array([seen[n] for n in model.features]))[0]))
     return Touch(time=float(frame), frame=frame, point=point,
-                 confidence=round(spotter.action * SPOTTER_ALONE_WEIGHT, 4),
+                 confidence=round(confidence, 4),
                  kind=touch_kind(None, spotter), track_id=interaction.track_id if found else None,
                  box=interaction.box if found else None, part=interaction.part if found else None,
                  frame_source="spotter", event=None, interaction=interaction, spotter=spotter,

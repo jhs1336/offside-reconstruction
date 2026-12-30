@@ -18,6 +18,7 @@ from .camera_tracking import CameraTrackingService
 from .camera_tracking import router as camera_tracking_router
 from .contact_labels import ContactLabelSource
 from .contact_labels import router as contact_labels_router
+from .exact_labels import router as exact_labels_router
 from .detection import router as detection_router
 from .detection_service import DetectionService
 from .dev_access import DevAccess
@@ -175,6 +176,7 @@ app.include_router(selection_router)
 app.include_router(confirmations_router)
 app.include_router(bodies_router)
 app.include_router(contact_labels_router)
+app.include_router(exact_labels_router)
 app.include_router(pose_labels_router)
 app.include_router(pass_scan_router)
 app.include_router(world_router)

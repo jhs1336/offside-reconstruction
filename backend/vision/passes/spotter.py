@@ -245,7 +245,10 @@ class SpotterStream:
 
     def push(self, image: np.ndarray) -> None:
         """The next frame: RGB uint8, any size (see :func:`prepare`)."""
-        self.phases[self.n % self.stride].push(prepare(image, self.size))
+        self.push_prepared(prepare(image, self.size))
+
+    def push_prepared(self, image: np.ndarray) -> None:
+        self.phases[self.n % self.stride].push(image)
         self.n += 1
 
     def finish(self) -> SpotterScores:
@@ -266,12 +269,13 @@ class Spotter:
         self.clip, self.step, self.size = clip, step, size
         self.lock = threading.Lock()
 
-    def stream(self, first_frame: int) -> SpotterStream:
-        def locked(clip: np.ndarray) -> np.ndarray:
-            with self.lock:
-                return self.network(clip)
+    def run(self, clip: np.ndarray) -> np.ndarray:
+        """One window of prepared frames, every ``STRIDE``-th of the video's."""
+        with self.lock:
+            return np.asarray(self.network(clip), float)
 
-        return SpotterStream(locked, first_frame, STRIDE, self.clip, self.step, self.size)
+    def stream(self, first_frame: int) -> SpotterStream:
+        return SpotterStream(self.run, first_frame, STRIDE, self.clip, self.step, self.size)
 
     def score(self, images: Iterable[np.ndarray], first_frame: int = 0) -> SpotterScores:
         stream = self.stream(first_frame)

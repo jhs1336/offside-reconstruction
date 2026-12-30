@@ -19,6 +19,8 @@ export interface PassScans {
   readonly scans: readonly PassScanSummary[];
   readonly selectedId: string | null;
   readonly status: PassScanStatus | null;
+  /** Seconds a frame took in the last ones (null: none tell). */
+  readonly pace: number | null;
   readonly error: string | null;
   readonly busy: boolean;
   readonly select: (id: string | null) => void;
@@ -36,6 +38,7 @@ export function usePassScans(videoId: string | null, active: boolean): PassScans
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const [pace, setPace] = useState<number | null>(null);
 
   // A new video starts with its own scans, the newest chosen.
   if (videoId !== loadedFor) {
@@ -44,14 +47,16 @@ export function usePassScans(videoId: string | null, active: boolean): PassScans
     setSelectedId(null);
     setStatus(null);
     setError(null);
+    setPace(null);
   }
 
   useEffect(() => {
     if (videoId === null || !active) return;
     const controller = new AbortController();
     listPassScans(videoId, controller.signal)
-      .then(({ scans: list }) => {
+      .then(({ scans: list, seconds_per_frame }) => {
         setScans(list);
+        setPace(seconds_per_frame ?? null);
         setSelectedId((id) => id ?? list[0]?.id ?? null);
       })
       .catch((err) => {
@@ -139,5 +144,5 @@ export function usePassScans(videoId: string | null, active: boolean): PassScans
     setSelectedId(id);
   }, []);
 
-  return { scans, selectedId, status, error, busy, select, start, stop, resume, remove };
+  return { scans, selectedId, status, pace, error, busy, select, start, stop, resume, remove };
 }

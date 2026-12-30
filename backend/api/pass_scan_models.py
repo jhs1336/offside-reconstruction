@@ -12,9 +12,9 @@ done (``ScanChunk``).
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.vision.passes.models import PassRecord, TouchRecord
 
@@ -50,6 +50,18 @@ class PassScanRecord(_Model):
     done: list[int] = []
     finished_at: datetime | None = None
     warnings: list[str] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _of_a_stop(cls, data: Any) -> Any:
+        """For two days a search could start from where the user had stopped;
+        those made then say where."""
+        if not isinstance(data, dict):
+            return data
+        data = {k: v for k, v in data.items() if k != "focus_frame_index"}
+        if isinstance(data.get("request"), dict):
+            data["request"] = {k: v for k, v in data["request"].items() if k not in ("focus_pts", "instead")}
+        return data
 
 
 class PassScanProgress(_Model):
@@ -105,6 +117,9 @@ class PassScanStatus(_Model):
 
 class PassScanList(_Model):
     scans: list[PassScanSummary]
+    #: How long a frame took in the last searches of this video (``None``: none
+    #: tell), for saying beforehand how long one will.
+    seconds_per_frame: float | None = None
 
 
 class DeleteScanResult(_Model):

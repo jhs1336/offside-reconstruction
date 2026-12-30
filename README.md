@@ -960,7 +960,9 @@ The comparison of detectors is in [`docs/experiments/ball-detection.md`](./docs/
 
 The touches are then linked into **passes**: who played the ball, whether a team-mate or an opponent had it next, whom it was likely for, where the ball went, and how sure. Shots that are close-ups are not searched.
 
-The frame wanted is the middle one of the contact. On the three hand-labelled clips so far (31 contacts, each clip scored by a model fitted on the other two), the first choice is exact for 65% and within one frame for 97%. That is little data. After ten frames of the ball's flight the receiver is right for 81% of passes that arrive, on matches held out; the team-mate nearest the passer is for 30%. A scan takes about 0.34 s a frame: 30 s of video takes about four minutes, a 45-minute half more than six hours. It can be stopped and resumed.
+The frame wanted is the middle one of the contact. On the three hand-labelled clips so far (31 contacts, each clip scored by a model fitted on the other two), the first choice is exact for 65% and within one frame for 97%. That is little data. After ten frames of the ball's flight the receiver is right for 81% of passes that arrive, on matches held out; the team-mate nearest the passer is for 30%. On 51 stretches of three whole matches, 88% of the labelled passes were found ([how that was measured](./docs/experiments/pass-reliability.md)).
+
+Ten seconds of video take 60 to 95 s on an Arc 130V, and the first scan after the app starts about half a minute more. A longer scan takes about 0.26 s a frame: more than three minutes for 30 s, about five hours for a 45-minute half. It can be stopped and resumed.
 
 In the app this is **Find passes**. The models are fitted on, and scored against, contacts labelled by hand (**Labels** in the [developer tools](#developer-tools)).
 

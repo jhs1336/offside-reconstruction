@@ -96,7 +96,7 @@ def _wait(client: TestClient, url: str) -> dict:
 def test_scan_finds_the_kick_and_makes_an_incident(client: TestClient) -> None:
     video_id, pts = _video(client)
     base = f"/api/videos/{video_id}/pass-scans"
-    assert client.get(base).json() == {"scans": []}
+    assert client.get(base).json() == {"scans": [], "seconds_per_frame": None}
     started = client.post(base, json={"players": False})
     assert started.status_code == 202, started.text
     scan_id = started.json()["scan"]["id"]
@@ -235,3 +235,37 @@ def test_a_scan_without_the_spotter_says_why(client: TestClient) -> None:
     assert body["scan"]["state"] == "done"
     assert any("ball-action spotter was not used" in w for w in body["record"]["warnings"])
     assert any(abs(t["frame_index"] - KICK) <= 1 and t["frame_source"] != "spotter" for t in body["touches"])
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not on PATH")
+def test_a_search_made_from_where_the_user_had_stopped_can_still_be_read(client: TestClient) -> None:
+    """For two days searches could be made that way. They hold passes like any
+    other, but nobody can ask for one now."""
+    import json
+
+    video_id, pts = _video(client)
+    base = f"/api/videos/{video_id}/pass-scans"
+    scan_id = client.post(base, json={"players": False}).json()["scan"]["id"]
+    before = _wait(client, f"{base}/{scan_id}")
+    folder, = client.app.state.video_store.root.glob(f"**/{scan_id}")  # type: ignore[attr-defined]
+    path, chunk = folder / "scan.json", next((folder / "chunks").glob("*.json"))
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record |= {"focus_frame_index": KICK, "request": record["request"] | {"focus_pts": pts[KICK], "instead": True}}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    chunk.write_text(json.dumps(json.loads(chunk.read_text(encoding="utf-8")) | {"searched": None}), encoding="utf-8")
+    assert client.get(f"{base}/{scan_id}").json() == before
+    assert client.post(base, json={"focus_pts": pts[KICK]}).status_code == 422
+
+
+def test_how_long_a_search_will_take_is_told_from_the_last_ones() -> None:
+    from types import SimpleNamespace
+
+    from backend.api.pass_scan import SEARCH, _pace
+
+    def scan(seconds: float, frames: int = 200, now: bool = True):
+        record = SimpleNamespace(settings={"search": SEARCH} if now else {})
+        return record, [SimpleNamespace(first_frame_index=0, last_frame_index=frames - 1, elapsed_s=seconds)]
+
+    assert _pace([]) is None and _pace([scan(9, 50), scan(130, now=False)]) is None
+    assert _pace([scan(40), scan(60), scan(50)]) == 0.25
+    assert _pace([scan(40)] * 5 + [scan(400)]) == 0.2

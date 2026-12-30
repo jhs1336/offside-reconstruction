@@ -1,6 +1,6 @@
 /** Going through a video to the frame where the ball is played: playing, stepping, and the passes found in it. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { recommendedFrame, touchWindow, type PassRecord, type TouchRecord } from '../../passes/pass-scan-api';
+import { recommendedFrame, touchWindow } from '../../passes/pass-scan-api';
 import { usePassScans } from '../../passes/use-pass-scans';
 import type { VideoSummary } from '../../video/api';
 import { playbackMaxWidth } from '../../video/frame-buffer';
@@ -9,16 +9,12 @@ import { clampPosition, type Timeline } from '../../video/timeline';
 import { useFrameBuffer } from '../../video/use-frame-buffer';
 import { usePlaybackClock } from '../../video/use-playback-clock';
 import type { P2 } from '../pitch';
+import { useFound, type Found } from './use-found';
 
 /** Frames shown at once under the picture. */
 export const STRIP = 15;
 /** Frames loaded ahead before playing starts (~240 ms at 25 fps). */
 const START_BUFFER = 6;
-
-export interface Suggested {
-  readonly scanId: string;
-  readonly touch: TouchRecord;
-}
 
 export function useMoment({ video, timeline, start, active, ballAt }: {
   readonly video: VideoSummary | null;
@@ -35,7 +31,7 @@ export function useMoment({ video, timeline, start, active, ballAt }: {
   const [position, setPosition] = useState(start);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
-  const [chosen, setChosen] = useState<Suggested | null>(null);
+  const [chosen, setChosen] = useState<Found | null>(null);
   // A video that has just opened starts at its frame.
   const [openedFor, setOpenedFor] = useState<string | null>(null);
   const key = videoId !== null && timeline !== null ? `${videoId}:${start}` : null;
@@ -90,22 +86,20 @@ export function useMoment({ video, timeline, start, active, ballAt }: {
     return () => document.removeEventListener('keydown', onKey);
   }, [active, count, toggle, step]);
 
-  const choose = (touch: TouchRecord) => {
-    if (scans.selectedId === null) return;
-    setChosen({ scanId: scans.selectedId, touch });
-    goTo(recommendedFrame(touch));
+  const found = useFound(details !== null ? videoId : null, scans);
+  const choose = (it: Found) => {
+    setChosen(it);
+    goTo(recommendedFrame(it.touch));
   };
   // The suggestion counts only for the frames round it; anywhere else the frame is the user's own choice.
   const window = chosen === null ? null : touchWindow(chosen.touch);
   const suggested = window !== null && frame >= window.first && frame <= window.last ? chosen : null;
-  const passes = scans.status?.passes ?? null;
-  /** The pass that starts with each touch. */
-  const passOf = useMemo(() => new Map<string, PassRecord>((passes ?? []).map((p) => [p.touch_id, p])), [passes]);
+  const pass = chosen?.pass ?? null;
   const likely = useMemo(() => new Map((chosen?.touch.refinement?.frames ?? []).map((f) => [f.frame_index, f.probability])), [chosen]);
   const ball = useCallback(
     (f: number): P2 | null => chosen?.touch.refinement?.frames.find((r) => r.frame_index === f)?.ball
-      ?? (chosen === null ? undefined : passOf.get(chosen.touch.id)?.ball.find((b) => b.frame_index === f)?.point) ?? ballAt?.(f) ?? null,
-    [chosen, passOf, ballAt],
+      ?? chosen?.pass?.ball.find((b) => b.frame_index === f)?.point ?? ballAt?.(f) ?? null,
+    [chosen, ballAt],
   );
 
   // The strip turns over by whole pages, so that stepping does not move it under the pointer.
@@ -126,7 +120,7 @@ export function useMoment({ video, timeline, start, active, ballAt }: {
     error,
     time: (f: number) => timeline?.times[f] ?? 0,
     frameSeconds: details?.measured_frame_rate ? 1 / details.measured_frame_rate : 0.04,
-    strip, scans, passes, passOf, pass: chosen === null ? null : (passOf.get(chosen.touch.id) ?? null), chosen, suggested, likely, choose, ball,
+    strip, scans, found, pass, chosen, suggested, likely, choose, ball,
   };
 }
 export type Moment = ReturnType<typeof useMoment>;
