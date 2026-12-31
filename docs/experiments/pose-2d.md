@@ -5,7 +5,7 @@
 **Code:**
 - [`backend/vision/pose`](../../backend/vision/pose), a separate component:
   - `landmarks.py`: the canonical landmark set and each model's keypoints mapped onto it;
-  - `estimators.py`: the models (`MODELS`), top-down on each box: heatmap models through `transformers`, SimCC models (RTMPose, RTMW) through ONNX Runtime (DirectML on any Windows GPU);
+  - `estimators.py`: the models (`MODELS`), top-down on each box: heatmap models through `transformers`, SimCC models (RTMPose, RTMW) through ONNX Runtime (DirectML on any Windows GPU, CUDA on Linux);
   - `association.py`: whether each person's landmarks lie on them (mask or box) or on someone else;
   - `frame.py`, `models.py`: one frame's people, and the stored result.
 - [`backend/vision/evaluation/pose_benchmark.py`](../../backend/vision/evaluation/pose_benchmark.py): the `pose` command (`coco`, `3dsp`, `sample`, `labelled`, `gsr`, `report`, `sheet`).

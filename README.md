@@ -63,6 +63,8 @@ uv sync --extra cpu     # CPU only
 
 `uv sync` creates `.venv/`, installs everything pinned in `uv.lock`, and routes `torch` / `torchvision` through the backend-specific wheel index.
 
+On Linux (64-bit Intel or AMD) use `cu128` or `cpu`; `xpu` is for Windows only. One of the two is needed there, as it also brings ONNX Runtime, which runs the pose model.
+
 Two optional extras go in the same command: `body3d` for the realistic [3D bodies](#3d-bodies), and `spotter` for the ball-action spotter of [pass detection](#pass-detection):
 
 ```powershell
@@ -693,7 +695,7 @@ The method, the measurements, the choices made from them and the limits are in [
 
 [`backend/vision/pose`](./backend/vision/pose) finds each detected person's body landmarks in the incident frame: top of the head, nose, eyes, ears, neck, shoulders, elbows, wrists, pelvis, hips, knees, ankles, heels and toes, 26 in all. They are keyed by detection ID. A 3D reconstruction of a player is checked against them: projected back into the frame, its joints should land on them.
 
-- **Model.** The default is RTMPose-l (Halpe-26, Apache-2.0), run through ONNX Runtime (DirectML on any Windows GPU). Five other pretrained models can be chosen, and every model's keypoints are mapped to the same 26 landmarks. A landmark a model lacks is derived (the neck and pelvis, as midpoints) or reported missing. ONNX weights download into `models/pose/` on first use.
+- **Model.** The default is RTMPose-l (Halpe-26, Apache-2.0), run through ONNX Runtime (DirectML on any Windows GPU, CUDA on Linux). Five other pretrained models can be chosen, and every model's keypoints are mapped to the same 26 landmarks. A landmark a model lacks is derived (the neck and pelvis, as midpoints) or reported missing. ONNX weights download into `models/pose/` on first use.
 - **Comparison.** On COCO-WholeBody people shrunk to broadcast size (100 px tall), RTMPose-l puts 91% of landmarks within 5% of the person's height, 90% of the foot points among them. SynthPose-B (used by pass detection) manages 84%, and ViTPose++-H 94% (without feet). On SoccerNet GSR tracks, RTMPose-l swaps left and right half as often as SynthPose-B.
 - **Each person is checked.** In a crowd, a model can put a neighbour's leg on the person whose box it was given. Each person's confident landmarks are checked against their segmentation mask, and the person is marked `clear`, `crowded`, `sparse` (too few landmarks seen to tell) or `doubtful` (landmarks off the person).
 - **Hand labels.** About 100 incident players, with crowded ones included, are labelled by hand (head top, nose, neck, joints, heels and boot tips, each visible or hidden). No model's landmarks are shown while labelling. The labels are the truth the models are scored on, along with [3DSP](https://github.com/calvinyeungck/3D-Shot-Posture-Dataset)'s 4,000 annotated broadcast shooters. On 3DSP, ViTPose++-H is clearly the most accurate body model (73% of joints within 5% of the height, against 61% for RTMPose-l). Labels are saved under `data/labels/pose/`.

@@ -1,25 +1,40 @@
-"""The website's backend on Modal: a starting point, to measure what an
-incident costs there (see README.md beside it).
+"""The website's backend on Modal (see README.md beside it).
 
+    modal run deploy/website/put_models.py      # once, and after a new model
     modal deploy deploy/website/modal_app.py
 
-It does not build yet: ``uv.lock`` covers Windows only. It is private, and
-one GPU at most runs at a time, whoever asks. Keep both until there are
-limits for each visitor: a public address could start any number of GPUs.
+Each visitor has a session, and each session a container to itself, as jobs and
+projects are in the container's memory and on its disk. It stays for as long
+as the session does. The next session can be given the same container;
+``serve.py`` sees to it that nothing of the last one is left.
+
+It is private: only this Modal account can start a session, and at most
+``MOST_VISITORS`` GPUs run at a time. Keep both until there are limits for
+each visitor: a public address could start any number.
 """
 
 from __future__ import annotations
 
+import ctypes
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import modal
 
 APP = "/app"  # the repository's folders, as the code expects to find them
+MODELS = f"{APP}/models"
+PORT = 8000
+#: The first of these there is. Modal can be out of L4s for a long time, and a visitor does not wait for one.
+GPUS = ["L4", "A10"]
+MOST_VISITORS = 4
 # Modal imports this file inside the container too, where the repository is not.
-ROOT = Path(__file__).resolve().parents[2] if modal.is_local() else Path(APP)
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1] if modal.is_local() else Path(APP)
 
 app = modal.App("offside-reconstruction")
-#: Every model's weights: put there once, read by each container.
+#: Every model's weights (put_models.py), read by each container.
 models = modal.Volume.from_name("offside-models", create_if_missing=True)
 
 image = (
@@ -27,27 +42,56 @@ image = (
     .apt_install("ffmpeg", "libgl1", "libglib2.0-0")
     # Without the "spotter" extra: T-DEED is not part of what is released.
     .uv_sync(str(ROOT), extras=["cu128", "body3d"])
-    .env({"OFFSIDE_EDITION": "website", "PYTHONPATH": APP, "HF_HOME": f"{APP}/models/huggingface"})
+    .env({
+        "OFFSIDE_EDITION": "website",
+        "PYTHONPATH": APP,
+        "HF_HOME": f"{MODELS}/huggingface",
+        "TORCH_HOME": f"{MODELS}/torch",
+        # A model that is not in the volume is an error, not a download by each visitor.
+        "HF_HUB_OFFLINE": "1",
+    })
+    .add_local_file(HERE / "serve.py", f"{APP}/serve.py")
     .add_local_dir(ROOT / "backend", f"{APP}/backend", ignore=["**/__pycache__"])
     .add_local_dir(ROOT / "third_party" / "sam_3d_body", f"{APP}/third_party/sam_3d_body", ignore=["**/__pycache__"])
 )
 
 
-@app.function(
+def gpu_ready(tries: int = 10) -> str:
+    """The GPU's name, once it answers. On some of Modal's L4s it does not at
+    first (their troubleshooting page), and the backend would quietly run on
+    the processor. If it never does, the container stops and another starts."""
+    cuda = ctypes.CDLL("libcuda.so.1")
+    for _ in range(tries):
+        if cuda.cuInit(0) == 0:
+            name = ctypes.create_string_buffer(100)
+            cuda.cuDeviceGetName(name, 100, 0)
+            return name.value.decode()
+        time.sleep(0.5)
+    raise RuntimeError("The GPU does not answer.")
+
+
+@app.server(
     image=image,
-    gpu="L4",
-    # Guesses, to be measured: both are paid for as well as the GPU.
+    gpu=GPUS,
     cpu=4,
     memory=16384,
-    volumes={f"{APP}/models": models},
-    # Jobs and projects are in this one container's memory and on its disk.
-    max_containers=1,
-    scaledown_window=300,  # seconds without a request before it stops; what it made goes with it
-    timeout=600,
+    volumes={MODELS: models.with_mount_options(read_only=True)},
+    port=PORT,
+    max_concurrency=1,  # sessions in one container
+    max_containers=MOST_VISITORS,
+    scaledown_window=2,  # seconds it stays once its session has ended: the shortest there is
+    startup_timeout=180,
+    # What a visitor uploads is read here: nothing else of the account is within reach.
+    restrict_modal_access=True,
 )
-@modal.concurrent(max_inputs=50)
-@modal.asgi_app(requires_proxy_auth=True)
-def serve():
-    from backend.api.main import app as backend
+@modal.sessioned()
+class Backend:
+    @modal.enter()
+    def start(self) -> None:
+        print(gpu_ready(), flush=True)
+        self.server = subprocess.Popen([sys.executable, f"{APP}/serve.py", str(PORT)], cwd=APP)
 
-    return backend
+    @modal.exit()
+    def stop(self) -> None:
+        self.server.terminate()
+        self.server.wait(timeout=20)

@@ -10,8 +10,9 @@ widened to the network's aspect ratio):
 - **SimCC** models (RTMPose and RTMW, exported to ONNX by OpenMMLab and run
   with ONNX Runtime): one 1D distribution per keypoint and axis, at twice
   the input's resolution; the keypoint is the two arg-maxes and its
-  confidence the smaller of the two peaks, as MMPose decodes them. On
-  DirectML (any Windows GPU) when available.
+  confidence the smaller of the two peaks, as MMPose decodes them. On CUDA
+  or DirectML (any Windows GPU) when available: which of them there is
+  depends on the ONNX Runtime package installed (pyproject.toml).
 
 ``MODELS`` lists the models compared in docs/experiments/pose-2d.md; each
 gives its own keypoints (``PoseModelSpec.keypoints``), which
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -251,6 +253,22 @@ def download_onnx(url: str, folder: Path) -> None:
             z.extractall(folder)
 
 
+#: ONNX Runtime's way to each kind of GPU, the preferred first, and what a
+#: result says it was made on.
+_GPU_PROVIDERS = {"CUDAExecutionProvider": "cuda", "DmlExecutionProvider": "DirectML"}
+#: The devices that can be asked for by name, and which of them serve each.
+#: PyTorch calls an Intel GPU ``xpu``; ONNX Runtime reaches it through DirectML.
+_PROVIDERS_FOR = {"auto": tuple(_GPU_PROVIDERS), "gpu": tuple(_GPU_PROVIDERS), "cuda": ("CUDAExecutionProvider",),
+                  "dml": ("DmlExecutionProvider",), "xpu": ("DmlExecutionProvider",)}
+
+
+def onnx_providers(device: str | None, available: Sequence[str]) -> list[str]:
+    """What to run an ONNX model on, of what this ONNX Runtime has: the GPU
+    asked for (``None``: any), then the processor."""
+    wanted = _PROVIDERS_FOR.get((device or "auto").split(":")[0], ())
+    return [p for p in wanted if p in available][:1] + ["CPUExecutionProvider"]
+
+
 class SimccPoseModel(PoseModel):
     """RTMPose or RTMW, an OpenMMLab ONNX export, through ONNX Runtime."""
 
@@ -273,10 +291,10 @@ class SimccPoseModel(PoseModel):
         self._mean = np.array(norm["mean"], np.float32)
         self._std = np.array(norm["std"], np.float32)
         self._to_rgb = bool(norm.get("to_rgb", False))
-        providers = ["CPUExecutionProvider"]
-        wanted = self.device or "auto"
-        if wanted in ("auto", "gpu", "dml", "xpu") and "DmlExecutionProvider" in ort.get_available_providers():
-            providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
+        providers = onnx_providers(self.device, ort.get_available_providers())
+        if providers[0] == "CUDAExecutionProvider":
+            # CUDA's libraries come with Python packages, where the system does not look for them.
+            ort.preload_dlls()
         options = ort.SessionOptions()
         options.log_severity_level = 3
         self._session = ort.InferenceSession(str(found[0]), options, providers=providers)
@@ -287,7 +305,8 @@ class SimccPoseModel(PoseModel):
         if tuple(shape[2:]) != (self.spec.input_size[1], self.spec.input_size[0]):
             raise ValueError(f"{self.spec.name} takes {shape[3]}x{shape[2]}, not {self.spec.input_size}.")
         self._providers = self._session.get_providers()
-        self._device_name = "DirectML" if self._providers[0] == "DmlExecutionProvider" else "cpu"
+        # What it runs on in the end: a GPU that cannot be used is passed over with a message in the log.
+        self._device_name = _GPU_PROVIDERS.get(self._providers[0], "cpu")
         self._loaded = True
 
     def _run(self, crops: np.ndarray) -> np.ndarray:

@@ -93,7 +93,7 @@ from .body_models import BodyModelEntry, BodyRecord, BodyStatus
 from .cached_models import CachedBodyModel, CachedFits, body_model_key, cached_bodies
 from .body_windows import _LOOSE_SYNTHPOSE, PersonEntry, TrackSources, build_windows, ground_evidence
 from .calibration_models import CalibrationRecord
-from .gpu import release_others
+from .gpu import exact_products, release_others
 from .incident_store import PREVIEW_APPROACH, IncidentNotFoundError, IncidentStore, now_utc
 from .jobs import JobCancelled
 from .pose_landmarks import is_current as landmarks_current
@@ -566,7 +566,7 @@ def _on_gpu(request: Request, service: BodyService, run, estimator=None):
     longer than loading them again for the next incident. A model behind the
     cache may not have to load, and makes room only when it does."""
     try:
-        with service.lock:
+        with service.lock, exact_products():
             if isinstance(estimator, CachedBodyModel):
                 estimator.before_load = lambda: _make_room(request, estimator)
             else:

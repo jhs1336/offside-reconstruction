@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from backend.vision.pose.association import Person, associate, overlaps
-from backend.vision.pose.estimators import MODELS, PoseModel, SimccPoseModel, crop_geometry
+from backend.vision.pose.estimators import MODELS, PoseModel, SimccPoseModel, crop_geometry, onnx_providers
 from backend.vision.pose.landmarks import (
     FORMAT_SIZE,
     INDEX,
@@ -110,6 +110,22 @@ class _FakeSession:
 
     def run(self, _names, _feeds):
         return [self.sx, self.sy]
+
+
+_CPU, _DML, _CUDA = "CPUExecutionProvider", "DmlExecutionProvider", "CUDAExecutionProvider"
+
+
+@pytest.mark.parametrize(("device", "available", "expected"), [
+    (None, [_DML, _CPU], [_DML, _CPU]),  # the Windows package
+    (None, ["TensorrtExecutionProvider", _CUDA, _CPU], [_CUDA, _CPU]),  # the NVIDIA one on Linux
+    (None, [_CPU], [_CPU]),
+    ("xpu", [_DML, _CPU], [_DML, _CPU]),
+    ("cuda:0", [_CUDA, _CPU], [_CUDA, _CPU]),
+    ("cuda", [_DML, _CPU], [_CPU]),  # the GPU asked for, or none
+    ("cpu", [_CUDA, _DML, _CPU], [_CPU]),
+])
+def test_onnx_models_run_on_the_gpu_there_is(device, available, expected):
+    assert onnx_providers(device, available) == expected
 
 
 def test_simcc_decodes_argmax_at_half_pixels():

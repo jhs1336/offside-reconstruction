@@ -8,7 +8,9 @@ dependencies = [
     "fastapi[standard]>=0.162.2",
     "matplotlib>=3.11.2",
     "numpy>=2.4.6",
-    "onnxruntime-directml>=1.24",
+    # ONNX Runtime comes in one package for each kind of device. On Linux it is
+    # part of the cpu and cu128 extras below.
+    "onnxruntime-directml>=1.24 ; sys_platform == 'win32'",
     "opencv-python>=5.0.0.93",
     "pillow>=13.0.0",
     "pydantic>=2.14.3",
@@ -34,9 +36,13 @@ testpaths = ["tests"]
 # (cu128's newest is 2.11, xpu's is 2.15). The resolver picks the highest
 # available per-extra at lock time, so you still get the latest build for
 # whichever backend you sync.
-cpu   = ["torch", "torchvision"]
-xpu   = ["torch", "torchvision"]
-cu128 = ["torch", "torchvision"]
+#
+# Windows takes any of the three. Linux takes cpu or cu128, one of which it
+# needs for ONNX Runtime too; xpu is for Windows only.
+# onnxruntime-gpu: from 1.27 on it is built for CUDA 13, and cu128 is CUDA 12.
+cpu   = ["torch", "torchvision", "onnxruntime>=1.24 ; sys_platform == 'linux'"]
+xpu   = ["torch ; sys_platform == 'win32'", "torchvision ; sys_platform == 'win32'"]
+cu128 = ["torch", "torchvision", "onnxruntime-gpu[cuda,cudnn]>=1.24,<1.27 ; sys_platform == 'linux'"]
 # The optional ball-action spotter (T-DEED, third_party/tdeed). Pinned: its
 # checkpoint's weights are named after this version's RegNet modules.
 spotter = ["timm==1.0.3"]
@@ -52,13 +58,14 @@ body3d = [
 ]
 
 [tool.uv]
-# Lock only for the platforms we actually target. PyTorch's XPU wheels declare
-# a transitive dep on `triton-xpu` for Linux GPU kernels; on Windows the XPU
-# backend doesn't use triton at runtime, so we restrict resolution to win32
-# and override the dep away. Expand this list (and drop the override) once
-# Linux is a supported target.
+# Lock only for the platforms we actually target: Windows, and Linux for the
+# website's backend (deploy/website). PyTorch's XPU wheels declare a transitive
+# dep on `triton-xpu` for Linux GPU kernels; on Windows the XPU backend doesn't
+# use triton at runtime, so the xpu extra is for Windows only and the dep is
+# overridden away.
 environments = [
   "sys_platform == 'win32'",
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 # Mark triton-xpu as satisfied on Windows (torch declares it transitively but
 # the XPU backend doesn't call into it there). Marker never matches, so uv
@@ -78,6 +85,30 @@ conflicts = [
     { extra = "xpu" },
     { extra = "cu128" },
   ],
+]
+
+# What torch's Linux wheel for CUDA 12.8 needs. uv reads the requirements of
+# one wheel for all, here the Windows one's, which brings CUDA inside it and
+# names none of this. cu128 ends with this version; for another one, copy the
+# list from its Linux wheel again.
+[[tool.uv.dependency-metadata]]
+name = "torch"
+version = "2.11.0+cu128"
+requires-dist = [
+  'filelock',
+  'typing-extensions>=4.10.0',
+  'setuptools<82',
+  'sympy>=1.13.3',
+  'networkx>=2.5.1',
+  'jinja2',
+  'fsspec>=0.8.5',
+  'cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==12.8.1; platform_system == "Linux"',
+  'cuda-bindings<13,>=12.9.4; platform_system == "Linux"',
+  'nvidia-cudnn-cu12==9.19.0.56; platform_system == "Linux"',
+  'nvidia-cusparselt-cu12==0.7.1; platform_system == "Linux"',
+  'nvidia-nccl-cu12==2.28.9; platform_system == "Linux"',
+  'nvidia-nvshmem-cu12==3.4.5; platform_system == "Linux"',
+  'triton==3.6.0; platform_system == "Linux"',
 ]
 
 [tool.uv.sources]

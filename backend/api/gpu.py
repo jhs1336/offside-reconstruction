@@ -16,8 +16,10 @@ memory made everything many times slower, or fail.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import sys
+from collections.abc import Iterator
 
 from fastapi import Request
 
@@ -36,6 +38,31 @@ def give_back() -> None:
         backend = getattr(torch, name, None)
         if backend is not None and backend.is_available():
             backend.empty_cache()
+
+
+@contextlib.contextmanager
+def exact_products() -> Iterator[None]:
+    """Full precision for matrix products on an NVIDIA card while it lasts.
+
+    Importing ``rfdetr`` lets all of PyTorch round them
+    (``set_float32_matmul_precision("high")``), which only NVIDIA cards do.
+    That does not matter for finding people. But it moved the margins measured
+    on the bodies by up to 22 cm from those made on the processor, or on an
+    Intel card; in full precision 9 of 10 are within about 1 cm of them, and
+    it takes no longer (docs/release-plan.md)."""
+    import torch
+
+    if not torch.cuda.is_available():
+        yield
+        return
+    with contextlib.suppress(ImportError):
+        import rfdetr  # noqa: F401 - now, so that no one imports it, and with that changes this, before the end
+    usual = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        yield
+    finally:
+        torch.set_float32_matmul_precision(usual)
 
 
 def release_others(app) -> list[str]:
