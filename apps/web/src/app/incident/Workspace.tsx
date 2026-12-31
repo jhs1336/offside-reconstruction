@@ -1,6 +1,10 @@
 /** One incident: its steps along the top, the pictures in the middle, a bar of details on each side. */
 import { useEffect, useRef, useState } from 'react';
 import type { BodyApproach } from '../../bodies/bodies-api';
+import { isDemo } from '../../site/demos';
+import { DemoNote, SavedNote, SaveProblem, VideoBack } from '../../site/in-workspace';
+import { WEBSITE } from '../../site/on';
+import { deleteHere } from '../../site/saver';
 import { updateAnnotations, createIncident } from '../../video/incidents-api';
 import { deleteIncident, projectName, renameIncident } from '../../projects/projects-api';
 import { clock, fileSize, messageOf, videoName } from '../format';
@@ -243,8 +247,8 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
   };
   const time = incident ? clock(incident.timing.time_s) : '';
   useEffect(() => {
-    document.title = name ? `${name} ${time}, Offside` : 'Offside';
-    return () => void (document.title = 'Offside');
+    document.title = name ? `${name} ${time}, ${__APP_NAME__}` : __APP_NAME__;
+    return () => void (document.title = __APP_NAME__);
   }, [name, time]);
 
   const file = `${name} ${time}`.replace(/[<>:"/\\|?*]/g, '-');
@@ -280,13 +284,18 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
   const [deleting, setDeleting] = useState(false);
   const remove = saving(async () => {
     setDeleting(false);
-    await deleteIncident(id);
+    await (WEBSITE ? deleteHere(id) : deleteIncident(id));
     go({ screen: 'library' });
   });
 
   const small = shown === 'both' && layout.arrange === 'window' && layout.main === '3d';
   const footage = moment && video.status === 'ready' ? <MomentPicture moment={m} small={small} /> : <Footage work={work} small={small} />;
   const { scene3d } = work;
+  const demo = isDemo(id);
+  /** The backend does not have the video: a demo has none, and on the website it is sent again. */
+  const noVideo = video.status === 'unavailable' || video.status === 'error';
+  const videoBack = WEBSITE && !demo && video.status === 'unavailable' && incident !== null && (moment || (work.loaded && work.bodies.current.length === 0))
+    ? <VideoBack incident={incident} wanted={work.loaded && work.bodies.current.length === 0} onBack={() => void video.open(id)} /> : null;
   const offsideStep = work.step.id === 'offside';
   const view3d = work.has3d && scene3d !== null ? (
     <World
@@ -308,7 +317,7 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
   ) : null;
 
   return (
-    <div className="app" data-left={display.left || undefined} data-right={display.right || undefined} style={{ '--accent': display.lineColour } as React.CSSProperties}>
+    <div className="app" data-demo={demo || undefined} data-left={display.left || undefined} data-right={display.right || undefined} style={{ '--accent': display.lineColour } as React.CSSProperties}>
       <header className="top">
         <div className="file">
           <IconButton icon="back" label="All incidents" onClick={() => go({ screen: 'library' })} />
@@ -323,24 +332,27 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
             />
           )}
           <span>{time}</span>
-          {incident !== null ? (
+          <SavedNote id={id} />
+          {incident !== null && !demo ? (
             <Menu label="Project" side="below" button={<Icon name="down" />}>
               <MenuItem onClick={() => setNaming(name)}>Rename</MenuItem>
-              <MenuItem onClick={saving(() => saveProject(work, false))}>Export project</MenuItem>
-              <MenuItem disabled={video.status !== 'ready'} onClick={saving(() => saveProject(work, true))}>Export with video ({fileSize(incident.video.size_bytes)})</MenuItem>
+              <MenuItem onClick={saving(() => saveProject(work, false, file))}>Export project</MenuItem>
+              <MenuItem disabled={video.status !== 'ready'} onClick={saving(() => saveProject(work, true, file))}>Export with video ({fileSize(incident.video.size_bytes)})</MenuItem>
               <MenuItem onClick={() => setDeleting(true)}>Delete project</MenuItem>
               <p className="note">An export is one file, to keep or to open on another computer.</p>
             </Menu>
           ) : null}
         </div>
         <Process work={work} />
-        <Next work={work} approach={approach} onExport={{ footage: saveFootage, scene: save3d, data: () => saveData(work, file) }} onResult={() => setResult(true)} />
+        <Next work={work} approach={approach} onExport={{ footage: saveFootage, scene: save3d, data: saving(() => saveData(work, file)) }} onResult={() => setResult(true)} />
       </header>
+      {demo ? <DemoNote /> : null}
 
       <aside className="side side--left" aria-label={work.step.name}>
         <div className="ask"><h2>{work.step.name}</h2><p>{work.step.question}</p></div>
         {work.error !== null ? <section className="section"><Alert tone="bad" title="The incident could not be read"><p>{work.error}</p><Button onClick={onAgain}>Try again</Button></Alert></section>
-          : moment ? (video.status === 'unavailable' || video.status === 'error' ? null : <MomentList moment={m} />) : <StepList work={work} />}
+          : moment ? (noVideo ? null : <MomentList moment={m} />) : <StepList work={work} />}
+        {videoBack}
         <ActivityBar work={work} />
       </aside>
 
@@ -371,10 +383,11 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
           />
           {work.flight !== null ? <Flight key={work.flight.kind} work={work} world={world} /> : null}
           <Notice work={work} />
+          <SaveProblem onExport={saving(() => saveProject(work, false, file))} />
           {work.unsaved !== null ? <div className="stale" role="alert"><p>Your last names or steps are not saved yet: {work.unsaved} Trying again.</p></div> : null}
           {deleting ? (
             <div className="stale" role="alertdialog" aria-label="Delete project">
-              <p>Delete {name}? It goes to Recently deleted, from where you can put it back. The video stays.</p>
+              <p>Delete {name}? {WEBSITE ? 'It is deleted from this browser, and cannot be put back.' : 'It goes to Recently deleted, from where you can put it back. The video stays.'}</p>
               <button type="button" onClick={remove}>Delete</button>
               <button type="button" data-kind="quiet" onClick={() => setDeleting(false)}>Keep it</button>
             </div>
@@ -393,7 +406,9 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
             </MomentDetails>
           ) : (
             <section className="section">
-              {video.status === 'unavailable' || video.status === 'error' ? <Alert title="The video cannot be opened"><p>{video.error} The saved frame still works for every other step.</p></Alert> : <Working label="Opening the video" />}
+              {demo && noVideo ? <p className="note">{video.error}</p>
+                : videoBack !== null ? <p className="note">The server does not have the video of this incident yet.</p>
+                  : noVideo ? <Alert title="The video cannot be opened"><p>{video.error} The saved frame still works for every other step.</p></Alert> : <Working label="Opening the video" />}
             </section>
           )
         ) : null}

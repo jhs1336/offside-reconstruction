@@ -11,12 +11,14 @@ already is not sent again.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
 import modal
 
 ROOT = Path(__file__).resolve().parents[2]
+ID = json.loads((ROOT / "app-name.json").read_text(encoding="utf-8"))["id"]
 HF_HOME = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
 TORCH_HOME = Path(os.environ.get("TORCH_HOME") or Path.home() / ".cache" / "torch")
 BODY = "hub/models--facebook--sam-3d-body-dinov3"
@@ -37,7 +39,7 @@ FILES: tuple[tuple[Path, str, tuple[str, ...]], ...] = (
                            f"{DINOV3}/LICENSE.md")),
 )
 
-app = modal.App("offside-put-models")
+app = modal.App(f"{ID}-put-models")
 
 
 def found() -> list[tuple[Path, str]]:
@@ -60,7 +62,7 @@ def put(dry_run: bool = False) -> None:
         for path, name in files:
             print(f"{path.stat().st_size / 1e6:9.2f} MB  {name}")
         return
-    volume = modal.Volume.from_name("offside-models", create_if_missing=True)
+    volume = modal.Volume.from_name(f"{ID}-models", create_if_missing=True)
     with volume.batch_upload(force=True) as batch:
         for path, name in files:
             batch.put_file(path, name)

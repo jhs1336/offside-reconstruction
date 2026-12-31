@@ -1,0 +1,4 @@
+# Neither needs its script here: the programs come with the packages.
+allowBuilds:
+  esbuild: false
+  workerd: false

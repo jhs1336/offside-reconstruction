@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from backend.app_name import NAME
 from backend.vision.passes.spotter import shared_spotter
 
 from .answer_history import AnswerHistory
@@ -62,6 +63,8 @@ from .selection import router as selection_router
 from .stage_cache import StageCache
 from .teams import router as teams_router
 from .track_corrections import router as track_corrections_router
+from .uploads import router as uploads_router
+from .uploads import uploads_for
 from .video_index import VideoIndex
 from .video_registry import VideoRegistry
 from .video_store import VideoStore
@@ -135,6 +138,7 @@ async def _services(app: FastAPI, folders: Folders) -> AsyncIterator[None]:
     app.state.dev_access = DevAccess.from_environment() if features.developer_tools else None
     app.state.dev_log = DevLog().start() if app.state.dev_access is not None else None
     app.state.media_roots = folders.media_roots
+    app.state.uploads = uploads_for(features, folders.media_roots[0]) if features.uploads else None
     app.state.incident_store = IncidentStore(folders.incidents)
     projects = app.state.projects = ProjectStore(folders.projects)
     app.state.analyses = AnalysisStore(projects.database)
@@ -189,12 +193,12 @@ async def _services(app: FastAPI, folders: Folders) -> AsyncIterator[None]:
 
 
 ROUTERS = (
-    features_router, projects_router, jobs_router, cache_router, videos_router, incidents_router, calibration_router,
-    field_settings_router, camera_tracking_router, detection_router, player_tracking_router, ball_tracking_router,
-    track_corrections_router, teams_router, ground_positions_router, pose_landmarks_router, selection_router,
-    confirmations_router, bodies_router, pass_scan_router, world_router, scene_router, offside_router,
-    answer_history_router, workspace_router, verdict_router, report_router, pipeline_router, quality_router,
-    model_versions_router,
+    features_router, projects_router, jobs_router, cache_router, uploads_router, videos_router, incidents_router,
+    calibration_router, field_settings_router, camera_tracking_router, detection_router, player_tracking_router,
+    ball_tracking_router, track_corrections_router, teams_router, ground_positions_router, pose_landmarks_router,
+    selection_router, confirmations_router, bodies_router, pass_scan_router, world_router, scene_router,
+    offside_router, answer_history_router, workspace_router, verdict_router, report_router, pipeline_router,
+    quality_router, model_versions_router,
 )
 #: Only where there are developer tools; the last two also need their key.
 DEVELOPER_ROUTERS = (
@@ -218,7 +222,7 @@ def create_app(features: Features | None = None) -> FastAPI:
     ``OFFSIDE_EDITION`` names)."""
     features = features if features is not None else from_environment()
     app = FastAPI(
-        title="offside-reconstruction",
+        title=NAME,
         version="0.1.0",
         description="Backend for the offside reconstruction pipeline.",
         lifespan=lifespan,

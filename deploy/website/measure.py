@@ -292,7 +292,8 @@ def main() -> None:
     where = r.add_mutually_exclusive_group(required=True)
     where.add_argument("--url")
     where.add_argument("--modal", action="store_true")
-    r.add_argument("--app", default="offside-reconstruction", help="the app on Modal")
+    r.add_argument("--app", default=json.loads((Path(__file__).resolve().parents[2] / "app-name.json").read_text(encoding="utf-8"))["id"],
+                   help="the app on Modal")
     r.add_argument("--each", type=int, default=2, help="incidents in one session")
     r.add_argument("--sessions", type=int, default=4, help="sessions at a time")
     r.add_argument("--only", nargs="*", help="these incidents alone")

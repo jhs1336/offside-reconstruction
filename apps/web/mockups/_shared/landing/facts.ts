@@ -4,8 +4,8 @@
  * are the plan's, which are assumed until they are decided.
  */
 
-/** The app has no final name yet. */
-export const APP = 'Offside Reconstruction';
+/** From `app-name.json`, at the top of the repository. */
+export const APP = __APP_NAME__;
 
 export const WEBSITE = {
   clip: '30 seconds',

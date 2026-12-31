@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { requestJson } from '../../video/api';
 import { createIncident, listIncidents } from '../../video/incidents-api';
+import { ChooseFile } from '../../site/ChooseFile';
 import { useVideoLoader } from '../../video/use-video-loader';
 import { DevSlot } from '../dev/slots';
 import { useFeatures } from '../features';
@@ -21,19 +22,8 @@ interface VideoFile {
 
 function ChooseVideo() {
   const features = useFeatures();
-  if (features?.open_local_files) return <VideosHere />;
-  return (
-    <div className="page">
-      <header className="page__head">
-        <IconButton icon="back" label="All incidents" onClick={() => go({ screen: 'library' })} />
-        <h1>Choose a video</h1>
-      </header>
-      <main className="page__body page__body--narrow">
-        {features === null ? <Working label="Looking for videos" /> : <p className="note">Videos cannot be added here yet. To open an incident exported from the app, use Import project in the list of incidents.</p>}
-      </main>
-      <Tips />
-    </div>
-  );
+  if (features === null) return <div className="page"><main className="page__body"><Working label="Looking for videos" /></main></div>;
+  return features.open_local_files ? <VideosHere /> : <ChooseFile />;
 }
 
 /** Those in the folders of the computer the backend is on. */
@@ -109,7 +99,7 @@ function ChooseMoment({ path, at }: { readonly path: string; readonly at: number
       setSaving(false);
     }
   };
-  const name = path.split(/[\\/]/).at(-1) ?? path;
+  const name = video?.file_name ?? path.split(/[\\/]/).at(-1) ?? path;
   return (
     <div className="app" data-left data-right>
       <header className="top">

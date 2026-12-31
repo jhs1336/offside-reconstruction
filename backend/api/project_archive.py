@@ -25,7 +25,8 @@ import logging
 import shutil
 import uuid
 import zipfile
-from collections.abc import Iterator
+import zlib
+from collections.abc import Collection, Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -117,8 +118,31 @@ class _Pipe:
         return b"".join(parts)
 
 
-def write(state, project: ProjectRecord, video: Path | None) -> Iterator[bytes]:
-    """The project's file. ``video``: put this one in it."""
+def _read(store: IncidentStore, incident_id: str, name: str) -> bytes | None:
+    with store._lock:  # nothing is replaced while it is read
+        try:
+            return (store._folder(incident_id) / name).read_bytes()
+        except FileNotFoundError:
+            return None  # removed since
+
+
+def unchanged(state, project: ProjectRecord, have: Mapping[str, int]) -> list[str]:
+    """Which of these entries (by name, with their CRC-32) would be the same
+    in the project's file as it is now: whoever has them need not be sent them
+    again."""
+    store, same = state.incident_store, []
+    if project.incident_id is not None:
+        for name, crc in have.items():
+            folder, _, file = name.partition("/")
+            if folder == "incident" and file in dev_files.KINDS and (
+                    data := _read(store, project.incident_id, file)) is not None and zlib.crc32(data) == crc:
+                same.append(name)
+    return same
+
+
+def write(state, project: ProjectRecord, video: Path | None, without: Collection[str] = ()) -> Iterator[bytes]:
+    """The project's file. ``video``: put this one in it. ``without``: leave
+    these entries out (``unchanged``)."""
     pipe = _Pipe()
     with zipfile.ZipFile(pipe, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         incident_id = project.incident_id
@@ -131,11 +155,8 @@ def write(state, project: ProjectRecord, video: Path | None) -> Iterator[bytes]:
         if incident_id is not None:
             store: IncidentStore = state.incident_store
             for file in dev_files.list_files(store, incident_id):
-                with store._lock:  # nothing is replaced while it is read
-                    try:
-                        data = (store._folder(incident_id) / file.name).read_bytes()
-                    except FileNotFoundError:
-                        continue  # removed since
+                if f"incident/{file.name}" in without or (data := _read(store, incident_id, file.name)) is None:
+                    continue
                 archive.writestr(f"incident/{file.name}", data)
                 yield pipe.take()
         if project.video is not None:

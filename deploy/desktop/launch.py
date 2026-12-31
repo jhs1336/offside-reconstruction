@@ -24,6 +24,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
+from backend.app_name import ID, NAME  # noqa: E402
+
 INTERFACE = REPO_ROOT / "apps" / "web" / "dist"
 HOST = "127.0.0.1"  # this computer only
 #: Always the same: the browser keeps the user's choices by address.
@@ -36,7 +38,7 @@ def home() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     else:
         base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return base / "Offside Reconstruction"
+    return base / ID
 
 
 def set_folders(root: Path) -> None:
@@ -78,14 +80,14 @@ def is_free(port: int) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Starts the desktop app.")
+    parser = argparse.ArgumentParser(description=f"Starts {NAME}.")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--no-browser", action="store_true", help="only say the address")
     args = parser.parse_args()
     address = f"http://{HOST}:{args.port}/"
 
     if already_running(args.port):
-        print(f"It is running already: {address}")
+        print(f"{NAME} is running already: {address}")
         if not args.no_browser:
             webbrowser.open(address)
         return 0
@@ -106,7 +108,7 @@ def main() -> int:
             if server.should_exit:
                 return
             time.sleep(0.1)
-        print(f"Running at {address} (Ctrl+C stops it)", flush=True)
+        print(f"{NAME} is running at {address} (Ctrl+C stops it)", flush=True)
         if not args.no_browser:
             webbrowser.open(address)
 

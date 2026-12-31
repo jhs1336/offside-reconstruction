@@ -5,7 +5,7 @@
  * Frames are always identified by their integer PTS. `*_s` values are for
  * display only.
  */
-import { apiUrl } from '../api-url';
+import { apiFetch, apiUrl } from '../api-url';
 
 export interface Rational {
   readonly numerator: number;
@@ -60,7 +60,7 @@ export class ApiError extends Error {
 
 const BASE = '/api/videos';
 
-const UNREACHABLE = 'Could not reach the backend. Is it running on port 8000?';
+const UNREACHABLE = __WEBSITE__ ? 'The server could not be reached. Check your connection.' : 'Could not reach the backend. Is it running on port 8000?';
 /** It is not there, or not for the moment: worth asking again. */
 export const isUnreachable = (err: unknown): boolean => err instanceof ApiError && err.status === 0;
 
@@ -95,7 +95,7 @@ async function errorDetail(response: Response): Promise<string> {
 export async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(apiUrl(url), init);
+    response = await apiFetch(url, init);
   } catch (err) {
     if (init?.signal?.aborted) throw err;
     throw new ApiError(UNREACHABLE, 0);

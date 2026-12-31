@@ -41,6 +41,10 @@ class Features(BaseModel):
     keeps_projects: bool
     #: How long a stretch can be searched for passes (s). ``None``: a whole match.
     longest_search_s: float | None
+    #: The largest video that can be uploaded, in millions of bytes, and the
+    #: longest (s). ``None``: any.
+    largest_video_mb: float | None
+    longest_video_s: float | None
     #: The ball-action spotter helps the pass search where it is installed
     #: (T-DEED, whose licence keeps it out of what is released).
     ball_action_spotter: bool
@@ -50,13 +54,18 @@ class Features(BaseModel):
 
 EDITIONS: Mapping[Edition, Features] = MappingProxyType({
     "development": Features(edition="development", open_local_files=True, uploads=True, keeps_projects=True,
-                            longest_search_s=None, ball_action_spotter=True, developer_tools=True),
-    # Nobody's files but the visitor's own upload, and nothing kept.
+                            longest_search_s=None, largest_video_mb=None, longest_video_s=None,
+                            ball_action_spotter=True, developer_tools=True),
+    # Nobody's files but the visitor's own upload, and nothing kept. The
+    # interface has the same in apps/web/src/site/offers.json: it shows what
+    # there is before any backend runs.
     "website": Features(edition="website", open_local_files=False, uploads=True, keeps_projects=False,
-                        longest_search_s=30.0, ball_action_spotter=False, developer_tools=False),
+                        longest_search_s=30.0, largest_video_mb=200.0, longest_video_s=30.0,
+                        ball_action_spotter=False, developer_tools=False),
     # Opens videos where they are: a copy of a whole match would be gigabytes.
     "desktop": Features(edition="desktop", open_local_files=True, uploads=False, keeps_projects=True,
-                        longest_search_s=None, ball_action_spotter=False, developer_tools=False),
+                        longest_search_s=None, largest_video_mb=None, longest_video_s=None,
+                        ball_action_spotter=False, developer_tools=False),
 })
 
 

@@ -1,0 +1,17 @@
+{
+  "name": "offside-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "put-online": "node put-online.mjs",
+    "test": "vitest run",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261217.1",
+    "typescript": "~7.0.2",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.177.0"
+  }
+}

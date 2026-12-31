@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { apiUrl } from '../api-url';
+import { apiFetch } from '../api-url';
 import { parseGlb, type BodyGeometry } from '../bodies/glb';
 import { ApiError } from '../video/api';
 import {
@@ -31,7 +31,7 @@ export interface FinalSceneState {
 }
 
 async function fetchMeshes(url: string, signal: AbortSignal): Promise<Map<string, BodyGeometry>> {
-  const response = await fetch(apiUrl(url), { signal });
+  const response = await apiFetch(url, { signal });
   if (!response.ok) throw new ApiError(`Could not load the body meshes (${response.status}).`, response.status);
   return parseGlb(await response.arrayBuffer());
 }

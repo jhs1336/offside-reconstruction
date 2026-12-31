@@ -8,14 +8,15 @@ projects are in the container's memory and on its disk. It stays for as long
 as the session does. The next session can be given the same container;
 ``serve.py`` sees to it that nothing of the last one is left.
 
-It is private: only this Modal account can start a session, and at most
-``MOST_VISITORS`` GPUs run at a time. Keep both until there are limits for
-each visitor: a public address could start any number.
+It is private: only this account can start a session, and at most
+``MOST_VISITORS`` GPUs run at a time. Visitors come in through the Worker
+(worker/), which has a token of the account and keeps to each one's limits.
 """
 
 from __future__ import annotations
 
 import ctypes
+import json
 import subprocess
 import sys
 import time
@@ -28,14 +29,17 @@ MODELS = f"{APP}/models"
 PORT = 8000
 #: The first of these there is. Modal can be out of L4s for a long time, and a visitor does not wait for one.
 GPUS = ["L4", "A10"]
+#: The Worker knows it too, so that it can say that there is no room (worker/wrangler.jsonc).
 MOST_VISITORS = 4
 # Modal imports this file inside the container too, where the repository is not.
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1] if modal.is_local() else Path(APP)
+#: What the app is called here follows app-name.json, like everything else.
+ID = json.loads((ROOT / "app-name.json").read_text(encoding="utf-8"))["id"]
 
-app = modal.App("offside-reconstruction")
+app = modal.App(ID)
 #: Every model's weights (put_models.py), read by each container.
-models = modal.Volume.from_name("offside-models", create_if_missing=True)
+models = modal.Volume.from_name(f"{ID}-models", create_if_missing=True)
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -50,7 +54,9 @@ image = (
         # A model that is not in the volume is an error, not a download by each visitor.
         "HF_HUB_OFFLINE": "1",
     })
+    .add_local_file(ROOT / "app-name.json", f"{APP}/app-name.json")
     .add_local_file(HERE / "serve.py", f"{APP}/serve.py")
+    .add_local_file(HERE / "runs-models.json", f"{APP}/runs-models.json")
     .add_local_dir(ROOT / "backend", f"{APP}/backend", ignore=["**/__pycache__"])
     .add_local_dir(ROOT / "third_party" / "sam_3d_body", f"{APP}/third_party/sam_3d_body", ignore=["**/__pycache__"])
 )

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { pictureFailed } from '../api-url';
 
 /**
  * Returns `url` once the browser has finished loading that image, and null
@@ -10,9 +11,11 @@ export function useLoadedImage(url: string): string | null {
   useEffect(() => {
     const image = new Image();
     image.onload = () => setLoaded(url);
+    image.onerror = () => pictureFailed(url);
     image.src = url;
     return () => {
       image.onload = null;
+      image.onerror = null;
     };
   }, [url]);
   return loaded === url ? url : null;

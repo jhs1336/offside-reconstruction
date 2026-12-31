@@ -55,7 +55,8 @@ export function useIncidentSequence(): IncidentSequenceState {
     const mine = generation.current;
     const current = () => mine === generation.current;
 
-    setIncident(null);
+    // The same one again, as its video has come: what is on screen stays.
+    setIncident((now) => (now?.id === incidentId ? now : null));
     setVideo(null);
     setTimeline(null);
     setVerification(null);

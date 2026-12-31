@@ -13,8 +13,11 @@ export interface VideoLoaderState {
   readonly load: (path: string) => Promise<void>;
 }
 
+/** A video the backend has already, by its ID: one that was sent to it. */
+const IS_ID = /^vid_[0-9a-f]+$/;
+
 /**
- * Register a video by local path, wait for the backend to finish probing
+ * Register a video by local path (or take one by its ID), wait for the backend to finish probing
  * it, then fetch the PTS of every frame. Starting a new load abandons any
  * load still in progress.
  */
@@ -42,7 +45,7 @@ export function useVideoLoader(): VideoLoaderState {
     setVideo(null);
     setTimeline(null);
     try {
-      let summary = await registerLocalVideo(path);
+      let summary = await (IS_ID.test(path) ? getVideo(path) : registerLocalVideo(path));
       while (current()) {
         setVideo(summary);
         if (summary.status !== 'probing') break;

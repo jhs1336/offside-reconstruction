@@ -129,7 +129,9 @@ def test_the_website_keeps_nothing_and_shows_nobody_elses(media: Path, tmp_path:
 def test_the_website_searches_a_short_stretch_only(tmp_path: Path) -> None:
     clip = tmp_path / "long.mkv"
     _make_clip(clip, frames=600)  # 47.6 s: 0.08 s a frame after the first few
-    with TestClient(create_app(EDITIONS["website"])) as client:
+    # A clip this long is not taken in the first place (test_uploads_api); the search has its own limit.
+    features = EDITIONS["website"].model_copy(update={"longest_video_s": None})
+    with TestClient(create_app(features)) as client:
         started = []
         client.app.state.pass_scans.start = lambda store, entry, record: started.append(record)
         video = _uploaded(client, clip)["video"]["id"]

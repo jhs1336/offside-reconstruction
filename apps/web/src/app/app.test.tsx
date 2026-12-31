@@ -1509,9 +1509,10 @@ describe('a version of the app that offers less', () => {
     expect(screen.queryByRole('link', { name: WORKBENCH })).toBeNull();
   });
   it('does not ask for the videos of a computer it cannot open them from', async () => {
-    offers({ open_local_files: false });
+    offers({ open_local_files: false, largest_video_mb: 200, longest_video_s: 30 });
     open('#/new');
-    expect(await screen.findByText(/Videos cannot be added here yet/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Choose a file' })).toBeInTheDocument();
+    expect(screen.getByText(/up to 30 seconds and 200 MB/)).toBeInTheDocument();
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(calls).not.toContain('GET /api/videos');
   });

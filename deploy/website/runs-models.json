@@ -1,0 +1,27 @@
+{
+  "what": "The requests that run a model, which cost GPU time. serve.py and the Worker (worker/src) both read this; tests/integration/test_website_serve.py fails when a route is in neither list.",
+  "for_an_incident": [
+    "POST /api/projects/*/calibration",
+    "POST /api/projects/*/detection",
+    "POST /api/projects/*/tracking",
+    "POST /api/projects/*/reconstruction",
+    "POST /api/projects/*/preparation",
+    "POST /api/projects/*/preview",
+    "POST /api/projects/*/refresh",
+    "PUT /api/incidents/*/calibration",
+    "POST /api/incidents/*/calibration/automatic",
+    "POST /api/incidents/*/detection",
+    "POST /api/incidents/*/camera-track",
+    "POST /api/incidents/*/player-tracks",
+    "POST /api/incidents/*/player-tracks/ground-positions",
+    "POST /api/incidents/*/ball-track",
+    "POST /api/incidents/*/bodies",
+    "POST /api/incidents/*/pose-landmarks",
+    "POST /api/incidents/*/ground-positions",
+    "POST /api/incidents/*/teams"
+  ],
+  "for_a_video": [
+    "POST /api/videos/*/pass-scans",
+    "POST /api/videos/*/pass-scans/*/resume"
+  ]
+}

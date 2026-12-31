@@ -7,10 +7,10 @@ import { listIncidents, type IncidentSummary } from '../../video/incidents-api';
 import { useFeatures } from '../features';
 import { clock, DECISION, fileSize, messageOf, plural, videoName, whenText } from '../format';
 import { listReplaced } from '../incident/plan';
-import { STEPS } from '../incident/steps';
 import { go } from '../route';
-import { Alert, Button, Menu, MenuItem, Segments, Working } from '../ui/controls';
-import { Icon } from '../ui/Icon';
+import { Alert, Button, Segments, Working } from '../ui/controls';
+import { Card } from './Card';
+import { doneOf } from './done';
 
 interface Entry {
   readonly incident: IncidentSummary;
@@ -19,59 +19,6 @@ interface Entry {
   readonly done: number;
 }
 type Order = 'video' | 'new';
-
-/** From its files: the moment always, then the pitch, everyone in it, and the bodies (the answer follows from those). */
-function doneOf(s: SceneListEntry | null): number {
-  if (s === null || !s.calibration) return 1;
-  if (!s.detections) return 2;
-  return s.bodies.length > 0 ? 6 : 3;
-}
-const STATE: Readonly<Record<number, string>> = { 1: 'Next: the pitch', 2: 'Next: the players', 3: 'Next: teams and bodies', 6: 'Has an answer' };
-
-/** What it is called to the user: its own name, else its time in the video it is listed under. */
-const calledOf = (i: IncidentSummary) => i.name ?? `${videoName(i.file_name)}, ${clock(i.time_s)}`;
-
-function Card({ entry: { incident: i, done }, older, onRename, onDelete }: {
-  readonly entry: Entry;
-  /** Something in it was made by a model that has been replaced since. */
-  readonly older: boolean;
-  readonly onRename: (name: string) => void;
-  readonly onDelete: () => void;
-}) {
-  const [asking, setAsking] = useState<'name' | 'delete' | null>(null);
-  const [name, setName] = useState('');
-  return (
-    <>
-      <button type="button" className="card" onClick={() => go({ screen: 'incident', id: i.id, step: null })}>
-        <img src={apiUrl(`/api/incidents/${encodeURIComponent(i.id)}/thumbnail?size=480`)} alt="" loading="lazy" decoding="async" />
-        <span className="card__text">
-          <strong>{i.name ?? clock(i.time_s)}</strong>
-          <small data-decision={i.decision ?? undefined}>{i.decision ? `Decided: ${DECISION[i.decision]}` : STATE[done]}</small>
-          {i.name ? <span>{clock(i.time_s)}{i.note_preview ? `, ${i.note_preview}` : ''}</span> : i.note_preview ? <span>{i.note_preview}</span> : null}
-          {older ? <span>Made with older models</span> : null}
-        </span>
-        <span className="card__steps" aria-hidden="true">{STEPS.map((s, n) => <i key={s.id} data-done={n < done || undefined} />)}</span>
-      </button>
-      <div className="card__menu">
-        <Menu label={`Change ${calledOf(i)}`} side="below" button={<Icon name="down" />}>
-          <MenuItem onClick={() => { setName(i.name ?? ''); setAsking('name'); }}>Rename</MenuItem>
-          <MenuItem onClick={() => setAsking('delete')}>Delete</MenuItem>
-        </Menu>
-      </div>
-      {asking === 'name' ? (
-        <form className="card__ask" onSubmit={(e) => { e.preventDefault(); setAsking(null); onRename(name); }}>
-          <input className="field" aria-label="Name of the project" autoFocus maxLength={200} spellCheck={false} placeholder={clock(i.time_s)} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setAsking(null); }} />
-          <div className="actions"><Button type="submit" kind="main">Rename</Button><Button kind="quiet" onClick={() => setAsking(null)}>Cancel</Button></div>
-        </form>
-      ) : asking === 'delete' ? (
-        <div className="card__ask" role="alertdialog" aria-label={`Delete ${calledOf(i)}`}>
-          <p>Delete {calledOf(i)}? You can put it back from Recently deleted. The video stays.</p>
-          <div className="actions"><Button kind="main" onClick={() => { setAsking(null); onDelete(); }}>Delete</Button><Button kind="quiet" onClick={() => setAsking(null)}>Keep it</Button></div>
-        </div>
-      ) : null}
-    </>
-  );
-}
 
 /** Folded away at the end: what was deleted, to put back or be rid of. */
 function Deleted({ all, busy, onBack, onGone }: {
@@ -183,6 +130,7 @@ export function Library() {
   return (
     <div className="page">
       <header className="page__head">
+        <span className="page__app">{__APP_NAME__}</span>
         <h1>Incidents</h1>
         {entries?.length ? (
           <>
@@ -221,7 +169,10 @@ export function Library() {
             <ul>{g.entries.map((e) => (
               <li key={e.incident.id}>
                 <Card
-                  entry={e} older={older.has(e.incident.id)}
+                  name={e.incident.name ?? null} time={clock(e.incident.time_s)} file={e.incident.file_name} note={e.incident.note_preview} decision={e.incident.decision ?? null}
+                  done={e.done} older={older.has(e.incident.id)} picture={apiUrl(`/api/incidents/${encodeURIComponent(e.incident.id)}/thumbnail?size=480`)}
+                  warning="You can put it back from Recently deleted. The video stays."
+                  onOpen={() => go({ screen: 'incident', id: e.incident.id, step: null })}
                   onRename={(name) => void change(() => renameIncident(e.incident.id, name))}
                   onDelete={() => void change(async () => setUndo(await deleteIncident(e.incident.id)))}
                 />

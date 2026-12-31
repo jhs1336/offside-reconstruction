@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 
 from backend.vision.video import Rational, fingerprint_file
@@ -111,6 +111,7 @@ from .project_store import UNTITLED, ProjectNotFoundError, ProjectStore, is_name
 from .scene_models import FinalSceneStatus, SceneApproach
 from .schemas import VideoSummary
 from .teams import classify_incident_teams
+from .uploads import UploadNotFoundError, check_video, uploads_of
 from .video_registry import VideoNotFoundError, VideoRegistry
 from .videos import video_summary
 
@@ -263,12 +264,27 @@ def _summary(p: ProjectRecord, incident: IncidentRecord | None) -> ProjectSummar
 
 
 @router.post("/import", status_code=status.HTTP_201_CREATED)
-def import_project(file: Annotated[UploadFile, File(description="A project's file, as ``export`` gives it")],
-                   request: Request) -> project_archive.ImportedProject:
+def import_project(request: Request,
+                   file: Annotated[UploadFile | None, File(description="A project's file, as ``export`` gives it")] = None,
+                   upload: Annotated[str | None, Form(max_length=64, description="Or the ID it was sent in parts under "
+                                                      "(``uploads``)")] = None) -> project_archive.ImportedProject:
     """Bring in a project saved as a file, here or on another computer. One
     that is here already comes in beside it, as a copy."""
+    if (file is None) == (upload is None):
+        raise HTTPException(422, "Send either file or upload.")
     try:
-        return project_archive.read_in(request.app.state, file.file)
+        if upload is None:
+            return project_archive.read_in(request.app.state, file.file)
+        uploads = uploads_of(request)
+        try:
+            sent = uploads.path(upload)
+        except UploadNotFoundError:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Nothing was sent under this id.") from None
+        try:
+            with sent.open("rb") as source:
+                return project_archive.read_in(request.app.state, source)
+        finally:
+            uploads.drop(upload)
     except project_archive.ArchiveError as exc:
         raise HTTPException(422, str(exc)) from None
     except OSError as exc:
@@ -308,9 +324,13 @@ def delete_for_good(entry_id: str, request: Request) -> list[deleted_projects.De
 
 
 @router.get("/{project_id}/export", response_class=StreamingResponse)
-def export_project(project_id: str, request: Request, video: bool = False) -> StreamingResponse:
+def export_project(project_id: str, request: Request, video: bool = False,
+                   have: Annotated[list[str] | None, Query(max_length=50, description="Entries of an earlier export, as "
+                                                           "``name~crc32`` (hexadecimal)")] = None) -> StreamingResponse:
     """The project as one file: everything made for its moment, every
-    correction, name and earlier answer, and with ``video`` its video too."""
+    correction, name and earlier answer, and with ``video`` its video too.
+    Whoever has an earlier export can say what is in it: what is still the
+    same is left out, and named in ``X-Offside-Unchanged``."""
     project = _project(request, project_id)
     if _incident(request, project) is None:
         project = project.model_copy(update={"incident_id": None})
@@ -323,9 +343,18 @@ def export_project(project_id: str, request: Request, video: bool = False) -> St
             raise _conflict(f"The video ({project.video.file_name}) is not where it was. Save the project without it, "
                             "or put the video back.")
     name = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in project.name).strip(" .") or "Project"
-    return StreamingResponse(project_archive.write(request.app.state, project, path), media_type="application/zip",
+    same = project_archive.unchanged(request.app.state, project, _entries(have or []))
+    return StreamingResponse(project_archive.write(request.app.state, project, path, same), media_type="application/zip",
                              headers={"Content-Disposition": "attachment; filename*=utf-8''"
-                                                             + quote(name + project_archive.SUFFIX)})
+                                                             + quote(name + project_archive.SUFFIX),
+                                      "X-Offside-Unchanged": ",".join(same)})
+
+
+def _entries(have: list[str]) -> dict[str, int]:
+    try:
+        return {name: int(crc, 16) for name, _, crc in (entry.rpartition("~") for entry in have)}
+    except ValueError:
+        raise HTTPException(422, "Give what you have as name~crc32.") from None
 
 
 @router.get("/{project_id}")
@@ -379,6 +408,8 @@ def add_video(project_id: str, request: Request,
     roots: list[Path] = request.app.state.media_roots
 
     def check(candidate: Path) -> None:
+        if file is not None:
+            check_video(request, candidate)
         # Everything made so far belongs to a frame of the video it has.
         if (_incident(request, project) is not None and project.video is not None
                 and fingerprint_file(candidate).video_id != project.video.video_id):

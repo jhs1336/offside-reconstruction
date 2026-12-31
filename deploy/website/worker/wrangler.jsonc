@@ -1,0 +1,38 @@
+// The website on Cloudflare: its pages, and the Worker in front of the backend (README.md, one folder up).
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // The id in app-name.json. It is part of the address until the site has one of its own.
+  "name": "offside",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    // Made by: cd apps/web; pnpm build --mode website
+    "directory": "../dist",
+    "binding": "ASSETS",
+    // Everything else is a file, which is free and never reaches the Worker.
+    "run_worker_first": ["/api/*", "/door", "/door/*"]
+  },
+  "durable_objects": { "bindings": [{ "name": "BOOK", "class_name": "Book" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Book"] }],
+  "observability": { "enabled": true },
+  "vars": {
+    // New incidents a day that models are run for: in one browser, and from one address (a home, a school).
+    "INCIDENTS_A_DAY": 2,
+    "INCIDENTS_A_DAY_BY_ADDRESS": 6,
+    // Minutes a day that a graphics card is kept: working on an incident by hand keeps it as well.
+    "MINUTES_A_DAY": 30,
+    "MINUTES_A_DAY_BY_ADDRESS": 60,
+    // As MOST_VISITORS in modal_app.py.
+    "MOST_VISITORS": 4,
+    // So that one address cannot take every place.
+    "MOST_VISITORS_BY_ADDRESS": 2,
+    // Seconds without a request after which Modal ends a session.
+    "IDLE_S": 120,
+    // Modal's free credit for a month, how much of it is left alone, and what a second costs: an A10 with
+    // 4 cores and 16 GiB (measure.py). Set the same limit at Modal: this only says so in time.
+    "CREDIT_DOLLARS": 30,
+    "LEAVE_DOLLARS": 1,
+    "DOLLARS_A_SECOND": 0.000363
+  }
+  // Secrets, with `wrangler secret put` (in .dev.vars on this PC): MODAL_URL, MODAL_TOKEN and SEAL_KEY.
+}

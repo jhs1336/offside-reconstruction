@@ -1,22 +1,46 @@
+import { cpSync, existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { loadEnv } from 'vite';
+import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
+const { name } = JSON.parse(readFileSync(`${REPO}/app-name.json`, 'utf8')) as { name: string };
+/** The website's files, for the Worker (deploy/website/worker), and the demos that go with them. */
+const SITE = `${REPO}/deploy/website/dist`;
+const DEMOS = `${REPO}/deploy/website/demos`;
+
+const named = (): Plugin => ({ name: 'app-name', transformIndexHtml: (html) => html.replaceAll('%APP_NAME%', name) });
+/** What only the website has beside the app: its demos, and headers for its pages (Cloudflare reads `_headers`). */
+const website = (): Plugin => ({
+  name: 'website',
+  generateBundle() {
+    this.emitFile({
+      type: 'asset',
+      fileName: '_headers',
+      source: ['/*', '  X-Content-Type-Options: nosniff', '  X-Frame-Options: DENY', '  Referrer-Policy: same-origin', '/assets/*', '  Cache-Control: public, max-age=31536000, immutable', ''].join('\n'),
+    });
+  },
+  closeBundle() {
+    if (existsSync(DEMOS)) cpSync(DEMOS, `${SITE}/demos`, { recursive: true });
+    else this.warn('There are no demos: see deploy/website/demos.py.');
+  },
+});
 
 export default defineConfig(({ mode }) => {
+  const site = mode === 'website';
   // The developer tools are built in only where their key is set, in the
   // environment or the repository's .env, as for the backend
   // (backend/api/dev_access.py). The key itself goes nowhere from here. The
-  // tests cover them whether or not there is one.
-  const devTools = process.env.VITEST !== undefined || Boolean(loadEnv(mode, REPO, 'OFFSIDE_DEV_TOOLS_KEY').OFFSIDE_DEV_TOOLS_KEY?.trim());
+  // tests cover them whether or not there is one, and the website never has them.
+  const devTools = !site && (process.env.VITEST !== undefined || Boolean(loadEnv(mode, REPO, 'OFFSIDE_DEV_TOOLS_KEY').OFFSIDE_DEV_TOOLS_KEY?.trim()));
   return {
-    plugins: [react()],
-    define: { __DEV_TOOLS__: JSON.stringify(devTools) },
-    // Two pages: the app, and the workbench with every tool and measurement.
+    plugins: [react(), named(), ...(site ? [website()] : [])],
+    define: { __DEV_TOOLS__: JSON.stringify(devTools), __APP_NAME__: JSON.stringify(name), __WEBSITE__: JSON.stringify(site) },
+    // Two pages: the app, and the workbench with every tool and measurement. The website has the app alone.
     build: {
-      rolldownOptions: { input: ['index.html', 'workbench.html'] },
+      ...(site ? { outDir: SITE, emptyOutDir: true } : {}),
+      rolldownOptions: { input: site ? ['index.html'] : ['index.html', 'workbench.html'] },
     },
     server: {
       // Same-origin calls to the local FastAPI backend, so it needs no CORS.

@@ -67,6 +67,14 @@ apps/*/coverage/
 
 
 # ============================================
+# The website: Cloudflare's own folder and keys, and the demos (match footage)
+# ============================================
+.wrangler/
+.dev.vars*
+deploy/website/demos/
+
+
+# ============================================
 # Data (raw videos, datasets, intermediate artifacts)
 # ============================================
 data/*

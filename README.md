@@ -1,4 +1,4 @@
-# offside-reconstruction
+# Offside Reconstruction
 
 Reconstructs a soccer offside situation in 3D from one ordinary video. At the frame the ball is played, it calibrates the pitch, finds the players, their teams and the ball, builds a 3D body for each player, and measures how far each attacker is from the offside line, with an uncertainty for every margin. Every step can be corrected by hand.
 
@@ -167,15 +167,17 @@ Both are this same code. [`backend/api/features.py`](./backend/api/features.py) 
 | | From the repository | `website` | `desktop` |
 | --- | --- | --- | --- |
 | Opens videos from folders | yes | no | yes |
-| Takes uploads | yes | yes | no |
-| Keeps projects | yes | no: deleted when it stops | yes |
+| Takes uploads | yes | yes: 30 seconds and 200 MB at most | no |
+| Keeps projects | yes | in the visitor's browser: the backend deletes them when it stops | yes |
 | Longest pass search | whole match | 30 seconds | whole match |
 | Ball-action spotter | if installed | no | no |
 | Labelling and developer tools | yes | no | no |
 
-What only one of them needs is in [`deploy/website`](./deploy/website/README.md) (the backend on Modal) and [`deploy/desktop`](./deploy/desktop/README.md) (one command that starts the backend and the built interface).
+What only one of them needs is in [`deploy/website`](./deploy/website/README.md) (the backend on Modal, and what is in front of it) and [`deploy/desktop`](./deploy/desktop/README.md) (one command that starts the backend and the built interface).
 
-When the interface and the backend are at different addresses, set `VITE_API_URL` to the backend's while building the interface.
+When the interface and the backend are at different addresses, set `VITE_API_URL` to the backend's while building the interface. The website does not need it: its host passes `/api` on.
+
+The app's name is in [`app-name.json`](./app-name.json) and nowhere else in the code.
 
 ## Using the app
 
@@ -240,7 +242,8 @@ A project is one video and the one moment of it that is analysed. Its routes go 
 | `PATCH /api/projects/{id}` | Rename it: `{"name": ...}`; `null` goes back to its video and time |
 | `GET /api/projects/deleted` | Those in the trash. `POST .../deleted/{entry}/restore` puts one back, `DELETE .../deleted/{entry}` deletes it for good |
 | `GET /api/projects/{id}/export` | All of it as one file; `?video=true` puts its video in too |
-| `POST /api/projects/import` | A form with `file`: bring one in. One that is here already comes in beside it, as a copy |
+| `PUT /api/uploads/{id}?offset=N` | Send a file in parts, under an ID you make up. `POST /api/uploads/{id}/video` then opens it as a video, and the next line takes it as a project |
+| `POST /api/projects/import` | A form with `file`, or the ID of an `upload`: bring one in. One that is here already comes in beside it, as a copy |
 | `GET /api/jobs` | The jobs that have run, the newest first, also from before a restart; `?incident_id=` for one incident's, `&active=true` for those that still run or wait |
 | `GET /api/jobs/{id}` | How far a job is: `queued`, `running` (with its `stage`, and its `progress` in it when it can say), `done`, `failed` (with its `error`) or `cancelled` |
 | `POST /api/jobs/{id}/cancel` | Stop a job: at once while it is queued, else before its next stage, between two frames while it follows the video, and between two passes of the body model. What its earlier stages saved stays |

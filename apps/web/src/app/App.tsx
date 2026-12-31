@@ -3,18 +3,26 @@ import { FeaturesContext, useLoadedFeatures } from './features';
 import { Workspace } from './incident/Workspace';
 import { Library } from './library/Library';
 import { NewIncident } from './moment/NewIncident';
+import { isDemo } from '../site/demos';
+import { Gate } from '../site/Gate';
+import { WEBSITE } from '../site/on';
+import { SiteLibrary } from '../site/SiteLibrary';
 import { go, parseRoute, useHash } from './route';
 import { Boundary } from './ui/Boundary';
 import { Alert, Button } from './ui/controls';
 
 function Screen({ route, onAgain }: { readonly route: ReturnType<typeof parseRoute>; readonly onAgain: () => void }) {
   switch (route.screen) {
-    case 'incident':
-      return <Workspace key={route.id} id={route.id} step={route.step} onAgain={onAgain} />;
-    case 'new':
-      return <NewIncident video={route.video} at={route.at} />;
+    case 'incident': {
+      const incident = <Workspace key={route.id} id={route.id} step={route.step} onAgain={onAgain} />;
+      return WEBSITE && !isDemo(route.id) ? <Gate need={{ incident: route.id }} frames={route.step === 'moment'}>{incident}</Gate> : incident;
+    }
+    case 'new': {
+      const choosing = <NewIncident video={route.video} at={route.at} />;
+      return WEBSITE && route.video !== null ? <Gate need={{ video: route.video }} frames>{choosing}</Gate> : choosing;
+    }
     default:
-      return <Library />;
+      return WEBSITE ? <SiteLibrary /> : <Library />;
   }
 }
 

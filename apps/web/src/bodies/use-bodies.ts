@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { apiFetch } from '../api-url';
 import { ApiError } from '../video/api';
 import {
   bodyMeshUrl,
@@ -24,7 +25,7 @@ export interface BodiesState {
 
 async function fetchMeshes(incidentId: string, status: BodyStatus, signal?: AbortSignal) {
   if (status.record === null) return null;
-  const response = await fetch(bodyMeshUrl(incidentId, status.approach, status.record.created_at), { signal });
+  const response = await apiFetch(bodyMeshUrl(incidentId, status.approach, status.record.created_at), { signal });
   if (!response.ok) throw new ApiError(`Could not load the body meshes (${response.status}).`, response.status);
   return parseGlb(await response.arrayBuffer());
 }

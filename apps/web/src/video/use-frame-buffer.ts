@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { pictureFailed } from '../api-url';
 import { frameImageUrl } from './api';
 import { countBufferedAhead, pickPlaybackPosition, prefetchPositions } from './frame-buffer';
 import { clampPosition, type Timeline } from './timeline';
@@ -125,6 +126,7 @@ function start(loader: Loader, frame: BufferedFrame): void {
     } else {
       loader.failed.add(frame.key);
       loader.onError(frame.key);
+      pictureFailed(frame.url);
     }
     schedule(loader);
   };

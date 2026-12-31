@@ -1,9 +1,11 @@
 /** Saving what is on screen: the footage and the 3D as pictures, and the whole scene as data. */
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import { apiFetch } from '../../api-url';
 import { makeReport } from '../../offside/verdict-api';
 import { exportUrl, projectOf } from '../../projects/projects-api';
 import { BALL_KEY } from '../../selection/selection';
+import { WEBSITE } from '../../site/on';
 import { incidentFrameUrl } from '../../video/incidents-api';
 import { finalSceneUrl } from '../../world/scene-api';
 import { badgeOf } from '../people';
@@ -34,7 +36,7 @@ const load = (src: string) =>
     image.src = src;
   });
 const dataUrl = async (src: string): Promise<string> => {
-  const blob = await (await fetch(src)).blob();
+  const blob = await (await apiFetch(src)).blob();
   return new Promise((done, fail) => {
     const reader = new FileReader();
     reader.onload = () => done(reader.result as string);
@@ -96,9 +98,16 @@ export async function saveReport(work: Work, about: string, scene: HTMLCanvasEle
 }
 
 /** The whole project as one file, to keep or to open on another computer. */
-export async function saveProject(work: Work, video: boolean): Promise<void> {
+export async function saveProject(work: Work, video: boolean, name: string): Promise<void> {
   await work.saveNow();
-  download(exportUrl(await projectOf(work.id), video), '');
+  await downloadFrom(exportUrl(await projectOf(work.id), video), WEBSITE ? `${name}.offside.zip` : '');
+}
+/** On the website it is fetched here, so that a server that has stopped is started again first. */
+async function downloadFrom(url: string, name: string): Promise<void> {
+  if (!WEBSITE) return download(url, name);
+  const response = await apiFetch(url);
+  if (!response.ok) throw new Error('The file could not be made.');
+  saveBlob(await response.blob(), name);
 }
 
-export const saveData = (work: Work, name: string) => download(finalSceneUrl(work.id), `${name}.json`);
+export const saveData = (work: Work, name: string): Promise<void> => downloadFrom(finalSceneUrl(work.id), `${name}.json`);
