@@ -1,0 +1,163 @@
+/*
+ * The guided window. A page sets its colours: --panel, --bar, --raised, --hover, --on (what is chosen), --on-text, --text, --dim, --rule, --edge,
+ * --accent, --accent-text, --link, --done, --done-text, --said, --said-text, --right, --right-text, --verdict, --onside, and --window, its width. --corner (12px) is how round it is.
+ */
+/* How much of the picture is footage, in percent. */
+@property --at { syntax: '<number>'; inherits: true; initial-value: 100; }
+.svg { flex: none; fill: none; stroke: currentcolor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+.guide { display: grid; grid-template-columns: minmax(0, 1fr) 324px; width: var(--window); margin: 0 auto; border: 1px solid var(--edge); border-radius: var(--corner, 12px); background: var(--panel); font-size: 15px; }
+.guide__top { grid-column: 1 / -1; min-width: 0; height: 58px; overflow: hidden; border-bottom: 1px solid var(--edge); border-radius: calc(var(--corner, 12px) - 1px) calc(var(--corner, 12px) - 1px) 0 0; background: var(--bar); }
+
+/* The four steps: as wide as the window, so that there is no doubt how many there are. */
+.guide__steps { display: grid; grid-template-columns: repeat(4, 1fr); height: 100%; }
+.guide__steps li { position: relative; min-width: 0; }
+.guide__steps li + li { border-left: 1px solid var(--edge); }
+.guide__steps button { display: flex; align-items: center; justify-content: center; gap: 11px; width: 100%; height: 100%; padding: 0 8px; border: 0; border-bottom: 3px solid transparent; border-top: 3px solid transparent; background: none; color: var(--dim); font-size: 16px; font-weight: 600; }
+.guide__steps button:disabled { cursor: default; }
+.guide__steps [data-done]:hover { background: var(--hover); }
+.guide__steps b { display: grid; flex: none; place-items: center; width: 27px; height: 27px; border-radius: 50%; background: var(--edge); font-size: 14px; }
+.guide__steps [data-done] { color: var(--text); }
+.guide__steps [data-done] b { background: var(--done); color: var(--done-text); }
+.guide__steps [aria-current] { border-bottom-color: var(--accent); background: var(--panel); color: var(--text); cursor: default; }
+.guide__steps [aria-current] b { background: var(--accent); color: var(--accent-text); }
+
+.guide__tools { display: flex; align-items: center; gap: 12px; height: 100%; padding: 0 12px; }
+.guide__quiet { height: 34px; padding: 0 12px; border: 0; border-radius: 6px; background: none; color: var(--dim); font-weight: 550; white-space: nowrap; }
+.guide__quiet:hover { background: var(--hover); color: var(--text); }
+.guide__tools .guide__quiet { margin-right: auto; }
+.segments { display: flex; padding: 3px; border-radius: 8px; background: var(--raised); font-size: 14px; }
+.segments button { height: 29px; padding: 0 12px; border: 0; border-radius: 5px; background: none; color: var(--dim); font-weight: 550; white-space: nowrap; }
+.segments button:hover { color: var(--text); }
+.segments [aria-pressed='true'], .segments [aria-pressed='true']:hover { background: var(--on); color: var(--on-text); }
+
+/* What lies over the picture is dark on every page: the picture is. */
+.guide__picture { position: relative; place-self: stretch; overflow: hidden; container-type: inline-size; aspect-ratio: 16 / 9; min-width: 0; border-radius: 0 0 0 calc(var(--corner, 12px) - 1px); background: #131416; color: #ecedef; transition: --at 0.55s cubic-bezier(0.3, 0, 0.2, 1); }
+.guide__picture[data-held] { transition: none; }
+.guide__moment { position: relative; overflow: hidden; height: 100%; }
+.guide__moment > img { display: block; width: 100%; height: 100%; object-fit: contain; transform-origin: var(--x) var(--y); transition: transform 0.35s cubic-bezier(0.3, 0, 0.2, 1); }
+.guide__moment[data-near] > img { transform: scale(3.4); }
+.guide__zoom, .guide__switch { display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 15px; border: 0; border-radius: 20px; background: rgb(24 25 28 / 90%); box-shadow: 0 0 0 1px rgb(255 255 255 / 16%), 0 6px 18px rgb(0 0 0 / 30%); font-size: 15px; font-weight: 600; white-space: nowrap; }
+.guide__zoom { position: absolute; z-index: 2; top: 16px; right: 16px; }
+.guide__zoom .svg { width: 19px; height: 19px; }
+.guide__zoom:hover, .guide__switch:hover { background: rgb(52 55 60 / 94%); }
+.guide__close-up { position: absolute; z-index: 1; top: 8px; right: 8px; overflow: hidden; width: 36%; aspect-ratio: 4 / 3; border-radius: 26px 26px 10px 10px; box-shadow: 0 0 0 2px #fff, 0 10px 30px rgb(0 0 0 / 45%); animation: guide-open 0.22s cubic-bezier(0.2, 0, 0.1, 1); transform-origin: calc(100% - 60px) 28px; }
+.guide__close-up svg { display: block; width: 100%; height: 100%; }
+@keyframes guide-open { from { opacity: 0; transform: scale(0.2); } }
+
+.guide__views { position: absolute; z-index: 4; bottom: 14px; left: 50%; background: rgb(24 25 28 / 90%); box-shadow: 0 0 0 1px rgb(255 255 255 / 12%), 0 6px 18px rgb(0 0 0 / 30%); transform: translateX(-50%); }
+.guide__views button, .guide__views button:hover { color: #b9bdc4; }
+.guide__views button:hover { color: #fff; }
+.guide__views [aria-pressed='true'], .guide__views [aria-pressed='true']:hover { background: #4a4e55; color: #fff; }
+
+/* The app finds the pitch: its lines run along the painted ones. */
+.guide__found polyline { animation: guide-draw 1.1s cubic-bezier(0.3, 0, 0.2, 1); }
+@keyframes guide-draw { from { stroke-dasharray: 0 1; } to { stroke-dasharray: 1 0; } }
+
+/* The footage lies on the 3D, up to the bar; what is drawn lies over both. */
+.guide__footage { position: absolute; z-index: 5; inset: 0; width: 100%; height: 100%; background: #131416; object-fit: contain; clip-path: inset(0 calc(100% - var(--at) * 1%) 0 0); }
+.guide__marks { position: absolute; z-index: 5; inset: 0; }
+/* The 3D keeps to the footage's shape beside it, however tall the window is. */
+.guide__picture[data-footage] .lv { position: absolute; inset: 0; height: auto; aspect-ratio: 16 / 9; margin: auto 0; }
+.guide__slide { position: absolute; z-index: 6; inset: 0; cursor: ew-resize; touch-action: pan-y; }
+.guide__slide[data-away] { left: auto; width: 60px; cursor: pointer; }
+.guide__bar { position: absolute; top: 0; bottom: 0; left: calc(var(--at) * 1%); width: 3px; margin-left: -1.5px; background: #fff; box-shadow: 0 0 12px rgb(0 0 0 / 45%); }
+/* Low, off the play. */
+.guide__grip { position: absolute; top: 74%; left: calc(var(--at) * 1%); display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: #fff; box-shadow: 0 3px 14px rgb(0 0 0 / 40%); color: #17191c; transform: translate(-50%, -50%); }
+.guide__grip svg { width: 25px; height: 25px; fill: none; stroke: currentcolor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.guide__side { position: absolute; bottom: 18px; left: 16px; padding: 5px 12px; border-radius: 6px; background: rgb(24 25 28 / 90%); font-weight: 600; }
+.guide__side + .guide__side { right: 16px; left: auto; }
+/* Put away it is a tab at the edge of the footage, wherever that is. */
+.guide__slide[data-away] .guide__bar, .guide__slide[data-away] .guide__grip { right: 0; left: auto; translate: calc((var(--at) - 100) * 1cqw) 0; }
+.guide__slide[data-away] .guide__grip { align-content: center; gap: 5px; width: 46px; height: 96px; border-radius: 12px 0 0 12px; font-size: 16px; line-height: 1; transform: translate(0, -50%); }
+.guide__slide[data-away]:hover .guide__grip { width: 54px; }
+.guide__slide[data-away] path { d: path('M15 5l-7 7 7 7'); }
+/* The first time, the footage draws back a little, to show that there is something under it. */
+.guide__picture[data-peek] { animation: guide-peek 1.5s 0.8s cubic-bezier(0.4, 0, 0.3, 1); }
+@keyframes guide-peek { 0%, 100% { --at: 100; } 35%, 60% { --at: 82; } }
+.guide__switch { position: absolute; z-index: 7; bottom: 14px; left: 50%; transform: translateX(-50%); }
+.guide__switch i { position: relative; width: 38px; height: 22px; border-radius: 11px; background: #5a5f67; transition: background 0.15s; }
+.guide__switch i::after { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; content: ''; transition: transform 0.15s; }
+.guide__switch[aria-checked='true'] i { background: var(--accent); }
+.guide__switch[aria-checked='true'] i::after { transform: translateX(16px); }
+
+.guide__panel { display: grid; min-width: 0; overflow: auto; padding: 24px 22px 18px; border-left: 1px solid var(--edge); font-variant-numeric: tabular-nums; }
+/* It is only given the keyboard so that it is read out. */
+.guide .guide__panel:focus-visible { outline: none; }
+.guide__task { display: flex; flex-direction: column; gap: 14px; }
+.guide__task h2 { font-size: 21px; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; text-wrap: balance; }
+.guide__task p { color: var(--dim); }
+.guide__task > .button--main { min-height: 48px; margin-top: auto; font-size: 16px; }
+.guide__skip { height: 38px; margin-top: -6px; }
+.guide .scrub { display: grid; gap: 8px; }
+.guide .scrub span { font-weight: 600; }
+.guide .scrub input { display: block; width: 100%; height: 28px; margin: 0; accent-color: var(--slider, var(--accent)); }
+.guide .scrub div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.guide__task .guide__said { padding: 11px 14px; border-radius: 8px; background: var(--said); color: var(--said-text); }
+.guide__task .guide__said[data-right] { background: var(--right); color: var(--right-text); }
+.guide__task .guide__said:empty { display: none; }
+.guide__auto { display: flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 12px; border: 0; border-radius: 6px; background: none; color: var(--link); font-weight: 600; white-space: nowrap; }
+.guide__auto:hover:not(:disabled) { background: var(--hover); }
+.guide__auto:disabled { cursor: default; opacity: 0.6; }
+.guide__auto .svg { width: 17px; height: 17px; }
+.guide__who { display: grid; gap: 6px; }
+.guide__who button { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--raised); text-align: left; }
+.guide__who button:hover { background: var(--hover); }
+.guide__who [aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--accent); }
+.guide__who b { min-width: 25px; border-radius: 4px; background: #dcb84f; color: #1f1700; font-size: 13px; line-height: 21px; text-align: center; }
+
+.guide__answer { display: flex; flex-direction: column; gap: 12px; }
+.guide__verdict { color: var(--verdict); font-weight: 680; }
+.guide__verdict[data-verdict='onside_position'] { color: var(--onside); }
+.guide__verdict[data-verdict='indeterminate'] { color: var(--text); }
+.guide__margin { color: var(--dim); }
+.guide__margin strong { color: var(--text); font-size: 38px; font-weight: 740; line-height: 1.2; letter-spacing: -0.02em; }
+.guide .range { margin: 10px 0 4px; }
+.guide .range span { color: var(--dim); }
+.guide__answer dl { display: grid; gap: 4px; }
+.guide__answer dl div { display: flex; justify-content: space-between; gap: 12px; }
+.guide__answer dt { color: var(--dim); }
+.guide__answer dd { font-weight: 550; }
+.guide__answer ul { margin: 0 -8px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.guide__answer li button { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 8px; border: 0; border-radius: 6px; background: none; text-align: left; }
+.guide__answer li button:hover { background: var(--hover); }
+.guide__answer li [aria-pressed='true'] { background: var(--raised); }
+.guide__answer li b { min-width: 23px; border-radius: 4px; font-size: 12px; line-height: 20px; text-align: center; }
+.guide__answer li span { margin-left: auto; color: var(--dim); }
+.guide__next { display: grid; gap: 8px; margin-top: auto; padding-top: 14px; border-top: 1px solid var(--rule); }
+.guide__next h2 { font-size: 16px; font-weight: 660; }
+.guide__note { margin-top: 14px; padding: 0 16px; color: var(--dim); font-size: 15px; text-align: center; }
+
+/* A low screen: what there is to do still fits beside the picture. */
+@media (min-width: 1081px) and (max-height: 760px) {
+  .guide__panel { padding: 16px 20px 8px; }
+  .guide__task, .guide__answer { gap: 9px; }
+  .guide__task h2 { font-size: 19px; }
+  .guide__margin strong { font-size: 32px; }
+}
+@media (max-width: 1080px) {
+  .guide { grid-template-columns: minmax(0, 1fr); }
+  .guide__picture { border-radius: 0; }
+  .guide__panel { border-top: 1px solid var(--edge); border-left: 0; }
+}
+@media (max-width: 620px) {
+  .guide { width: 100vw; border-width: 1px 0; border-radius: 0; }
+  .guide__top { height: auto; border-radius: 0; }
+  .guide__steps { height: 72px; }
+  .guide__steps button { flex-direction: column; justify-content: flex-start; gap: 4px; padding: 6px 4px 0; font-size: 13px; line-height: 1.15; }
+  .guide__steps b { width: 25px; height: 25px; }
+  .guide__tools { flex-wrap: wrap; gap: 8px; padding: 8px; }
+  .guide__tools .segments:first-child { width: 100%; }
+  .guide__tools .segments:first-child button { flex: 1; }
+  .segments button { padding: 0 9px; font-size: 13px; }
+  .guide__picture:has(.lv) { aspect-ratio: 1; }
+  .guide__picture[data-footage] { aspect-ratio: 4 / 3; }
+  .guide__views { max-width: calc(100vw - 16px); overflow-x: auto; }
+  .guide__close-up { width: 52%; }
+  .guide__zoom { top: 10px; right: 10px; height: 36px; }
+  .guide__side { top: 6px; bottom: auto; left: 8px; padding: 2px 9px; font-size: 13px; }
+  .guide__side + .guide__side { right: 8px; }
+  .guide__grip { width: 42px; height: 42px; }
+  .guide__switch { bottom: 6px; height: 36px; }
+  .guide__panel { padding: 20px 16px 16px; }
+}

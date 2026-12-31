@@ -1,0 +1,83 @@
+:root {
+  --ink: #14301c; --dim: #48604f; --grass: #649236; --paint: #fbfdf5; --orange: #ff5a1f; --edge: max(28px, (100vw - 1440px) / 2);
+  scroll-behavior: smooth; background: var(--paint); color: var(--ink); color-scheme: light;
+  font: 400 18px/1.55 Onest, system-ui, sans-serif;
+}
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.unseen { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+h2 { font-family: Anybody, system-ui, sans-serif; font-stretch: 125%; font-weight: 850; line-height: 1.08; letter-spacing: -0.02em; text-wrap: balance; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 20px; border-radius: 99px; background: #e2ead6; font-size: 17px; font-weight: 650; text-decoration: none; white-space: nowrap; transition: background 0.12s; }
+.button:hover { background: #d2dec1; }
+.button--main { background: var(--orange); color: #1d0a02; }
+.button--main:hover { background: #ff7a48; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.top { position: sticky; z-index: 20; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 64px; padding: 0 var(--edge); background: var(--paint); }
+.top__name { font: 850 18px/1.2 Anybody, sans-serif; font-stretch: 125%; letter-spacing: -0.02em; text-decoration: none; white-space: nowrap; }
+.top .button { min-height: 42px; padding: 0 16px; font-size: 16px; }
+
+/* The pitch stays; the boards go by over it. */
+.walk { position: relative; }
+.walk__pitch { position: sticky; top: 64px; height: calc(100svh - 64px); overflow: hidden; background: var(--grass); }
+.pitch { position: absolute; inset: 0; cursor: grab; touch-action: pan-y; user-select: none; }
+.pitch:active { cursor: grabbing; }
+.pitch canvas { opacity: 0; transition: opacity 0.5s; }
+[data-ready] .pitch canvas { opacity: 1; }
+.pitch__tag { position: absolute; top: 0; left: 0; padding: 3px 10px 4px; border-radius: 4px; background: var(--orange); color: #1d0a02; font: 800 20px/1.25 Anybody, sans-serif; font-stretch: 115%; opacity: 0; pointer-events: none; white-space: nowrap; }
+.walk__loading { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-weight: 600; }
+.walk__stop { position: relative; display: flex; align-items: flex-start; height: 135svh; padding: 40px var(--edge); pointer-events: none; }
+.walk__stop:nth-child(2) { flex-direction: column; align-items: stretch; justify-content: flex-end; height: calc(100svh - 64px); margin-top: calc(64px - 100svh); padding: 0 var(--edge) 28px; }
+.walk__stop h1:not(.unseen) { margin-bottom: 28px; color: #fff; font: 900 clamp(38px, 6vw, 84px)/1.05 Anybody, sans-serif; }
+.walk__stop:last-child { height: calc(100svh - 64px); }
+.board { position: sticky; top: 104px; max-width: 430px; padding: 26px 28px 28px; border-radius: 6px; background: var(--paint); pointer-events: auto; }
+.walk__stop:nth-child(2) .board { position: static; display: flex; align-items: center; justify-content: space-between; gap: 40px; max-width: none; padding: 20px 28px 22px; }
+.walk__stop:nth-child(2) .board > div:first-child { max-width: 70ch; }
+.walk__stop:nth-child(2) .board__small { margin-top: 4px; }
+.walk__stop:nth-child(2) .buttons { flex: none; margin: 0; }
+.board h2 { margin-bottom: 12px; font-size: clamp(26px, 2.3vw, 34px); }
+.board p + .buttons { margin-top: 18px; }
+.board .board__small { margin-top: 14px; color: var(--dim); font-size: 16px; }
+
+.app { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: 72px; padding: 150px var(--edge); }
+.app h2, .ways h2, .questions h2 { font-size: clamp(32px, 3.6vw, 54px); }
+.app p { margin-top: 16px; }
+.app img { display: block; width: 100%; border-radius: 6px; }
+.ways { display: grid; grid-template-columns: 1fr 1fr; background: var(--grass); }
+/* Mown one way, then the other. */
+.ways article { display: flex; flex-direction: column; align-items: flex-start; padding: 88px 56px 92px var(--edge); background: #4f7a2b; color: #fff; }
+.ways article + article { padding-right: var(--edge); padding-left: 56px; background: #46702a; }
+.ways p { flex: 1; max-width: 46ch; margin: 16px 0 28px; }
+.ways .button:not(.button--main) { background: var(--paint); color: var(--ink); }
+.ways .button:not(.button--main):hover { background: #e2ead6; }
+.ways .button { min-height: 54px; padding: 0 26px; font-size: 18px; }
+.questions { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 40px 72px; padding: 130px var(--edge); }
+.questions dl { display: grid; gap: 30px; }
+.questions dt { margin-bottom: 4px; font-size: 20px; font-weight: 700; }
+.questions dd { max-width: 64ch; color: var(--dim); }
+footer { display: flex; flex-wrap: wrap; gap: 8px 30px; padding: 26px var(--edge) 54px; background: var(--ink); color: #fff; font-size: 16px; }
+
+@media (max-width: 760px) {
+  :root { --edge: 18px; font-size: 17px; }
+  .top { height: 60px; }
+  .top { gap: 8px; }
+  .top__name { font-size: 13px; font-stretch: 112%; }
+  .pitch__tag { padding: 2px 7px; font-size: 15px; }
+  .top .button { min-height: 40px; padding: 0 14px; font-size: 15px; }
+  .top .button:not(.button--main) { display: none; }
+  .walk__pitch { top: 60px; height: calc(100svh - 60px); }
+  /* The boards lie along the bottom, under the play. */
+  .walk__stop { align-items: flex-end; padding: 0 10px 34px; }
+  .walk__stop:nth-child(2) { height: calc(100svh - 60px); margin-top: calc(60px - 100svh); padding: 0 10px 34px; }
+  .walk__stop:last-child { height: calc(100svh - 60px); }
+  .board { top: auto; bottom: 34px; max-width: none; padding: 16px 18px 18px; }
+  .walk__stop:nth-child(2) .board { display: grid; gap: 14px; padding: 16px 18px 18px; }
+  .board p { font-size: 16px; line-height: 1.45; }
+  .board .button { flex: 1 1 auto; min-height: 44px; padding: 0 12px; font-size: 15px; }
+  .board h2 { margin-bottom: 8px; font-size: 21px; }
+  .board .board__small { margin-top: 10px; font-size: 14px; }
+  .app, .questions, .ways { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .app, .questions { padding-top: 84px; padding-bottom: 84px; }
+  .ways { gap: 0; }
+  .ways article, .ways article + article { padding: 56px 18px; }
+}

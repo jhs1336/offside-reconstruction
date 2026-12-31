@@ -1,0 +1,17 @@
+/* What the app's 3D needs of the app's own styles, and what being part of a page adds. */
+.lv { position: relative; width: 100%; height: 100%; }
+.lv__loading { display: grid; place-items: center; height: 100%; opacity: 0.6; }
+.lv .world { position: relative; isolation: isolate; overflow: hidden; width: 100%; height: 100%; user-select: none; }
+/* A finger moves the page up and down, and the 3D from side to side. */
+.lv canvas { touch-action: pan-y !important; cursor: grab; }
+.lv canvas:active { cursor: grabbing; }
+.lv .tag { position: absolute; z-index: 1; display: flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 4px; border-radius: 4px; box-shadow: 0 0 0 1px rgb(0 0 0 / 40%); font: 700 11px/1 'Archivo Variable', Archivo, system-ui, sans-serif; white-space: nowrap; }
+.lv .tag--world { top: 0; left: 0; pointer-events: none; }
+.lv .tag[data-open] { z-index: 3; }
+.lv .tag[data-on] { z-index: 2; box-shadow: 0 0 0 1.5px #fff, 0 2px 8px rgb(0 0 0 / 45%); }
+.lv .distance { position: absolute; z-index: 2; top: 0; left: 0; padding: 2px 7px; border-radius: 4px; font: 700 13px/1.3 'Archivo Variable', Archivo, system-ui, sans-serif; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+.lv .distance[data-other] { z-index: 1; padding: 0 5px; font-size: 11px; line-height: 17px; }
+.lv .world__out { position: absolute; z-index: 4; top: 12px; left: 50%; padding: 6px 12px; border: 0; border-radius: 6px; background: rgb(33 35 38 / 94%); color: #ecedef; font: 550 13px/1.4 system-ui, sans-serif; transform: translateX(-50%); }
+.lv .world__out kbd { display: none; }
+.lv[data-flying] canvas { cursor: default; pointer-events: none; }
+.lv__photo { position: absolute; z-index: 5; inset: 0; width: 100%; height: 100%; object-fit: contain; }

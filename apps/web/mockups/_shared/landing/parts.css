@@ -1,0 +1,25 @@
+/* The bones of what several landing pages share. `:where` keeps them weaker than whatever a page says itself. */
+:where(.unseen) { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+:where(.compare__table) { overflow-x: auto; }
+:where(.compare__table table) { width: 100%; text-align: left; }
+.shot { position: relative; overflow: hidden; }
+.shot img { position: absolute; display: block; max-width: none; }
+.moment { position: relative; width: 100%; height: 100%; }
+.moment > img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.moment__near { position: absolute; top: 3%; right: 2%; overflow: hidden; width: 28%; aspect-ratio: 4 / 3; border: 2px solid #fff; border-radius: 8px; box-shadow: 0 6px 20px rgb(0 0 0 / 40%); }
+.moment__near svg { display: block; width: 100%; height: 100%; }
+/* Where somebody is measured to be, on one scale with the line. A page sets the four colours. */
+.range { position: relative; height: 46px; }
+.range::before { position: absolute; top: 14px; right: 0; left: 0; border-top: 1px solid var(--range-rule); content: ''; }
+.range i { position: absolute; }
+.range__span { top: 9px; height: 11px; border-radius: 2px; background: var(--range-span); }
+.range__line { top: 2px; width: 2px; height: 25px; margin-left: -1px; background: var(--range-line); }
+.range__at { top: 5px; width: 4px; height: 19px; margin-left: -2px; border-radius: 1px; background: var(--range-at); }
+.range span { position: absolute; top: 28px; font-size: 12px; transform: translateX(-50%); }
+/* The ring that moves the pitch's lines. */
+.handle { cursor: grab; outline: none; touch-action: none; }
+.handle:active { cursor: grabbing; }
+.handle__ring { fill: rgb(77 177 255 / 28%); stroke: #fff; stroke-width: 4; }
+.handle__dot { fill: #fff; }
+.handle[data-fits] .handle__ring { fill: rgb(91 224 143 / 30%); }
+.handle:focus-visible .handle__ring { stroke: #ffd75e; stroke-width: 6; }

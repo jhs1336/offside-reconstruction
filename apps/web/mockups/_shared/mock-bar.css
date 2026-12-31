@@ -24,6 +24,16 @@
 .mock-bar a:hover {
   background: #444;
 }
+.mock-long,
+.mock-long body,
+.mock-long #root {
+  height: auto;
+}
+.mock-long .mock-bar {
+  top: auto;
+  bottom: 0;
+  border-radius: 8px 8px 0 0;
+}
 .mock-own-row {
   padding-top: 24px;
   background: #000;

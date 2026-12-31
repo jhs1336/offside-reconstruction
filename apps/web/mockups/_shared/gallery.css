@@ -1,7 +1,10 @@
 .gallery { max-width: 1360px; margin: auto; padding: 40px 24px; color: #1c1c1c; font: 15px/1.5 system-ui, sans-serif; }
+.gallery section { margin-top: 48px; }
+.gallery section > h2 { font-size: 24px; }
+.gallery section > p { max-width: 75ch; color: #555; }
 .gallery ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 36px 28px; margin-top: 28px; }
 .gallery a { color: inherit; }
 .gallery img { display: block; width: 100%; border: 1px solid #ccc; }
-.gallery h2 { margin: 10px 0 4px; font-size: 19px; }
+.gallery h3 { margin: 10px 0 4px; font-size: 19px; }
 .gallery li p + p { margin-top: 4px; color: #555; }
 .gallery .gallery__made { font-size: 13px; }

@@ -14,6 +14,8 @@ conda-meta/
 pip-wheel-metadata/
 .pdm-python
 .pixi/
+.agents/
+.claude/
 
 # ============================================
 # Python caches & build artifacts

@@ -11,15 +11,21 @@ export interface Meta {
   readonly look: string;
   readonly madeWith: 'Conventional' | 'Design skill';
   readonly order: number;
+  /** Left out: the main application screen. */
+  readonly section?: 'Landing pages';
 }
 const FOUND = import.meta.glob<Meta>('../*/meta.ts', { eager: true, import: 'meta' });
 export const mockups = Object.entries(FOUND)
   .map(([path, meta]) => ({ ...meta, folder: path.split('/')[1], url: `/mockups/${path.split('/')[1]}/` }))
   .sort((a, b) => a.order - b.order);
 
+const OPEN = mockups.find((m) => location.pathname.startsWith(m.url));
+/** Those of the same section: [ and ] stay among them. */
+const AROUND = mockups.filter((m) => m.section === OPEN?.section);
+
 export function MockBar() {
-  const at = mockups.findIndex((m) => location.pathname.startsWith(m.url));
-  const step = (by: number) => mockups[(at + by + mockups.length) % mockups.length].url;
+  const at = AROUND.findIndex((m) => m === OPEN);
+  const step = (by: number) => AROUND[(at + by + AROUND.length) % AROUND.length].url;
   const [note, setNote] = useState(false);
   useEffect(() => {
     let timer = 0;
@@ -46,7 +52,7 @@ export function MockBar() {
   return (
     <nav className="mock-bar" aria-label="Mockups">
       <a href={step(-1)} aria-label="Previous mockup" title="Previous mockup ([)">‹</a>
-      <a href="/mockups/">{note ? 'Not wired up in this mockup' : `${mockups[at].title}, ${at + 1} of ${mockups.length}`}</a>
+      <a href="/mockups/">{note ? 'Not wired up in this mockup' : `${AROUND[at].title}, ${at + 1} of ${AROUND.length}`}</a>
       <a href={step(1)} aria-label="Next mockup" title="Next mockup (])">›</a>
     </nav>
   );

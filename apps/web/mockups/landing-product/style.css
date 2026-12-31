@@ -1,0 +1,88 @@
+:root {
+  --ink: #111827; --dim: #4b5563; --rule: #e5e7eb; --soft: #f5f7fa; --blue: #1d5fd1; --blue-dark: #174ca8; --wide: min(1200px, 100vw - 48px);
+  scroll-behavior: smooth; scroll-padding-top: 90px; background: #fff; color: var(--ink); color-scheme: light;
+  font: 400 17px/1.6 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+a { color: inherit; }
+:focus-visible { outline: 3px solid #93b8f5; outline-offset: 2px; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; padding: 0 18px; border: 1px solid #c9d0da; border-radius: 6px; background: #fff; font-size: 15px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background 0.12s; }
+.button:hover { background: var(--soft); }
+.button--main { border-color: var(--blue); background: var(--blue); color: #fff; }
+.button--main:hover { background: var(--blue-dark); }
+.buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+
+.top { position: sticky; z-index: 20; top: 0; display: flex; align-items: center; gap: 32px; min-height: 68px; padding: 0 calc((100vw - var(--wide)) / 2); border-bottom: 1px solid var(--rule); background: rgb(255 255 255 / 96%); }
+.top__name { font-weight: 700; text-decoration: none; white-space: nowrap; }
+.top nav { display: flex; gap: 24px; margin-right: auto; font-size: 15px; }
+.top nav a { color: var(--dim); text-decoration: none; white-space: nowrap; }
+.top nav a:hover { color: var(--ink); text-decoration: underline; }
+
+.hero { overflow: hidden; background: var(--soft); }
+.hero { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 8fr); align-items: center; gap: 56px; padding: 84px 0 84px calc((100vw - var(--wide)) / 2); }
+.hero h1 { font-size: clamp(38px, 4.4vw, 58px); font-weight: 700; line-height: 1.08; letter-spacing: -0.025em; text-wrap: balance; }
+.hero p { margin: 20px 0 28px; color: var(--dim); font-size: 19px; text-wrap: pretty; }
+.hero .button { min-height: 50px; padding: 0 24px; font-size: 17px; }
+.hero .hero__small { margin: 16px 0 0; font-size: 15px; }
+.hero img { display: block; width: 100%; min-width: 760px; border-radius: 10px 0 0 10px; box-shadow: 0 24px 60px rgb(17 24 39 / 24%); }
+
+.rows { display: grid; gap: 110px; width: var(--wide); margin: 110px auto 0; }
+.rows article { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: 64px; }
+.rows article:nth-child(even) > div { order: 2; }
+.rows article:nth-child(even) { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+.rows img { display: block; width: 100%; border-radius: 8px; box-shadow: 0 10px 34px rgb(17 24 39 / 18%); }
+h2 { font-size: clamp(26px, 2.7vw, 36px); font-weight: 700; line-height: 1.2; letter-spacing: -0.018em; text-wrap: balance; }
+.rows p { margin: 14px 0 18px; color: var(--dim); }
+.rows li { position: relative; margin-top: 8px; padding-left: 28px; }
+.rows li::before { position: absolute; top: 0.45em; left: 2px; width: 13px; height: 6px; border: solid var(--blue); border-width: 0 0 2.5px 2.5px; content: ''; transform: rotate(-45deg); }
+
+.also { width: var(--wide); margin: 120px auto 0; }
+.also dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; margin-top: 28px; }
+.also dt { padding-top: 16px; border-top: 2px solid var(--ink); font-weight: 650; }
+.also dd { margin-top: 4px; color: var(--dim); font-size: 16px; }
+
+.compare { margin-top: 120px; padding: 96px 0; background: var(--soft); }
+.compare > * { width: min(1000px, 100vw - 48px); margin-right: auto; margin-left: auto; }
+.compare > p { margin-top: 10px; color: var(--dim); }
+.compare__table { margin-top: 32px; border: 1px solid var(--rule); border-radius: 10px; background: #fff; }
+th, td { padding: 15px 24px; border-bottom: 1px solid var(--rule); font-size: 16px; }
+thead th { padding-top: 20px; font-size: 19px; font-weight: 700; }
+tbody th { color: var(--dim); font-weight: 500; }
+tfoot td { padding: 20px 24px; border: 0; }
+
+.questions { display: grid; grid-template-columns: 1fr 2fr; gap: 48px; width: min(1000px, 100vw - 48px); margin: 0 auto; padding: 100px 0; }
+.questions details { border-bottom: 1px solid var(--rule); }
+.questions summary { padding: 16px 0; font-size: 18px; font-weight: 600; cursor: pointer; }
+.questions details p { padding-bottom: 18px; color: var(--dim); }
+.last { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; padding: 56px calc((100vw - var(--wide)) / 2); background: #10203c; color: #fff; }
+.last p { margin-top: 6px; color: #c2cde0; }
+.last .button:not(.button--main) { border-color: #51648a; background: transparent; }
+.last .button:not(.button--main):hover { background: #1c3157; }
+.last .button--main { border-color: #fff; background: #fff; color: #10203c; }
+.last .button--main:hover { background: #dfe8f7; }
+footer { display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 28px calc((100vw - var(--wide)) / 2) 52px; color: var(--dim); font-size: 14px; }
+
+@media (max-width: 940px) {
+  .top nav { display: none; }
+  .top { justify-content: space-between; }
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 40px; padding: 52px 0 52px 24px; }
+  .hero > div { padding-right: 24px; }
+  .rows, .also, .compare { margin-top: 80px; }
+  .rows { gap: 72px; }
+  .rows article, .rows article:nth-child(even) { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .rows article:nth-child(even) > div { order: 0; }
+  .also dl { grid-template-columns: 1fr 1fr; }
+  .questions { grid-template-columns: 1fr; gap: 16px; padding: 72px 0; }
+}
+@media (max-width: 620px) {
+  .top { min-height: 60px; padding: 0 16px; gap: 12px; }
+  .top .button { min-height: 38px; padding: 0 14px; }
+  .top .button:not(.button--main) { display: none; }
+  .hero img { min-width: 620px; }
+  .also dl { grid-template-columns: 1fr; gap: 24px; }
+  table { table-layout: fixed; }
+  thead th:first-child { width: 24%; }
+  th, td, tfoot td { padding: 11px 8px 11px 12px; font-size: 14px; line-height: 1.4; }
+  thead th { font-size: 16px; }
+  tfoot .button { width: 100%; padding: 6px 8px; font-size: 14px; line-height: 1.25; text-align: center; white-space: normal; }
+  .last .buttons, .last .button { width: 100%; }
+}
