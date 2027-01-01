@@ -167,6 +167,11 @@ class PlayerTrackingService:
 
         return of_looks(DEFAULT_HEAD) if self._embedder_factory is default_embedder and DEFAULT_HEAD.is_file() else []
 
+    def busy(self) -> str | None:
+        """The incident one is running for."""
+        with self._lock:
+            return next((k for k, j in self._jobs.items() if j.running), None)
+
     def job(self, incident_id: str) -> _Job | None:
         with self._lock:
             return self._jobs.get(incident_id)

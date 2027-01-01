@@ -60,7 +60,7 @@ export class ApiError extends Error {
 
 const BASE = '/api/videos';
 
-const UNREACHABLE = __WEBSITE__ ? 'The server could not be reached. Check your connection.' : 'Could not reach the backend. Is it running on port 8000?';
+const UNREACHABLE = __WEBSITE__ ? 'The server could not be reached. Check your connection.' : __DESKTOP__ ? 'The app is not running any more. Start it again from the Start menu, and then load this page again.' : 'Could not reach the backend. Is it running on port 8000?';
 /** It is not there, or not for the moment: worth asking again. */
 export const isUnreachable = (err: unknown): boolean => err instanceof ApiError && err.status === 0;
 

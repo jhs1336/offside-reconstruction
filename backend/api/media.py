@@ -51,9 +51,15 @@ VIDEO_SUFFIXES = frozenset({".mkv", ".mp4", ".mov", ".m4v", ".avi", ".webm", ".t
 
 def list_video_files(roots: list[Path], limit: int = 500) -> list[Path]:
     """The video files inside the allowed folders, by path, at most ``limit``.
-    Hidden folders are left out, and links to folders are not followed."""
+    Hidden folders are left out, and links to folders are not followed. One of
+    ``roots`` can also be a single video (``chosen_videos``)."""
     found: list[Path] = []
     for root in roots:
+        if root.is_file():
+            found.append(root)
+            if len(found) >= limit:
+                return found
+            continue
         for folder, folders, names in os.walk(root):
             folders[:] = sorted(f for f in folders if not f.startswith("."))
             for name in sorted(names):
@@ -124,7 +130,8 @@ def store_upload(source: BinaryIO, name: str, folder: Path, check: Callable[[Pat
 
 
 def resolve_local_path(path: str, roots: list[Path]) -> Path:
-    """Return the real, absolute path of a video inside an allowed folder.
+    """Return the real, absolute path of a video inside an allowed folder, or
+    of one that is allowed itself.
 
     ``resolve()`` follows symbolic links before the check, so a link inside
     an allowed folder that points outside it is rejected.
@@ -139,7 +146,7 @@ def resolve_local_path(path: str, roots: list[Path]) -> Path:
     except OSError as exc:
         raise MediaPathError(f"Cannot read {candidate}: {exc.strerror or exc}") from None
     if not any(resolved.is_relative_to(root) for root in roots):
-        allowed = ", ".join(str(root) for root in roots)
+        allowed = ", ".join(str(root) for root in roots if not root.is_file())
         raise MediaAccessError(
             f"{resolved} is outside the allowed media folders ({allowed}). "
             f"Move the file into one of them or set {MEDIA_ROOTS_ENV}."

@@ -11,7 +11,9 @@ import { clock, fileSize, messageOf, videoName } from '../format';
 import { DevSlot } from '../dev/slots';
 import { Frames, MomentDetails, MomentList, MomentPicture } from '../moment/Moment';
 import { useMoment } from '../moment/use-moment';
+import { useFeatures } from '../features';
 import { go, type StepId } from '../route';
+import { ShowVideo } from '../ShowVideo';
 import { Alert, Button, Check, IconButton, Menu, MenuItem, Select, Tips, Working } from '../ui/controls';
 import { Icon } from '../ui/Icon';
 import { ActivityBar } from './ActivityBar';
@@ -144,6 +146,7 @@ function StepList({ work }: WorkProps) {
 /** `onAgain`: open it afresh, after it could not be read. */
 export function Workspace({ id, step, onAgain }: { readonly id: string; readonly step: StepId | null; readonly onAgain: () => void }) {
   const work = useWork(id, step);
+  const features = useFeatures();
   const { incident, video, display, show, layout, setLayout, shown, tool, setTool } = work;
   const moment = work.step.id === 'moment';
   const [method, setMethod] = useState<BodyApproach | null>(null);
@@ -408,7 +411,7 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
             <section className="section">
               {demo && noVideo ? <p className="note">{video.error}</p>
                 : videoBack !== null ? <p className="note">The server does not have the video of this incident yet.</p>
-                  : noVideo ? <Alert title="The video cannot be opened"><p>{video.error} The saved frame still works for every other step.</p></Alert> : <Working label="Opening the video" />}
+                  : noVideo ? <Alert title="The video cannot be opened"><p>{video.error} The saved frame still works for every other step.</p>{features?.choose_files && video.status === 'unavailable' ? <ShowVideo incident={id} onFound={() => void video.open(id)} /> : null}</Alert> : <Working label="Opening the video" />}
             </section>
           )
         ) : null}

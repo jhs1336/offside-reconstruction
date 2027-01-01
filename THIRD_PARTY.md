@@ -14,6 +14,16 @@ T-DEED is optional: without it, or without its checkpoint, the pass scan runs on
 
 SAM 3D Body is optional too: without it, or without access to its gated checkpoints, the 3D scene keeps its simple figures.
 
+## In the desktop app's installer
+
+| Component | Licence | Notes |
+|---|---|---|
+| Python 3.11, as its makers built and signed it (from NuGet), with pip and setuptools | PSF License; MIT | `python/LICENSE.txt` in the app's folder |
+| Microsoft Visual C++ runtime (`msvcp140*.dll`, `vcruntime140*.dll`, `concrt140.dll`, `vccorlib140.dll`) | Microsoft's own: these files may be passed on with an app | PyTorch needs them, and a new Windows does not have them |
+| Inno Setup, which the installer is made with | Inno Setup License | |
+
+The packages below, and the models, are downloaded when the app is first started.
+
 ## Libraries (installed, not included)
 
 The main ones are PyTorch and torchvision (BSD-style), rfdetr (Apache-2.0), Hugging Face transformers (Apache-2.0), timm (Apache-2.0, needed only for the T-DEED spotter), OpenCV (Apache-2.0), ONNX Runtime (MIT), with DirectML on Windows and with NVIDIA's CUDA libraries (their own licence) on Linux, PyAV (BSD-3-Clause), FastAPI (MIT), NumPy and SciPy (BSD-3-Clause), and on the web side React and three.js (MIT) and the Archivo typeface (SIL Open Font License 1.1). See each package's metadata for its exact terms.

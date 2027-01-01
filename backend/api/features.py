@@ -8,7 +8,8 @@ what is off; the routes refuse it as well, since leaving out a button stops
 nobody.
 
 ``OFFSIDE_EDITION`` chooses the edition when the backend starts. Without it,
-everything is on, which is how it is run from the repository.
+everything is on that needs no launcher, which is how it is run from the
+repository.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from typing import Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
+
+from .file_dialog import CAN_ASK
 
 EDITION_ENV = "OFFSIDE_EDITION"
 Edition = Literal["development", "website", "desktop"]
@@ -34,6 +37,8 @@ class Features(BaseModel):
     edition: Edition
     #: Videos can be listed and opened where they are on this computer.
     open_local_files: bool
+    #: One can be chosen anywhere on this computer, in Windows' own dialog.
+    choose_files: bool
     #: Videos can be sent to the backend, which keeps a copy.
     uploads: bool
     #: What is made stays for the next time. Otherwise it goes in a folder of
@@ -50,22 +55,25 @@ class Features(BaseModel):
     ball_action_spotter: bool
     #: The labelling routes, and the developer tools where their key is set.
     developer_tools: bool
+    #: It was started by its launcher, which knows where it keeps things and can
+    #: move them, and it stops when its last page is closed (``this_app``).
+    looks_after_itself: bool
 
 
 EDITIONS: Mapping[Edition, Features] = MappingProxyType({
-    "development": Features(edition="development", open_local_files=True, uploads=True, keeps_projects=True,
-                            longest_search_s=None, largest_video_mb=None, longest_video_s=None,
-                            ball_action_spotter=True, developer_tools=True),
+    "development": Features(edition="development", open_local_files=True, choose_files=CAN_ASK, uploads=True,
+                            keeps_projects=True, longest_search_s=None, largest_video_mb=None, longest_video_s=None,
+                            ball_action_spotter=True, developer_tools=True, looks_after_itself=False),
     # Nobody's files but the visitor's own upload, and nothing kept. The
     # interface has the same in apps/web/src/site/offers.json: it shows what
     # there is before any backend runs.
-    "website": Features(edition="website", open_local_files=False, uploads=True, keeps_projects=False,
-                        longest_search_s=30.0, largest_video_mb=200.0, longest_video_s=30.0,
-                        ball_action_spotter=False, developer_tools=False),
+    "website": Features(edition="website", open_local_files=False, choose_files=False, uploads=True,
+                        keeps_projects=False, longest_search_s=30.0, largest_video_mb=200.0, longest_video_s=30.0,
+                        ball_action_spotter=False, developer_tools=False, looks_after_itself=False),
     # Opens videos where they are: a copy of a whole match would be gigabytes.
-    "desktop": Features(edition="desktop", open_local_files=True, uploads=False, keeps_projects=True,
-                        longest_search_s=None, largest_video_mb=None, longest_video_s=None,
-                        ball_action_spotter=False, developer_tools=False),
+    "desktop": Features(edition="desktop", open_local_files=True, choose_files=CAN_ASK, uploads=False,
+                        keeps_projects=True, longest_search_s=None, largest_video_mb=None, longest_video_s=None,
+                        ball_action_spotter=False, developer_tools=False, looks_after_itself=True),
 })
 
 
@@ -87,6 +95,12 @@ def needs_local_files(request: Request) -> None:
     """Route dependency: only where videos can be opened by their path."""
     if not features_of(request.app).open_local_files:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Videos cannot be opened from a folder here.")
+
+
+def needs_the_dialog(request: Request) -> None:
+    """Route dependency: only where the backend can ask for a file itself."""
+    if not features_of(request.app).choose_files:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Files cannot be chosen this way here.")
 
 
 def check_search_length(request: Request, seconds: Callable[[], float]) -> None:

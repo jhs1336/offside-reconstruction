@@ -7,6 +7,8 @@ import { requestJson } from '../video/api';
 export interface Features {
   /** Videos can be opened from the folders of the computer the backend is on. */
   readonly open_local_files: boolean;
+  /** One can be chosen anywhere on it, in Windows' own dialog. */
+  readonly choose_files: boolean;
   /** What is made is there the next time. */
   readonly keeps_projects: boolean;
   /** How long a stretch can be searched for passes, in seconds (null: a whole match). */
@@ -15,9 +17,11 @@ export interface Features {
   readonly largest_video_mb: number | null;
   readonly longest_video_s: number | null;
   readonly developer_tools: boolean;
+  /** The desktop app: it knows where it keeps things, and ends with its last page (`this-app.ts`). */
+  readonly looks_after_itself: boolean;
 }
 
-const EVERYTHING: Features = { open_local_files: true, keeps_projects: true, longest_search_s: null, largest_video_mb: null, longest_video_s: null, developer_tools: true };
+const EVERYTHING: Features = { open_local_files: true, choose_files: false, keeps_projects: true, longest_search_s: null, largest_video_mb: null, longest_video_s: null, developer_tools: true, looks_after_itself: false };
 
 export const FeaturesContext = createContext<Features | null>(null);
 /** Null until the backend has said. */

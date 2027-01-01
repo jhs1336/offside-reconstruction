@@ -543,6 +543,8 @@ kbd { padding: 0 5px; border-radius: 3px; background: rgb(255 255 255 / 14%); co
 .deleted li + li { border-top: 1px solid var(--rule); }
 .deleted li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .deleted em { color: var(--warn); font-style: normal; }
+.storage .alert, .storage > .working { margin-top: 10px; }
+.storage li small { display: block; margin: 1px 0 0; font-size: 12px; }
 .card__steps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; }
 .card__steps i { height: 3px; background: rgb(255 255 255 / 9%); }
 .card__steps i[data-done] { background: #4a86cf; }

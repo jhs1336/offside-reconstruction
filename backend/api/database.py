@@ -8,6 +8,7 @@ small, asked for by its fields, and belongs to no one incident.
 | ``analyses`` | the last offside answer of each incident, and what it was worked out from (``answers``) |
 | ``answer_history`` | every answer an incident has had, and what was changed before each (``answer_history``) |
 | ``job_history`` | the jobs that have run: how long each took, and why one failed (``job_history``) |
+| ``chosen_videos`` | the videos that may be read though they are in no media folder (``chosen_videos``) |
 
 Everything large, or that a person may want to open, stays an ordinary file:
 the videos where they are, and what was made for a moment (calibration,
@@ -88,6 +89,12 @@ STEPS: tuple[str, ...] = (
     """
     ALTER TABLE answer_history ADD COLUMN corrections BLOB;
     ALTER TABLE answer_history ADD COLUMN left_for TEXT;
+    """,
+    """
+    CREATE TABLE chosen_videos (
+        path TEXT PRIMARY KEY,
+        chosen_at TEXT NOT NULL
+    );
     """,
 )
 

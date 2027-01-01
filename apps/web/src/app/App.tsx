@@ -8,6 +8,7 @@ import { Gate } from '../site/Gate';
 import { WEBSITE } from '../site/on';
 import { SiteLibrary } from '../site/SiteLibrary';
 import { go, parseRoute, useHash } from './route';
+import { useStayOpen } from './this-app';
 import { Boundary } from './ui/Boundary';
 import { Alert, Button } from './ui/controls';
 
@@ -33,6 +34,7 @@ export function App() {
   const [round, setRound] = useState(0);
   const again = () => setRound((n) => n + 1);
   const features = useLoadedFeatures();
+  useStayOpen(features?.looks_after_itself === true);
   return (
     <Boundary
       key={`${route.screen} ${route.screen === 'incident' ? route.id : ''} ${round}`}

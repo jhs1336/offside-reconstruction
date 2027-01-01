@@ -8,7 +8,7 @@ The interface and the demos are files on [Cloudflare](https://developers.cloudfl
 | `modal_app.py` | The backend on Modal: its image, GPU and how many at a time |
 | `serve.py` | Runs the backend in a container, for one visitor at a time |
 | `runs-models.json` | The requests that run a model, which are what is limited |
-| `put_models.py` | Puts the models in the Modal volume the backend reads |
+| `put_models.py` | Puts the models in the Modal volume the backend reads. Which they are is in [`../models.py`](../models.py), for the desktop app too |
 | `demos.py` | Makes the demos from exported projects |
 | `stand_in.py` | Stands in for Modal on this PC, to try all of it without deploying |
 | `measure.py` | Runs incidents from the video to the margins, times them and compares the margins |

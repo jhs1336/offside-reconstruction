@@ -19,7 +19,6 @@ Install these once per machine, on Windows (the only platform the Python lock fi
 | Python | 3.11 | `Python.Python.3.11` | 3.12 is allowed too |
 | uv | latest | `astral-sh.uv` | Python project + dep manager |
 | FFmpeg | latest | `Gyan.FFmpeg` | video I/O |
-| Intel oneAPI Base Toolkit | 2025+ | `Intel.OneAPI.BaseToolkit` | **XPU only** - runtime for Intel Arc |
 | Node.js | 26 LTS ("Lithium") | `OpenJS.NodeJS.LTS` | frontend runtime |
 | pnpm | latest | n/a | `npm i -g pnpm` (Corepack is unbundled from Node 25+) |
 
@@ -29,7 +28,7 @@ The backend supports three compute paths. Pick one per machine at install time:
 
 | Backend | Hardware | Extra flag | Extra prereq |
 | --- | --- | --- | --- |
-| **XPU** | Intel Arc / Intel integrated GPUs | `--extra xpu` | Intel oneAPI Base Toolkit + current Arc driver |
+| **XPU** | Intel Arc / Intel integrated GPUs | `--extra xpu` | current Arc driver. oneAPI is not needed: the packages bring what PyTorch uses of it |
 | **CUDA 12.8** | NVIDIA GPU, driver supporting CUDA 12.8+ | `--extra cu128` | up-to-date NVIDIA driver |
 | **CPU** | anything | `--extra cpu` | none |
 
@@ -46,7 +45,6 @@ SAM 3D Body needs the most GPU memory, about 2.9 GB at its peak. The timings in 
 winget install --id Python.Python.3.11 -e --source winget
 winget install --id astral-sh.uv -e
 winget install --id Gyan.FFmpeg -e
-winget install --id Intel.OneAPI.BaseToolkit -e   # XPU only
 
 # Frontend side
 winget install --id OpenJS.NodeJS.LTS -e
@@ -167,13 +165,15 @@ Both are this same code. [`backend/api/features.py`](./backend/api/features.py) 
 | | From the repository | `website` | `desktop` |
 | --- | --- | --- | --- |
 | Opens videos from folders | yes | no | yes |
+| Chooses any file in Windows' own dialog | on Windows | no | yes |
 | Takes uploads | yes | yes: 30 seconds and 200 MB at most | no |
 | Keeps projects | yes | in the visitor's browser: the backend deletes them when it stops | yes |
 | Longest pass search | whole match | 30 seconds | whole match |
 | Ball-action spotter | if installed | no | no |
 | Labelling and developer tools | yes | no | no |
+| Moves its folder, and ends with its last page | no | no | yes |
 
-What only one of them needs is in [`deploy/website`](./deploy/website/README.md) (the backend on Modal, and what is in front of it) and [`deploy/desktop`](./deploy/desktop/README.md) (one command that starts the backend and the built interface).
+What only one of them needs is in [`deploy/website`](./deploy/website/README.md) (the backend on Modal, and what is in front of it) and [`deploy/desktop`](./deploy/desktop/README.md) (the installer, the first start and the launcher).
 
 When the interface and the backend are at different addresses, set `VITE_API_URL` to the backend's while building the interface. The website does not need it: its host passes `/api` on.
 
@@ -181,7 +181,7 @@ The app's name is in [`app-name.json`](./app-name.json) and nowhere else in the 
 
 ## Using the app
 
-Put a video in `data/`, or in a folder listed in `OFFSIDE_MEDIA_ROOTS`. Choose it under **New incident**, go to the frame where the ball is played (or let **Find passes** look for it) and press **Use this frame**. Then check each step:
+Under **New incident**, choose a video from the list, which has those in `data/` and in the folders of `OFFSIDE_MEDIA_ROOTS`, or press **Choose a file** for any other on this computer (on Windows). Then go to the frame where the ball is played (or let **Find passes** look for it) and press **Use this frame**. Then check each step:
 
 | Step | What the app works out | What you can correct |
 | --- | --- | --- |

@@ -150,6 +150,11 @@ class BallTrackingService:
     def models(self) -> list[ModelUse]:
         return ball_installed() if self._factory is default_ball_detector else []
 
+    def busy(self) -> str | None:
+        """The incident one is running for."""
+        with self._lock:
+            return next((k for k, j in self._jobs.items() if j.running), None)
+
     def job(self, incident_id: str) -> _Job | None:
         with self._lock:
             return self._jobs.get(incident_id)

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { requestJson } from '../../video/api';
 import { createIncident, listIncidents } from '../../video/incidents-api';
 import { ChooseFile } from '../../site/ChooseFile';
+import { chooseVideo } from '../../video/choose';
 import { useVideoLoader } from '../../video/use-video-loader';
 import { DevSlot } from '../dev/slots';
 import { useFeatures } from '../features';
@@ -23,17 +24,18 @@ interface VideoFile {
 function ChooseVideo() {
   const features = useFeatures();
   if (features === null) return <div className="page"><main className="page__body"><Working label="Looking for videos" /></main></div>;
-  return features.open_local_files ? <VideosHere /> : <ChooseFile />;
+  return features.open_local_files ? <VideosHere anywhere={features.choose_files} /> : <ChooseFile />;
 }
 
-/** Those in the folders of the computer the backend is on. */
-function VideosHere() {
+/** Those in the folders of the computer the backend is on; `anywhere`: and any other on it. */
+function VideosHere({ anywhere }: { readonly anywhere: boolean }) {
   const [files, setFiles] = useState<readonly VideoFile[] | null>(null);
   /** Videos with incidents: their folders come first. */
   const [used, setUsed] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [path, setPath] = useState('');
   const [find, setFind] = useState('');
+  const [choosing, setChoosing] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     requestJson<VideoFile[]>('/api/videos', { signal: controller.signal }).then(setFiles, (err: unknown) => {
@@ -43,6 +45,18 @@ function VideosHere() {
     return () => controller.abort();
   }, []);
   const open = (video: string) => go({ screen: 'new', video, at: null });
+  const choose = async () => {
+    setChoosing(true);
+    setError(null);
+    try {
+      const chosen = await chooseVideo();
+      if (chosen !== null) open(chosen);
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setChoosing(false);
+    }
+  };
   const shown = (files ?? []).filter((f) => `${f.folder} ${f.file_name}`.toLowerCase().includes(find.trim().toLowerCase()));
   const known = (folder: string) => shown.some((f) => f.folder === folder && used.has(f.file_name));
   const folders = [...new Set(shown.map((f) => f.folder))].sort((a, b) => Number(known(b)) - Number(known(a)));
@@ -52,9 +66,10 @@ function VideosHere() {
         <IconButton icon="back" label="All incidents" onClick={() => go({ screen: 'library' })} />
         <h1>Choose a video</h1>
         {files !== null && files.length > 8 ? <input className="field" type="search" placeholder="Find a match" aria-label="Find a video" value={find} onChange={(e) => setFind(e.target.value)} /> : null}
+        {anywhere ? <Button kind="main" disabled={choosing} tip="Any video on this computer" onClick={() => void choose()}>Choose a file</Button> : null}
       </header>
       <main className="page__body page__body--narrow">
-        {error ? <Alert tone="bad" title="The videos could not be listed"><p>{error}</p></Alert> : null}
+        {error ? <Alert tone="bad" title={files === null ? 'The videos could not be listed' : 'That did not work'}><p>{error}</p></Alert> : null}
         {files === null && !error ? <Working label="Looking for videos" /> : null}
         {folders.map((folder) => (
           <section key={folder} className="videos">
@@ -66,13 +81,13 @@ function VideosHere() {
             </ul>
           </section>
         ))}
-        {files !== null && shown.length === 0 ? <p className="note">{files.length === 0 ? 'There are no videos in the data folder yet.' : `No video matches “${find}”.`}</p> : null}
-        <form className="path" onSubmit={(e) => { e.preventDefault(); if (path.trim()) open(path.trim()); }}>
+        {files !== null && shown.length === 0 ? <p className="note">{files.length > 0 ? `No video matches “${find}”.` : anywhere ? 'There are no videos in the folders the app looks in. Choose a file from anywhere on this computer.' : 'There are no videos in the data folder yet.'}</p> : null}
+        {anywhere ? null : <form className="path" onSubmit={(e) => { e.preventDefault(); if (path.trim()) open(path.trim()); }}>
           <label htmlFor="path">Or give the file’s path</label>
           <input id="path" className="field" spellCheck={false} autoComplete="off" placeholder="C:\…\data\samples\clip.mkv" value={path} onChange={(e) => setPath(e.target.value)} />
           <Button type="submit" disabled={path.trim() === ''}>Open</Button>
           <p className="note">It has to be in the project’s data folder, or one listed in OFFSIDE_MEDIA_ROOTS.</p>
-        </form>
+        </form>}
       </main>
       <Tips />
     </div>

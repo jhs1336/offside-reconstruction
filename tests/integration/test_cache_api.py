@@ -12,8 +12,9 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.api import bodies, detection_service, pose_landmarks
+from backend.api import bodies, cached_models, detection_service, pose_landmarks
 from backend.api.main import app
+from backend.vision.detection.detector import pretrained_settings
 from backend.vision.ground_positions import networks
 from backend.vision.reconstruction.parts import VertexParts
 from tests.integration.test_bodies_api import PosableBox
@@ -74,6 +75,12 @@ def models(monkeypatch: pytest.MonkeyPatch) -> Models:
             seen.asked["parts"] += 1
             return VertexParts(np.zeros(8, np.int64), np.ones(8, np.int64), np.zeros(8))
 
+    # Whichever models are on this computer, or none: these have weights of their own, which never change.
+    monkeypatch.setattr(cached_models, "weights_version", lambda path: ("stand-in", 1, 1))
+    monkeypatch.setattr(bodies, "body_model_key", lambda variant: f"stand-in {variant}")
+    monkeypatch.setattr(detection_service, "people_detector_key", lambda settings: "stand-in people")
+    settings = dataclasses.replace(pretrained_settings(), kit_check=None)
+    monkeypatch.setattr(detection_service, "default_settings", lambda: settings)
     # In the place of the app's own models, so that the services put the cache before them.
     monkeypatch.setattr(detection_service, "_default_factory", People)
     monkeypatch.setattr(pose_landmarks, "load_model", Landmarks)

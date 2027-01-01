@@ -18,6 +18,7 @@ from .cache import router as cache_router
 from .calibration import router as calibration_router
 from .camera_tracking import CameraTrackingService
 from .camera_tracking import router as camera_tracking_router
+from .chosen_videos import ChosenVideos
 from .contact_labels import ContactLabelSource
 from .contact_labels import router as contact_labels_router
 from .exact_labels import router as exact_labels_router
@@ -63,6 +64,7 @@ from .selection import router as selection_router
 from .snapshot import router as snapshot_router
 from .stage_cache import StageCache
 from .teams import router as teams_router
+from .this_app import router as this_app_router
 from .track_corrections import router as track_corrections_router
 from .uploads import router as uploads_router
 from .uploads import uploads_for
@@ -142,6 +144,7 @@ async def _services(app: FastAPI, folders: Folders) -> AsyncIterator[None]:
     app.state.uploads = uploads_for(features, folders.media_roots[0]) if features.uploads else None
     app.state.incident_store = IncidentStore(folders.incidents)
     projects = app.state.projects = ProjectStore(folders.projects)
+    app.state.chosen_videos = ChosenVideos(projects.database)
     app.state.analyses = AnalysisStore(projects.database)
     app.state.answer_history = AnswerHistory(projects.database)
     # What the models found, so that none is asked the same thing twice. Every service below looks there first.
@@ -206,6 +209,9 @@ DEVELOPER_ROUTERS = (
     contact_labels_router, exact_labels_router, pose_labels_router, dev_access_router, dev_tools_router,
 )
 
+#: Only where the launcher of the desktop app started it.
+LAUNCHED_ROUTERS = (this_app_router,)
+
 
 def health() -> dict[str, str]:
     """Liveness probe.
@@ -229,7 +235,8 @@ def create_app(features: Features | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.features = features
-    for router in (*ROUTERS, *(DEVELOPER_ROUTERS if features.developer_tools else ())):
+    for router in (*ROUTERS, *(DEVELOPER_ROUTERS if features.developer_tools else ()),
+                   *(LAUNCHED_ROUTERS if features.looks_after_itself else ())):
         app.include_router(router)
     app.get("/health", tags=["meta"])(health)
     return app

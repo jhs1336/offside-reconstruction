@@ -138,6 +138,7 @@ POST /api/projects/deleted/*/restore
 PUT /api/uploads/*
 POST /api/uploads/*/video
 POST /api/videos
+POST /api/videos/choose
 DELETE /api/videos/*/pass-scans/*
 POST /api/videos/*/pass-scans/*/stop
 PUT /api/videos/*/field-settings

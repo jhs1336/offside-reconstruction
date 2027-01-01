@@ -26,6 +26,8 @@ from backend.vision.video import (
     thumbnail,
 )
 
+from .chosen_videos import readable
+from .features import features_of
 from .incident_models import (
     AnnotationsInput,
     CandidateReceiver,
@@ -267,15 +269,18 @@ def open_incident_video(incident_id: str, request: Request) -> VideoSummary:
     that was moved or renamed within the allowed folders is found again.
     """
     record = _record(request, incident_id)
-    roots = request.app.state.media_roots
+    roots = readable(request.app.state)
     try:
         path = resolve_local_path(record.video.source_path, roots)
     except (MediaAccessError, MediaPathError) as exc:
         path = find_video(roots, record.video.video_id, record.video.source_path, record.video.size_bytes)
-        if path is None and isinstance(exc, MediaAccessError):
-            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
         if path is None:
-            raise HTTPException(status.HTTP_409_CONFLICT, f"Source video unavailable: {exc}") from None
+            # Where the user can show where it is, that is what they need to hear of it.
+            why = (f"{record.video.file_name} is not where it was ({record.video.source_path})."
+                   if features_of(request.app).choose_files else None)
+            if isinstance(exc, MediaAccessError):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, why or str(exc)) from None
+            raise HTTPException(status.HTTP_409_CONFLICT, why or f"Source video unavailable: {exc}") from None
         _store(request).move_video(incident_id, path)
     _know_receiver(request, record)
     try:

@@ -38,6 +38,11 @@ class VideoFile(_Model):
     size_bytes: int
 
 
+class ChosenVideo(_Model):
+    #: ``None``: the dialog was closed without choosing one.
+    path: str | None
+
+
 class RegisterVideoRequest(_Model):
     source: VideoSource
 

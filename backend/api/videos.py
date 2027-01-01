@@ -20,9 +20,12 @@ from backend.vision.video import (
     thumbnail,
 )
 
-from .features import needs_local_files
+from . import file_dialog
+from .chosen_videos import readable
+from .features import needs_local_files, needs_the_dialog
+from .file_dialog import DialogOpen
 from .media import MediaAccessError, MediaPathError, list_video_files, resolve_local_path
-from .schemas import FramePtsList, FrameRef, RegisterVideoRequest, VideoDetails, VideoFile, VideoSummary
+from .schemas import ChosenVideo, FramePtsList, FrameRef, RegisterVideoRequest, VideoDetails, VideoFile, VideoSummary
 from .video_registry import VideoEntry, VideoNotFoundError, VideoNotReadyError, VideoRegistry
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
@@ -111,12 +114,14 @@ def _parse_time(raw: str) -> Decimal:
 
 @router.get("", dependencies=[Depends(needs_local_files)])
 def list_videos(request: Request) -> list[VideoFile]:
-    """The video files in the allowed media folders, to choose one to open."""
-    roots = request.app.state.media_roots
+    """The video files in the allowed media folders, to choose one to open,
+    after those the user chose elsewhere (the last one first)."""
+    folders = request.app.state.media_roots
+    chosen = request.app.state.chosen_videos.paths()
     out = []
-    for path in list_video_files(roots):
-        root = next(r for r in roots if path.is_relative_to(r))
-        folder = path.parent.relative_to(root).as_posix()
+    for path in list_video_files([*chosen, *folders]):
+        root = next((r for r in folders if path.is_relative_to(r)), None)
+        folder = path.parent.as_posix() if root is None else path.parent.relative_to(root).as_posix()
         try:
             size = path.stat().st_size
         except OSError:
@@ -126,11 +131,29 @@ def list_videos(request: Request) -> list[VideoFile]:
     return out
 
 
+@router.post("/choose", dependencies=[Depends(needs_local_files), Depends(needs_the_dialog)])
+def choose_video(request: Request) -> ChosenVideo:
+    """Show Windows' own dialog to choose a video, and wait for the answer.
+    The one that is chosen can be opened from then on, wherever it is."""
+    try:
+        picked = file_dialog.ask("video", "Choose a video", "Open")
+        if picked is None:
+            return ChosenVideo(path=None)
+        path = picked.resolve(strict=True)
+    except DialogOpen:
+        raise HTTPException(status.HTTP_409_CONFLICT, "The window to choose a video is open already.") from None
+    except OSError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    if not any(path.is_relative_to(folder) for folder in request.app.state.media_roots):
+        request.app.state.chosen_videos.add(path)
+    return ChosenVideo(path=str(path))
+
+
 @router.post("", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(needs_local_files)])
 def register_video(body: RegisterVideoRequest, request: Request) -> VideoSummary:
     """Start probing a video. Poll ``GET /api/videos/{id}`` until it is ready."""
     try:
-        path = resolve_local_path(body.source.path, request.app.state.media_roots)
+        path = resolve_local_path(body.source.path, readable(request.app.state))
     except MediaAccessError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
     except MediaPathError as exc:

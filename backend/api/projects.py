@@ -66,6 +66,7 @@ from .calibration_models import (
 )
 from .camera_tracking import start_camera_track
 from .camera_tracking_models import CameraTrackRequest
+from .chosen_videos import readable
 from .detection import detect_incident
 from .dev_files import InUseError, TrashError, UnknownFileError
 from .features import features_of, needs_local_files
@@ -177,7 +178,7 @@ def _video(request: Request, project: ProjectRecord) -> VideoSummary | None:
         return video_summary(registry.get(video.video_id))
     except VideoNotFoundError:
         pass
-    roots = request.app.state.media_roots
+    roots = readable(request.app.state)
     try:
         path = resolve_local_path(video.path, roots)
         if fingerprint_file(path).video_id == video.video_id:
@@ -338,7 +339,7 @@ def export_project(project_id: str, request: Request, video: bool = False,
     if video:
         if project.video is None:
             raise _conflict("This project has no video yet.")
-        path = find_video(request.app.state.media_roots, project.video.video_id, project.video.path)
+        path = find_video(readable(request.app.state), project.video.video_id, project.video.path)
         if path is None:
             raise _conflict(f"The video ({project.video.file_name}) is not where it was. Save the project without it, "
                             "or put the video back.")
@@ -405,7 +406,7 @@ def add_video(project_id: str, request: Request,
         needs_local_files(request)
     elif not features_of(request.app).uploads:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Videos cannot be uploaded here. Open one from its folder.")
-    roots: list[Path] = request.app.state.media_roots
+    roots = readable(request.app.state)
 
     def check(candidate: Path) -> None:
         if file is not None:

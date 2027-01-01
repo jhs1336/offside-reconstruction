@@ -10,6 +10,8 @@ const { name } = JSON.parse(readFileSync(`${REPO}/app-name.json`, 'utf8')) as { 
 /** The website's files, for the Worker (deploy/website/worker), and the demos that go with them. */
 const SITE = `${REPO}/deploy/website/dist`;
 const DEMOS = `${REPO}/deploy/website/demos`;
+/** The desktop app's, which its launcher serves (deploy/desktop). */
+const DESKTOP = `${REPO}/deploy/desktop/dist`;
 
 /**
  * Changes with the backend's code. What a backend answered is saved in the visitor's browser (src/site/look.ts), and
@@ -40,19 +42,19 @@ const website = (): Plugin => ({
 });
 
 export default defineConfig(({ mode }) => {
-  const site = mode === 'website';
+  const [site, desktop] = [mode === 'website', mode === 'desktop'];
   // The developer tools are built in only where their key is set, in the
   // environment or the repository's .env, as for the backend
   // (backend/api/dev_access.py). The key itself goes nowhere from here. The
-  // tests cover them whether or not there is one, and the website never has them.
-  const devTools = !site && (process.env.VITEST !== undefined || Boolean(loadEnv(mode, REPO, 'OFFSIDE_DEV_TOOLS_KEY').OFFSIDE_DEV_TOOLS_KEY?.trim()));
+  // tests cover them whether or not there is one, and what is released never has them.
+  const devTools = !site && !desktop && (process.env.VITEST !== undefined || Boolean(loadEnv(mode, REPO, 'OFFSIDE_DEV_TOOLS_KEY').OFFSIDE_DEV_TOOLS_KEY?.trim()));
   return {
     plugins: [react(), named(), ...(site ? [website()] : [])],
-    define: { __DEV_TOOLS__: JSON.stringify(devTools), __APP_NAME__: JSON.stringify(name), __WEBSITE__: JSON.stringify(site), __ANSWERS__: JSON.stringify(site ? answersOf() : '') },
-    // Two pages: the app, and the workbench with every tool and measurement. The website has the app alone.
+    define: { __DEV_TOOLS__: JSON.stringify(devTools), __APP_NAME__: JSON.stringify(name), __WEBSITE__: JSON.stringify(site), __DESKTOP__: JSON.stringify(desktop), __ANSWERS__: JSON.stringify(site ? answersOf() : '') },
+    // Two pages: the app, and the workbench with every tool and measurement. What is released has the app alone.
     build: {
-      ...(site ? { outDir: SITE, emptyOutDir: true } : {}),
-      rolldownOptions: { input: site ? ['index.html'] : ['index.html', 'workbench.html'] },
+      ...(site || desktop ? { outDir: site ? SITE : DESKTOP, emptyOutDir: true } : {}),
+      rolldownOptions: { input: site || desktop ? ['index.html'] : ['index.html', 'workbench.html'] },
     },
     server: {
       // Same-origin calls to the local FastAPI backend, so it needs no CORS.

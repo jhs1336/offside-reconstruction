@@ -40,6 +40,7 @@ from backend.vision.video import fingerprint_file, pixel_sha256
 
 from . import dev_files
 from .answer_history import ArchivedAnswer
+from .chosen_videos import readable
 from .field_settings_models import FieldSettings
 from .files import move_into_place
 from .incident_models import IncidentRecord
@@ -370,7 +371,7 @@ def read_in(state, source: BinaryIO) -> ImportedProject:
 
 def _bring_video(state, archive: zipfile.ZipFile, project: ProjectRecord, undo: list[Path]) -> tuple[Path | None, ProjectRecord]:
     """The project's video: the one on this computer, else the one in the file."""
-    video, roots = project.video, state.media_roots
+    video, roots = project.video, readable(state)
     path, origin = find_video(roots, video.video_id, video.path), "import"
     inside = [n for n in archive.namelist() if n.startswith("video/") and not n.endswith("/")]
     if path is None and inside:

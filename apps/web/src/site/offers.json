@@ -1,11 +1,13 @@
 {
   "edition": "website",
   "open_local_files": false,
+  "choose_files": false,
   "uploads": true,
   "keeps_projects": false,
   "longest_search_s": 30.0,
   "largest_video_mb": 200.0,
   "longest_video_s": 30.0,
   "ball_action_spotter": false,
-  "developer_tools": false
+  "developer_tools": false,
+  "looks_after_itself": false
 }

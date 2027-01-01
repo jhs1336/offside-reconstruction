@@ -8,9 +8,11 @@ import { useFeatures } from '../features';
 import { clock, DECISION, fileSize, messageOf, plural, videoName, whenText } from '../format';
 import { listReplaced } from '../incident/plan';
 import { go } from '../route';
+import { ShowVideo } from '../ShowVideo';
 import { Alert, Button, Segments, Working } from '../ui/controls';
 import { Card } from './Card';
 import { doneOf } from './done';
+import { Storage } from './Storage';
 
 interface Entry {
   readonly incident: IncidentSummary;
@@ -154,7 +156,9 @@ export function Library() {
         {imported !== null ? (
           <Alert tone="ok" title={`Imported ${imported.name}`}>
             {imported.copy_of_one_here ? <p>It was here already, so this is a second one beside it.</p> : null}
-            {!imported.video_found && imported.incident_id !== null ? <p>Its video is not on this computer. Put it in the data folder, under any name, and it is found by itself. Until then every step works on the saved frame, but the play cannot be followed.</p> : null}
+            {!imported.video_found && imported.incident_id !== null ? (features?.choose_files
+              ? <><p>Its video was not found on this computer. If you have it, show where it is. Until then every step works on the saved frame, but the play cannot be followed.</p><ShowVideo incident={imported.incident_id} onFound={() => setImported({ ...imported, video_found: true })} /></>
+              : <p>Its video is not on this computer. Put it in the data folder, under any name, and it is found by itself. Until then every step works on the saved frame, but the play cannot be followed.</p>) : null}
             {imported.left_out.length > 0 ? <p>It is from a later version of the app. Left out: {imported.left_out.join(', ')}.</p> : null}
             {imported.incident_id !== null ? <Button onClick={() => go({ screen: 'incident', id: imported.incident_id!, step: null })}>Open it</Button> : <p>No moment was chosen in it yet, so there is nothing to open.</p>}
           </Alert>
@@ -189,6 +193,7 @@ export function Library() {
           if (undo?.id === id) setUndo(null);
           await deleteForGood(id);
         })} />
+        {features?.looks_after_itself ? <Storage /> : null}
         {features?.developer_tools ? <footer className="page__foot"><a href="workbench.html">Workbench: every tool and measurement</a></footer> : null}
       </main>
     </div>

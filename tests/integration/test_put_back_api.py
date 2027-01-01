@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.integration.test_ground_positions_api import poses  # noqa: F401  (fixture)
 from tests.integration.test_selection_api import _people, _ready
 from tests.integration.test_teams_api import FFMPEG, client  # noqa: F401  (fixture)
 
@@ -67,7 +68,7 @@ def _on_tracks(incident_id: str, base_client: TestClient, here: int) -> dict[str
     return {o.detection.id: o.track_id for o in record.result.at(here)}
 
 
-def test_they_come_back_when_tracking_ends(client: TestClient) -> None:  # noqa: F811
+def test_they_come_back_when_tracking_ends(client: TestClient, poses) -> None:  # noqa: F811
     base, _ = _ready(client, ground=True)
     incident = base.split("/")[3]
     tracking, here = _merge(incident, client)
