@@ -1,10 +1,10 @@
-/** Has the backend ready, with what a screen needs, before that is opened; and says so when it has to be brought back. */
+/** Has what a screen needs before that is opened, and the backend ready where it needs one; and says so when it has to be started for it. */
 import { useEffect, useState, type ReactNode } from 'react';
 import { whenText } from '../app/format';
 import { go } from '../app/route';
 import { Alert, Button, IconButton, Working } from '../app/ui/controls';
 import { ask, NoBackend } from './ask';
-import { backend, bring, lookAfterIt, needNothing, NotKept, saidSo, showFrames, tryAgain, type BackendState, type Need } from './backend';
+import { backend, lookAfterIt, lookOn, needNothing, NotKept, saidSo, show, showFrames, tryAgain, type BackendState, type Need } from './backend';
 import { DOWNLOAD_URL } from './door';
 import { saver } from './saver';
 import { whyNot } from './words';
@@ -29,6 +29,7 @@ export function Progress({ state, what, onClose }: { readonly state: BackendStat
     );
   }
   if (state.phase === 'sending') return <Working label={`Sending ${what}`} value={state.share ?? undefined} max={1} />;
+  if (state.phase === 'off') return <Working label="Opening" />;
   return <Working label={state.again ? 'Starting the server again' : 'Starting the server'} usual="About half a minute" />;
 }
 
@@ -66,7 +67,7 @@ export function Gate({ need, frames = false, children }: { readonly need: Need; 
   const [closed, setClosed] = useState(false);
   useEffect(() => {
     let left = false;
-    bring({ incident, video }).then(() => {
+    show({ incident, video }).then(() => {
       if (!left) setOpen(true);
     }, (err: unknown) => {
       if (!left && err instanceof NotKept) setMissing(err.message);
@@ -76,9 +77,10 @@ export function Gate({ need, frames = false, children }: { readonly need: Need; 
       needNothing();
     };
   }, [incident, video, state.round]);
-  useStaying(open && frames);
+  const looking = state.look !== 'none';
+  useStaying(open && frames && !looking);
 
-  const busy = state.phase !== 'ready';
+  const busy = looking ? state.look !== 'open' : state.phase !== 'ready';
   if (!busy && closed) setClosed(false);
   if (!open) {
     return (
@@ -104,8 +106,8 @@ export function Gate({ need, frames = false, children }: { readonly need: Need; 
       {busy && !closed ? (
         <div className="over" role="dialog" aria-label="The server">
           <div>
-            <Progress state={state} what="your incident" onClose={() => setClosed(true)} />
-            {state.phase === 'starting' || state.phase === 'sending' ? <p className="note">It stops when nothing is asked of it for a while. Your incident is saved in this browser, and goes back to it now.</p> : null}
+            <Progress state={state} what="your incident" onClose={looking ? lookOn : () => setClosed(true)} />
+            {state.phase === 'starting' || state.phase === 'sending' ? <p className="note">{looking ? 'Looking at a saved incident needs no server, but a change does. Yours is made as soon as it runs.' : 'It stops when nothing is asked of it for a while. Your incident is saved in this browser, and goes back to it now.'}</p> : null}
           </div>
         </div>
       ) : null}

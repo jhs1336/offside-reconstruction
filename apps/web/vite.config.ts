@@ -1,4 +1,5 @@
-import { cpSync, existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
@@ -9,6 +10,17 @@ const { name } = JSON.parse(readFileSync(`${REPO}/app-name.json`, 'utf8')) as { 
 /** The website's files, for the Worker (deploy/website/worker), and the demos that go with them. */
 const SITE = `${REPO}/deploy/website/dist`;
 const DEMOS = `${REPO}/deploy/website/demos`;
+
+/**
+ * Changes with the backend's code. What a backend answered is saved in the visitor's browser (src/site/look.ts), and
+ * is not shown any more once another one may answer something else.
+ */
+function answersOf(): string {
+  const hash = createHash('sha256');
+  const files = readdirSync(`${REPO}/backend`, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.py')).map((f) => f.replaceAll('\\', '/')).sort();
+  for (const file of files) hash.update(`${file}\0${readFileSync(`${REPO}/backend/${file}`, 'utf8').replaceAll('\r', '')}\0`);
+  return hash.digest('hex').slice(0, 16);
+}
 
 const named = (): Plugin => ({ name: 'app-name', transformIndexHtml: (html) => html.replaceAll('%APP_NAME%', name) });
 /** What only the website has beside the app: its demos, and headers for its pages (Cloudflare reads `_headers`). */
@@ -36,7 +48,7 @@ export default defineConfig(({ mode }) => {
   const devTools = !site && (process.env.VITEST !== undefined || Boolean(loadEnv(mode, REPO, 'OFFSIDE_DEV_TOOLS_KEY').OFFSIDE_DEV_TOOLS_KEY?.trim()));
   return {
     plugins: [react(), named(), ...(site ? [website()] : [])],
-    define: { __DEV_TOOLS__: JSON.stringify(devTools), __APP_NAME__: JSON.stringify(name), __WEBSITE__: JSON.stringify(site) },
+    define: { __DEV_TOOLS__: JSON.stringify(devTools), __APP_NAME__: JSON.stringify(name), __WEBSITE__: JSON.stringify(site), __ANSWERS__: JSON.stringify(site ? answersOf() : '') },
     // Two pages: the app, and the workbench with every tool and measurement. The website has the app alone.
     build: {
       ...(site ? { outDir: SITE, emptyOutDir: true } : {}),

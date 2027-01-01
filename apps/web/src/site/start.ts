@@ -1,14 +1,15 @@
 /** Puts the website between the interface and its backend, before anything is drawn. */
 import { putBetween } from '../api-url';
-import { pictureFailed, send } from './backend';
+import { lookUrl, pictureFailed, send } from './backend';
 import { answerDemo, demoUrl, loadDemos } from './demos';
 import { askDoor, leaveDoor } from './door';
 import { isUnsaved, startSaving } from './saver';
 
 export async function startSite(): Promise<void> {
   putBetween({
-    url: demoUrl,
-    send: async (url, init) => (await answerDemo(url, init)) ?? send(url, init),
+    url: (path) => lookUrl(demoUrl(path)),
+    // A picture that is in the browser already has an address of its own.
+    send: async (url, init) => (url.startsWith('/') ? ((await answerDemo(url, init)) ?? send(url, init)) : fetch(url, init)),
     failed: pictureFailed,
   });
   startSaving();

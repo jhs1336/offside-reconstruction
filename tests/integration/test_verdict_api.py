@@ -76,7 +76,10 @@ def test_an_earlier_answer_can_be_gone_back_to_and_left_again(api: TestClient, i
 
     # And back again to what was left.
     left = now[1]
-    assert api.post(f"{base}/offside/history/{left['number']}/return").json()["changed"] == ["people", "teams", "selection"]
+    # Another backend numbers them otherwise: when it was given counts, if that is said.
+    at = {"made_at": left["made_at"]}
+    assert api.post(f"{base}/offside/history/{left['number']}/return", params={"made_at": "2020-01-01T00:00:00Z"}).status_code == 404
+    assert api.post(f"{base}/offside/history/{start['number']}/return", params=at).json()["changed"] == ["people", "teams", "selection"]
     assert _by_hand(api, base) == second
     # The next answer written down came of that; the one after it did not.
     api.put(f"{base}/offside/bodies", json={"bodies": "none"})

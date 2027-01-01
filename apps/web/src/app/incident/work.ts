@@ -263,7 +263,7 @@ export function useWork(id: string, routeStep: StepId | null) {
   const returnTo = async (past: PastAnswer) => {
     setReturned(null);
     try {
-      const { changed, lost } = await goBack(past.number);
+      const { changed, lost } = await goBack(past);
       setReturned({ lost, error: null });
       // Another pitch, or other people, and the bodies are out of date: that answer had its own.
       if (past.approach !== null && changed.some((part) => part === 'pitch' || part === 'people')) {

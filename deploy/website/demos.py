@@ -25,7 +25,6 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from urllib.parse import parse_qsl
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -34,29 +33,7 @@ OUT = Path(__file__).resolve().parent / "demos"
 LARGEST = 25 << 20
 #: The Offside step (apps/web/src/app/incident/steps.ts).
 LAST_STEP = 5
-#: As in apps/web/src/site/same-question.ts: these only avoid an old picture.
-NO_MATTER = {"v", "t"}
 KINDS = {"application/json": "json", "model/gltf-binary": "glb", "image/png": "png", "image/jpeg": "jpg"}
-
-
-def same_question(url: str) -> str:
-    path, _, query = url.partition("?")
-    parts = sorted((k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k not in NO_MATTER)
-    return path + ("?" + "&".join(f"{k}={v}" for k, v in parts) if parts else "")
-
-
-def questions(incident: str, video: str) -> list[str]:
-    """What the interface asks of a finished incident, but for what depends on the answers."""
-    of = f"/api/incidents/{incident}"
-    return [
-        of, *(f"{of}/{part}" for part in (
-            "frame", "thumbnail?size=480", "calibration", "detection", "selection", "teams", "workspace", "pipeline",
-            "quality", "verdict", "offside/history", "scene?approach=auto", "camera-track", "player-tracks",
-            "player-tracks/ground-positions", "ball-track", "line-colours")),
-        *(f"{of}/bodies?approach={approach}" for approach in ("hybrid", "appearance", "geometric")),
-        f"/api/jobs?limit=30&incident_id={incident}", "/api/projects", "/api/detection", "/api/calibration/automatic",
-        "/api/calibration/template", f"/api/videos/{video}/field-settings", f"/api/videos/{video}/pass-scans",
-    ]
 
 
 def smaller(png: bytes) -> bytes:
@@ -74,6 +51,7 @@ def record(project_file: Path, out: Path, may_be_shown: bool) -> dict:
 
     from backend.api.features import EDITIONS
     from backend.api.main import create_app
+    from backend.api.snapshot import attackers, questions, questions_after, same_question
 
     with TestClient(create_app(EDITIONS["website"])) as client:
         with project_file.open("rb") as file:
@@ -85,8 +63,7 @@ def record(project_file: Path, out: Path, may_be_shown: bool) -> dict:
             raise SystemExit(f"{project_file} has no moment in it.")
         about = client.get(f"/api/incidents/{incident}").json()
         scene = client.get(f"/api/incidents/{incident}/scene?approach=auto").json()["scene"]
-        attackers = ((scene.get("offside") or {}).get("result") or {}).get("attackers") or []
-        if not scene.get("bodies") or not attackers:
+        if not scene.get("bodies") or not attackers(scene):
             raise SystemExit(f"{project_file} is not finished: it has no bodies, or no answer yet.")
         # It opens at the answer, with every step done.
         client.patch(f"/api/incidents/{incident}/workspace", json={"confirmed": LAST_STEP, "flights": [], "held": False})
@@ -98,9 +75,7 @@ def record(project_file: Path, out: Path, may_be_shown: bool) -> dict:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         answers: dict[str, str] = {}
-        asked = [*questions(incident, about["video"]["video_id"]), scene["bodies"]["mesh_url"],
-                 *(f"/api/incidents/{incident}/quality?about={a['key']}" for a in attackers)]
-        for url in asked:
+        for url in (*questions(incident, about["video"]["video_id"]), *questions_after(incident, scene)):
             answer = client.get(url)
             if answer.status_code != 200:
                 continue  # the interface is told that there is none

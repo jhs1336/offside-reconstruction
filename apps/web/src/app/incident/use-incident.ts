@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { getBodies, type BodyApproach, type BodyPeople, type BodyStatus } from '../../bodies/bodies-api';
 import { getAutomaticStatus, getCalibration, warmUpAutomatic, type CalibrationRecord } from '../../calibration/calibration-api';
 import { getDetections, getDetectionStatus, placeByHand, resetRole, setRole, warmUpDetection, type DetectionRecord, type PersonRole } from '../../detection/detection-api';
-import { returnTo, setMeasuredBodies, type ReturnedAnswer } from '../../offside/offside-api';
+import { returnTo, setMeasuredBodies, type PastAnswer, type ReturnedAnswer } from '../../offside/offside-api';
 import { activeJobs, cancelJob, finished, projectOf, startDetection, startReconstruction, startRefresh, Stopped, type Job } from '../../projects/projects-api';
 import { useFinalScene } from '../../scene/use-final-scene';
 import { useSelection } from '../../selection/use-selection';
@@ -210,10 +210,10 @@ export function useIncident(id: string, onFound: () => Promise<unknown>) {
     await Promise.all([loadBodies(), reloadPeople()]);
   }, [id, onFound, loadBodies, reloadPeople]);
   /** Set everything by hand as it was for an earlier answer. */
-  const goBack = useCallback(async (number: number): Promise<ReturnedAnswer> => {
+  const goBack = useCallback(async (past: PastAnswer): Promise<ReturnedAnswer> => {
     setChanging(true);
     try {
-      const returned = await returnTo(id, number);
+      const returned = await returnTo(id, past);
       await readAgain();
       return returned;
     } finally {

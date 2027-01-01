@@ -7,14 +7,21 @@
  * A page that only waited goes on where it was: its request is sent again. One
  * that had something running, or changes that were not saved yet, is opened
  * afresh, as it shows things the new backend does not have.
+ *
+ * A finished incident that is only looked at needs none (`look.ts`). One is
+ * started for the first change, which is made as soon as it runs; and when it
+ * has ended with everything saved, the screen goes on with what is saved.
  */
 import { ApiError, type VideoSummary } from '../video/api';
 import { ask, askJson, fromBackend, NoBackend, pause, withJson } from './ask';
 import { askDoor, openDoor, type Standing } from './door';
+import { openLook, type Look } from './look';
+import { sameQuestion } from './same-question';
 import { fileOf, getKept } from './shelf';
 import { makeStore } from './store';
 import { sendFile } from './upload';
 import { sendVideo, videoFileOf } from './video-files';
+import { whyNot } from './words';
 
 export type Phase =
   /** None was needed yet. */
@@ -30,6 +37,12 @@ export type Phase =
 
 export interface BackendState {
   readonly phase: Phase;
+  /**
+   * What is on screen is `open` as it was saved, and no backend is asked.
+   * `waking`: one is being started for a change. `stuck`: there is none to be
+   * had, and why is in `phase`. `none`: a backend answers.
+   */
+  readonly look: 'none' | 'open' | 'waking' | 'stuck';
   /** It was there before: the page is still on screen. */
   readonly again: boolean;
   /** How much of what is being sent has arrived, 0 to 1. */
@@ -41,7 +54,7 @@ export interface BackendState {
   /** Work was lost with the last one: what was made after the last save. */
   readonly lostWork: boolean;
 }
-export const backend = makeStore<BackendState>({ phase: 'off', again: false, share: null, standing: null, error: null, round: 0, lostWork: false });
+export const backend = makeStore<BackendState>({ phase: 'off', look: 'none', again: false, share: null, standing: null, error: null, round: 0, lostWork: false });
 
 /** What the open screen is about: what a new backend has to be sent. */
 export interface Need {
@@ -52,11 +65,25 @@ let need: Need = {};
 /** The screen shows the video's frames: it cannot go on with a backend that has no video yet. */
 let framesShown = false;
 export const showFrames = (on: boolean): void => void (framesShown = on);
+/** Answers while nothing is changed. */
+let look: Look | null = null;
+/** The first one of this screen, whose pictures stay on it: they are the same, whoever answers. */
+let drawn: Look | null = null;
+/** Moved to when its backend had ended: the screen can show things that a saved incident does not have, as the video. */
+let movedToLook = false;
+/** The backend is known to have ended. */
+let ended = false;
 /** The screen that needed something is closed. */
 export function needNothing(): void {
   need = {};
   framesShown = false;
+  look = null;
+  drawn?.pictures.forEach((url) => URL.revokeObjectURL(url));
+  drawn = null;
+  if (backend.get().look !== 'none') backend.set({ look: 'none' });
 }
+/** Where a picture of the open screen really is. */
+export const lookUrl = (path: string): string => drawn?.pictures.get(sameQuestion(path)) ?? path;
 export const openIncident = (): string | null => need.incident ?? null;
 /** What the backend has. */
 const incidents = new Set<string>();
@@ -117,7 +144,7 @@ async function start(lost: boolean): Promise<void> {
   if (!standing.open) throw new Refused(standing);
   await waitUntilUp((standing.age_s ?? 0) > STARTED_BY_S ? LOST_AFTER_MS : PATIENCE_MS);
   generation += 1;
-  wentOn = false;
+  wentOn = ended = false;
   incidents.clear();
   jobs.clear();
   for (const i of await askJson<readonly { readonly id: string }[]>('/api/incidents')) incidents.add(i.id);
@@ -149,9 +176,13 @@ async function bringIncident(id: string): Promise<void> {
   const made = await askJson<{ readonly incident_id: string | null }>('/api/projects/import', { method: 'POST', body });
   if (made.incident_id !== id) throw new Error('The saved incident could not be opened under its own name.');
   incidents.add(id);
-  if (!entry.renamed) return;
-  const { id: project } = await askJson<{ readonly id: string }>('/api/projects', withJson('POST', { incident_id: id }));
-  await ask(`/api/projects/${project}`, withJson('PATCH', { name: entry.name }));
+  // What was set without a backend.
+  if (entry.renamed) {
+    const { id: project } = await askJson<{ readonly id: string }>('/api/projects', withJson('POST', { incident_id: id }));
+    await ask(`/api/projects/${project}`, withJson('PATCH', { name: entry.name }));
+  }
+  if (entry.own) await ask(`/api/incidents/${id}/workspace`, withJson('PATCH', entry.own));
+  if (entry.renamed || entry.own) listener({ kind: 'changed', incident: id });
 }
 /** Send it a video, unless it has that. */
 async function bringVideo(id: string): Promise<void> {
@@ -218,8 +249,61 @@ export function bring(what: Need, lost = false): Promise<void> {
     }
   });
 }
+/** Look at an incident as it was saved, if that can be done now. */
+async function lookAt(what: Need): Promise<boolean> {
+  // What a backend has and this browser has not is not to be missed.
+  if (what.incident === undefined || what.video !== undefined || jobs.size > 0 || hasUnsaved()) return false;
+  const found = await openLook(what.incident, drawn);
+  if (found === null) return false;
+  if (need !== what || hasUnsaved()) {
+    if (found.pictures !== drawn?.pictures) found.pictures.forEach((url) => URL.revokeObjectURL(url));
+    return false;
+  }
+  look = found;
+  drawn ??= found;
+  backend.set({ look: 'open' });
+  return true;
+}
+/** Have what a screen shows: an incident as it was saved, where it can be looked at like that, else a backend that has it. */
+export async function show(what: Need): Promise<void> {
+  need = what;
+  movedToLook = false;
+  // Of another screen.
+  if (['refused', 'failed'].includes(backend.get().phase)) backend.set({ phase: 'off' });
+  if (await lookAt(what)) return;
+  if (need !== what) return forNobody();
+  await bring(what, ended);
+  if (what.incident !== undefined) listener({ kind: 'opened', incident: what.incident });
+}
+let waking: Promise<void> | null = null;
+/** The backend is needed after all. What goes wrong is in `backend`, and thrown. */
+export function wake(): Promise<void> {
+  if (look === null) return Promise.resolve();
+  const [what, video] = [need, usedVideo];
+  waking ??= (async () => {
+    backend.set({ look: 'waking' });
+    try {
+      await bring(what, ended);
+      if (need !== what) return;
+      look = null;
+      backend.set({ look: 'none' });
+      if (video !== null) sendAgain(video);
+    } catch (err) {
+      if (err instanceof NotKept) fail(err);
+      if (need === what) backend.set({ look: 'stuck' });
+      throw err;
+    } finally {
+      waking = null;
+    }
+  })();
+  return waking;
+}
+/** Go on looking without one. */
+export const lookOn = (): void => backend.set({ look: 'open' });
+
 /** After something went wrong: from the beginning, for the same screen. */
 export function tryAgain(): void {
+  if (look !== null) return void wake().catch(() => undefined);
   backend.set({ phase: 'off', round: backend.get().round + 1 });
 }
 /** An incident has been brought in from a file: it is not saved here yet. */
@@ -265,8 +349,14 @@ async function isThere(): Promise<boolean> {
  */
 function bringBack(gone: boolean, failedWith: number, afresh = false): Promise<boolean> {
   return alone(async () => {
+    if (look !== null) return true;
     if (generation !== failedWith) return wentOn; // done already, for another request
     if (!gone && (await isThere())) return !afresh;
+    if (!afresh && !framesShown && (await lookAt(need))) {
+      movedToLook = ended = true;
+      backend.set({ phase: 'off' });
+      return true;
+    }
     const lostWork = jobs.size > 0 || hasUnsaved();
     const goOn = !afresh && !lostWork && !framesShown;
     backend.set({ again: true, lostWork });
@@ -297,11 +387,35 @@ const NEEDS_VIDEO = /^\/api\/(videos\/|projects\/[^/]+\/(tracking|refresh|moment
 /** Never: what the old screen still waits for is of no use to the new one. */
 const forNobody = () => new Promise<never>(() => {});
 
+/** From what is saved; null: a backend runs by now. */
+async function lookUp(at: Look, url: string, init?: RequestInit): Promise<Response | null> {
+  const answer = await at.answer(url, init);
+  if (init?.signal?.aborted) throw new DOMException('It was not wanted any more.', 'AbortError');
+  if (answer !== null) return answer;
+  const cannot = (why: string) => Response.json({ detail: why }, { status: 503 });
+  const { phase, standing } = backend.get();
+  // This is sent again by itself until it is saved: to be told once that there is no backend is enough.
+  if (phase === 'refused' && standing !== null && url.endsWith('/workspace')) return cannot(whyNot(standing).title);
+  console.debug('This needs the server:', init?.method ?? 'GET', url);
+  try {
+    await wake();
+  } catch (err) {
+    if (look !== at) return forNobody();
+    return cannot(err instanceof Refused ? whyNot(err.standing).title : err instanceof Error ? err.message : String(err));
+  }
+  return look === null ? null : forNobody(); // another screen is open
+}
+
 /** `fetch` for everything the interface asks of the backend. */
 export async function send(url: string, init?: RequestInit): Promise<Response> {
   for (let tries = 0; ; tries++) {
+    if (look !== null) {
+      const answer = await lookUp(look, url, init);
+      if (answer !== null) return answer;
+    }
     // While it is being brought back, everything waits.
     await working?.catch(() => undefined);
+    if (look !== null) continue;
     if (sendingVideo !== null && NEEDS_VIDEO.test(url)) await sendingVideo;
     const askedOf = generation;
     try {
@@ -319,7 +433,10 @@ export async function send(url: string, init?: RequestInit): Promise<Response> {
 
 /** A picture did not come. If that is for want of a backend, the screen is opened afresh with a new one: pictures do not try again. */
 export function pictureFailed(url: string): void {
-  if (url.startsWith('/api/')) lookAfterIt();
+  if (!url.startsWith('/api/')) return;
+  if (look === null) lookAfterIt();
+  // One of the video, which went with the backend.
+  else if (movedToLook) backend.set({ round: backend.get().round + 1 });
 }
 /** Bring the backend back if it is gone, and open the screen afresh. */
 export function lookAfterIt(): void {
@@ -332,9 +449,9 @@ export function lookAfterIt(): void {
 
 // --- what is learnt from the answers that go by ----------------------------------
 
-type Listener = (what: { readonly kind: 'changed' | 'finished'; readonly incident: string | null }) => void;
+type Listener = (what: { readonly kind: 'changed' | 'finished' | 'opened'; readonly incident: string | null }) => void;
 let listener: Listener = () => {};
-/** `changed`: something in the open incident is not as it was saved. `finished`: a job has made something. */
+/** `changed`: something in the open incident is not as it was saved. `finished`: a job has made something. `opened`: on a backend, as it is saved. */
 export const listen = (to: Listener): void => void (listener = to);
 
 /** These leave everything as it is. (Whoever is confirmed, renamed or placed is a change.) */
@@ -383,7 +500,8 @@ export function forgetBackend(): void {
   usedVideo = null;
   sendingVideo = null;
   working = null;
+  waking = null;
   generation = 0;
-  wentOn = false;
-  backend.set({ phase: 'off', again: false, share: null, standing: null, error: null, round: 0, lostWork: false });
+  wentOn = movedToLook = ended = false;
+  backend.set({ phase: 'off', look: 'none', again: false, share: null, standing: null, error: null, round: 0, lostWork: false });
 }

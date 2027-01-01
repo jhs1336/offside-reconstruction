@@ -5,6 +5,7 @@ import { go } from '../app/route';
 import { Alert, Button, Section, Working } from '../app/ui/controls';
 import { getVideo } from '../video/api';
 import type { IncidentRecord } from '../video/incidents-api';
+import { wake } from './backend';
 import { isDemo } from './demos';
 import { WEBSITE } from './on';
 import { saver, saveNow } from './saver';
@@ -64,6 +65,7 @@ export function VideoBack({ incident, wanted, onBack }: { readonly incident: Inc
     setError(null);
     setShare(0);
     try {
+      await wake();
       const sent = await sendVideo(chosen.file, chosen.name, setShare, signal);
       if (sent.id !== id) throw new Error(`This is another video than ${name}, or another copy of it.`);
       await getVideo(id);

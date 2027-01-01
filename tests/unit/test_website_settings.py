@@ -12,6 +12,7 @@ import pytest
 
 from backend import app_name
 from backend.api import uploads
+from backend.api.snapshot import same_question
 
 ROOT = Path(__file__).resolve().parents[2]
 WEBSITE = ROOT / "deploy" / "website"
@@ -49,11 +50,8 @@ def test_the_parts_the_interface_sends_are_taken() -> None:
     assert int(sent[1]) << 20 <= uploads.LARGEST_PART
 
 
-def test_demos_are_filed_the_way_the_interface_asks() -> None:
-    spec = importlib.util.spec_from_file_location("website_demos", WEBSITE / "demos.py")
-    demos = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(demos)
+def test_answers_are_filed_the_way_the_interface_asks() -> None:
     # The same cases as in apps/web/src/site/demos.test.ts.
-    assert demos.same_question("/api/x?b=2&a=1&t=9") == "/api/x?a=1&b=2"
-    assert demos.same_question("/api/x?v=1") == "/api/x"
-    assert demos.same_question("/api/x") == "/api/x"
+    assert same_question("/api/x?b=2&a=1&t=9") == "/api/x?a=1&b=2"
+    assert same_question("/api/x?v=1") == "/api/x"
+    assert same_question("/api/x") == "/api/x"

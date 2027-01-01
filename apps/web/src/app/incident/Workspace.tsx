@@ -4,7 +4,7 @@ import type { BodyApproach } from '../../bodies/bodies-api';
 import { isDemo } from '../../site/demos';
 import { DemoNote, SavedNote, SaveProblem, VideoBack } from '../../site/in-workspace';
 import { WEBSITE } from '../../site/on';
-import { deleteHere } from '../../site/saver';
+import { deleteHere, renameHere } from '../../site/saver';
 import { updateAnnotations, createIncident } from '../../video/incidents-api';
 import { deleteIncident, projectName, renameIncident } from '../../projects/projects-api';
 import { clock, fileSize, messageOf, videoName } from '../format';
@@ -240,7 +240,7 @@ export function Workspace({ id, step, onAgain }: { readonly id: string; readonly
     if (naming === null) return;
     setNaming(null);
     if (naming.trim() === (called ?? '')) return;
-    renameIncident(id, naming).then((now) => {
+    (WEBSITE ? renameHere(id, naming) : renameIncident(id, naming)).then((now) => {
       setCalled(now);
       setError(null);
     }, (err: unknown) => setError(messageOf(err)));

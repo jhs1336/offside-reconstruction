@@ -61,11 +61,23 @@ Add `--may-be-shown` when the footage may be made public. Without it the demos w
 
 ## Sessions
 
-- **When one starts:** when a visitor has chosen a file, or opens an incident that is saved in their browser. Looking round and the demos start nothing.
+- **When one starts:** when a visitor has chosen a file, opens an incident that is not finished, or changes one that is. Looking round, the demos and looking at a finished incident start nothing ([below](#looking-without-a-server)).
 - **Whose it is:** each session has a container to itself. The Worker keeps its token in a cookie that only the Worker can read. Modal answers nobody without one, not even the browser's own question whether it may ask (a 401 to the preflight), so pages on another address could not use it directly.
 - **When it ends:** after 2 minutes without a request, 15 seconds after the page is closed, or when the visitor's time for the day is used up. While somebody goes through a video, the page keeps it.
 - **What is left:** nothing. The container of a session that has ended can be given to the next one, so `serve.py` ends the backend then, deletes what it made and starts another.
 - **A container can be lost at any time:** Modal takes GPU machines back now and then, and every request gets a 502. The page then starts a new session and sends the saved incident again. What was made after the last save is made again; the visitor is told.
+
+## Looking without a server
+
+A finished incident that is saved in the browser opens from there, also when the credit or the visitor's time is used up.
+
+- **What is saved for it:** what the backend answers to everything the interface asks (`GET /api/projects/{id}/snapshot`, [`snapshot.py`](../../backend/api/snapshot.py)). It is fetched after each save of a finished incident. It is 0.2 to 1.7 MB: the bodies and the frame are taken from the saved project.
+- **It always belongs to the save:** it says which files it was made of, by checksum, and is only kept when the saved project has exactly those.
+- **The first change starts a server,** which is sent the incident, and the change is then made. Names, steps and the project's name need none: they are noted in the browser, and the server is told later.
+- **When a server ends** and everything is saved, the open incident goes on like this, instead of starting another one.
+- **After a change to the backend's code** (any `.py` in `backend/`), what was saved for it before is not used any more, as the answers could be different. Each incident then needs a server once, the next time it is opened.
+
+An incident counts as finished when it has an answer and bodies that are not out of date. Others open on a server, as they have something made at once.
 
 ## Limits
 

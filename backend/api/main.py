@@ -60,6 +60,7 @@ from .projects import router as projects_router
 from .report import router as report_router
 from .scene import router as scene_router
 from .selection import router as selection_router
+from .snapshot import router as snapshot_router
 from .stage_cache import StageCache
 from .teams import router as teams_router
 from .track_corrections import router as track_corrections_router
@@ -193,7 +194,7 @@ async def _services(app: FastAPI, folders: Folders) -> AsyncIterator[None]:
 
 
 ROUTERS = (
-    features_router, projects_router, jobs_router, cache_router, uploads_router, videos_router, incidents_router,
+    features_router, projects_router, snapshot_router, jobs_router, cache_router, uploads_router, videos_router, incidents_router,
     calibration_router, field_settings_router, camera_tracking_router, detection_router, player_tracking_router,
     ball_tracking_router, track_corrections_router, teams_router, ground_positions_router, pose_landmarks_router,
     selection_router, confirmations_router, bodies_router, pass_scan_router, world_router, scene_router,

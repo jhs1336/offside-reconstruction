@@ -5,13 +5,14 @@ import { putBetween } from '../api-url';
 import { FeaturesContext } from '../app/features';
 import offers from './offers.json';
 import { requestJson } from '../video/api';
-import { backend, bring, forgetBackend, needNothing, pictureFailed, send, showFrames } from './backend';
+import { backend, bring, forgetBackend, needNothing, pictureFailed, send, show, showFrames } from './backend';
 import { bringIn } from './bring-in';
 import { ChooseFile } from './ChooseFile';
 import type { Standing } from './door';
 import { Gate } from './Gate';
-import { deleteHere, isUnsaved, saver, saveNow, startSaving } from './saver';
-import type { Kept, KeptVideo } from './shelf';
+import type { Look } from './look';
+import { deleteHere, isUnsaved, renameHere, savedFile, saver, saveNow, startSaving } from './saver';
+import type { Kept, KeptLook, KeptVideo, Own } from './shelf';
 import { SiteLibrary } from './SiteLibrary';
 import { sendFile } from './upload';
 import { sendVideo } from './video-files';
@@ -19,7 +20,7 @@ import { sendVideo } from './video-files';
 vi.mock('./on', () => ({ WEBSITE: true }));
 
 /** What this browser has saved: the real one needs a database that jsdom does not have. */
-const shelf = vi.hoisted(() => ({ kept: new Map<string, Kept>(), files: new Map<string, Blob>(), videos: new Map<string, { name: string; file: Blob }>(), full: false }));
+const shelf = vi.hoisted(() => ({ kept: new Map<string, Kept>(), files: new Map<string, Blob>(), videos: new Map<string, { name: string; file: Blob }>(), looks: new Map<string, KeptLook>(), full: false }));
 vi.mock('./shelf', () => ({
   listKept: async () => [...shelf.kept.values()],
   getKept: async (id: string) => shelf.kept.get(id),
@@ -31,6 +32,10 @@ vi.mock('./shelf', () => ({
   },
   renameKept: async (id: string, name: string | null) => void shelf.kept.set(id, { ...shelf.kept.get(id)!, name, renamed: true }),
   removeKept: async (id: string) => { shelf.kept.delete(id); shelf.files.delete(id); },
+  getLook: async (id: string) => shelf.looks.get(id),
+  putLook: async (id: string, look: KeptLook) => void shelf.looks.set(id, look),
+  removeLook: async (id: string) => void shelf.looks.delete(id),
+  noteOwn: async (id: string, own: Own) => void shelf.kept.set(id, { ...shelf.kept.get(id)!, own }),
   removeEverything: async () => { shelf.kept.clear(); shelf.files.clear(); shelf.videos.clear(); },
   listVideos: async () => [...shelf.videos].map(([id, v]): KeptVideo => ({ id, name: v.name, bytes: v.file.size, saved_at: '' })),
   getVideoFile: async (id: string) => shelf.videos.get(id) ?? null,
@@ -38,6 +43,22 @@ vi.mock('./shelf', () => ({
   removeVideos: async (ids: readonly string[]) => ids.forEach((id) => shelf.videos.delete(id)),
   isFull: (err: unknown) => err instanceof DOMException && err.name === 'QuotaExceededError',
   askToStay: async () => {},
+}));
+
+/** What is saved to look at, without the zips it is really in (look.test.ts). */
+const snapshots = vi.hoisted(() => ({ same: true }));
+vi.mock('./look', () => ({
+  ANSWERS_OF: 'this',
+  snapshotOf: async () => ({}),
+  belongsTo: async () => snapshots.same,
+  openLook: async (id: string): Promise<Look | null> => {
+    if (shelf.looks.get(id)?.of !== shelf.kept.get(id)?.saved_at || !shelf.looks.has(id)) return null;
+    return {
+      id,
+      pictures: new Map(),
+      answer: async (url, init) => ((init?.method ?? 'GET') === 'GET' && !url.includes('/world') ? Response.json({ saved: true }) : null),
+    };
+  },
 }));
 
 const A = `inc_${'a'.repeat(32)}`;
@@ -85,7 +106,8 @@ async function world(url: string, init: RequestInit = {}): Promise<Response> {
     return answer({ received: s.uploads.get(upload[1]!) });
   }
   if (path === '/api/incidents' && method === 'GET') return answer([...s.incidents].map(([id, i]) => ({ id, name: i.name, decision: null })));
-  if (path === '/api/scenes') return answer([]);
+  if (path === '/api/scenes') return answer([...s.incidents.keys()].map((id) => ({ id, calibration: true, detections: true, bodies: ['hybrid'] })));
+  if (path.endsWith('/snapshot')) return answer('the answers');
   if (path === '/api/projects/import') {
     const id = s.incidents.has(A) || s.trash.has(A) ? `inc_${'c'.repeat(32)}` : A;
     s.incidents.set(id, { name: null, from: 'import' });
@@ -111,8 +133,9 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 20 });
   [server, ended, asked, starts, instead] = [null, false, [], [], new Map()];
   standing = { open: true, why: null, again: null, left: 2, a_day: 2, running: false, age_s: 1, idle_s: 120 };
-  [shelf.kept, shelf.files, shelf.videos].forEach((m) => m.clear());
+  [shelf.kept, shelf.files, shelf.videos, shelf.looks].forEach((m) => m.clear());
   shelf.full = false;
+  snapshots.same = true;
   vi.stubGlobal('fetch', vi.fn(world));
   URL.createObjectURL = () => 'blob:x';
   URL.revokeObjectURL = () => {};
@@ -368,6 +391,157 @@ describe('saving', () => {
     await vi.advanceTimersByTimeAsync(6000);
     expect(shelf.kept.size).toBe(0);
     expect(server!.incidents.has(A)).toBe(false);
+  });
+});
+
+describe('a finished incident that is saved', () => {
+  const saveFinished = () => {
+    saveOne();
+    shelf.looks.set(A, { of: kept(A).saved_at, version: 'this', file: new Blob(['answers']) });
+  };
+  const change = () => requestJson(`/api/incidents/${A}/verdict`, { method: 'PUT', body: '{}' });
+  const read = () => requestJson(`/api/incidents/${A}`);
+  const open = async () => {
+    render(<Gate need={{ incident: A }}>The incident</Gate>);
+    await screen.findByText('The incident');
+  };
+  it('is looked at without a backend, also when there is none to be had', async () => {
+    standing = { ...standing, open: false, why: 'credit', again: '2027-02-01T00:00:00.000Z' };
+    saveFinished();
+    await open();
+    await expect(read()).resolves.toEqual({ saved: true });
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(asked).toEqual([]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('has one started for the first change, once, which is made then on the same screen', async () => {
+    saveFinished();
+    await open();
+    await act(async () => { await Promise.all([expect(change()).resolves.toEqual({ ok: true }), expect(change()).resolves.toEqual({ ok: true })]); });
+    expect(starts).toEqual(['/door/start']);
+    expect(count(/import/)).toBe(1);
+    expect(backend.get()).toMatchObject({ phase: 'ready', look: 'none', round: 0 });
+    // From here on, a backend answers: it knows of the change.
+    await expect(read()).resolves.toMatchObject({ id: A });
+    expect(isUnsaved()).toBe(true);
+  });
+  it('asks a backend for what is not saved', async () => {
+    saveFinished();
+    await open();
+    await act(async () => { await expect(requestJson(`/api/incidents/${A}/world`)).resolves.toEqual({ ok: true }); });
+    expect(starts).toHaveLength(1);
+  });
+  it('can be looked at further when a change has no backend, and says why', async () => {
+    standing = { ...standing, open: false, why: 'time', again: '2027-01-02T00:00:00.000Z' };
+    saveFinished();
+    await open();
+    await act(async () => { await expect(change()).rejects.toThrow('You have used your time for today'); });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await expect(read()).resolves.toEqual({ saved: true });
+    // What is sent again by itself does not bring that back every few seconds.
+    await expect(requestJson(`/api/incidents/${A}/workspace`, { method: 'PATCH', body: '{"moment_kept":true}' })).rejects.toThrow('You have used your time for today');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(starts).toHaveLength(1);
+    // Another change does, and is made when there is one again.
+    standing = { ...standing, open: true, why: null };
+    await act(async () => { await expect(change()).resolves.toEqual({ ok: true }); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('is looked at as it was saved once its backend has ended, and has another for the next change', async () => {
+    saveOne();
+    await open();
+    await change();
+    await saveNow();
+    await waitFor(() => expect(shelf.looks.get(A)?.of).toBe(shelf.kept.get(A)!.saved_at));
+    lose(true);
+    await act(async () => { await expect(read()).resolves.toEqual({ saved: true }); });
+    expect(starts).toHaveLength(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => { await expect(change()).resolves.toEqual({ ok: true }); });
+    expect(starts).toEqual(['/door/start', '/door/start?lost']);
+    expect(server!.incidents.has(A)).toBe(true);
+    expect(backend.get().round).toBe(0);
+  });
+  it('is not looked at while a change to it is not saved, or something is being made', async () => {
+    saveFinished();
+    await bring({ incident: A });
+    await change();
+    await show({ incident: A });
+    expect(backend.get().look).toBe('none');
+    await saveNow();
+    server!.jobs.set('job_1', 'running');
+    await requestJson('/api/jobs/job_1');
+    await show({ incident: A });
+    expect(backend.get().look).toBe('none');
+    server!.jobs.set('job_1', 'done');
+    await requestJson('/api/jobs/job_1');
+    await waitFor(() => expect(isUnsaved()).toBe(true)); // what it made
+    await saveNow();
+    await waitFor(() => expect(shelf.looks.get(A)?.of).toBe(shelf.kept.get(A)!.saved_at));
+    await show({ incident: A });
+    expect(backend.get().look).toBe('open');
+  });
+  it('that is closed before it is open starts nothing', async () => {
+    saveOne();
+    const { unmount } = render(<Gate need={{ incident: A }}>The incident</Gate>);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(asked).toEqual([]);
+  });
+  it('is renamed here, and a backend is told that and the names given when there is one', async () => {
+    saveFinished();
+    await open();
+    expect(await renameHere(A, ' Semi-final ')).toBe('Semi-final');
+    shelf.kept.set(A, { ...shelf.kept.get(A)!, own: { names: { det_001: 'Nine' } } });
+    expect(asked).toEqual([]);
+    expect(await savedFile(A)).toBeNull(); // the file does not have it
+    await act(async () => { await change(); });
+    expect(server!.incidents.get(A)!.name).toBe('Semi-final');
+    expect(asked).toContain(`PATCH /api/incidents/${A}/workspace`);
+    await saveNow();
+    expect(shelf.kept.get(A)).not.toHaveProperty('own');
+    expect(await savedFile(A)).toBe(shelf.files.get(A));
+  });
+});
+
+describe('what is needed to look at an incident', () => {
+  it('is saved after the incident, and only when it is about what was saved', async () => {
+    saveOne();
+    await bring({ incident: A });
+    snapshots.same = false;
+    await requestJson(`/api/incidents/${A}/verdict`, { method: 'PUT', body: '{}' });
+    await saveNow();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(count(/snapshot/)).toBe(1);
+    expect(shelf.looks.size).toBe(0);
+    snapshots.same = true;
+    await requestJson(`/api/incidents/${A}/verdict`, { method: 'PUT', body: '{}' });
+    await saveNow();
+    await waitFor(() => expect(shelf.looks.get(A)).toMatchObject({ of: shelf.kept.get(A)!.saved_at, version: 'this' }));
+  });
+  it('is made when an incident is opened that was saved without it, once', async () => {
+    saveOne();
+    await show({ incident: A });
+    await vi.advanceTimersByTimeAsync(6000);
+    await waitFor(() => expect(shelf.looks.has(A)).toBe(true));
+    expect(count(/export/)).toBe(0);
+    needNothing();
+    await show({ incident: A });
+    expect(backend.get().look).toBe('open');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(count(/snapshot/)).toBe(1);
+  });
+  it('goes when the incident is not finished any more', async () => {
+    saveOne();
+    shelf.looks.set(A, { of: 'before', version: 'this', file: new Blob(['answers']) });
+    await bring({ incident: A });
+    instead.set(`GET /api/projects/prj_${A}/snapshot`, () => answer({ detail: 'It is not finished.' }, 409));
+    await requestJson(`/api/incidents/${A}/verdict`, { method: 'PUT', body: '{}' });
+    await saveNow();
+    await waitFor(() => expect(shelf.looks.size).toBe(0));
+    expect(saver.get().state).toBe('saved');
   });
 });
 

@@ -297,9 +297,9 @@ export interface ReturnedAnswer {
   readonly changed: readonly ('pitch' | 'people' | 'teams' | 'selection')[];
   readonly lost: number;
 }
-/** Set everything by hand as it was for an earlier answer. The one there is now stays among them. */
-export const returnTo = (incidentId: string, number: number) =>
-  requestJson<ReturnedAnswer>(`/api/incidents/${encodeURIComponent(incidentId)}/offside/history/${number}/return`, { method: 'POST' });
+/** Set everything by hand as it was for an earlier answer. The one there is now stays among them. Its number is another one on another backend: when it was given is not. */
+export const returnTo = (incidentId: string, { number, made_at }: Pick<PastAnswer, 'number' | 'made_at'>) =>
+  requestJson<ReturnedAnswer>(`/api/incidents/${encodeURIComponent(incidentId)}/offside/history/${number}/return?made_at=${encodeURIComponent(made_at)}`, { method: 'POST' });
 
 /** Every answer the incident has had, the newest first. */
 export const getHistory = (incidentId: string, signal?: AbortSignal) =>

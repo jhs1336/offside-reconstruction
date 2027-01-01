@@ -62,6 +62,9 @@ frames (``backend.vision.world.ball``).
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -744,7 +747,34 @@ def _receiver(ctx: Context, selection: OffsideSelection) -> ReceiverSuggestion |
     return from_the_scan(ctx.candidate, selection, out, {k: p.box for k, p in added.items()}, lambda key: _can_receive(selection, key))
 
 
+#: While nothing is saved (``nothing_changes``): the selections worked out so far.
+_MADE: ContextVar[dict[tuple, SelectionStatus] | None] = ContextVar("selections made", default=None)
+
+
+@contextmanager
+def nothing_changes() -> Iterator[None]:
+    """Work each selection out once, for whoever asks many things of the same
+    records (``snapshot``) and sees to it that those stay as they are: half a
+    second for each thing asked, most of it for the ball's path."""
+    before = _MADE.set({})
+    try:
+        yield
+    finally:
+        _MADE.reset(before)
+
+
 def _status(ctx: Context) -> SelectionStatus:
+    made = _MADE.get()
+    if made is None:
+        return _worked_out(ctx)
+    # All of a context is read from the records, but for the corrections: others can be tried on it.
+    key = (ctx.incident_id, ctx.record.model_dump_json(), ctx.stored, ctx.lost)
+    if key not in made:
+        made[key] = _worked_out(ctx)
+    return made[key]
+
+
+def _worked_out(ctx: Context) -> SelectionStatus:
     people, warnings = _scene_people(ctx)
     warnings += ctx.track_warnings
     if ctx.teams is None and ctx.people:

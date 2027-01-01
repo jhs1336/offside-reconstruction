@@ -4,15 +4,18 @@
  * take most of a minute. The backend leaves out what is still the same
  * (`have` of `/export`), and that is taken from the save there was. Only what
  * is copied is looked at: entries are copied byte for byte, and what has to
- * be known of them is in the list at the end of each zip.
+ * be known of them is in the list at the end of each zip. `contentOf` unpacks
+ * a single one.
  */
-interface Entry {
+export interface Entry {
   readonly name: string;
   readonly crc: number;
   /** Its bytes in the file: its own header, its data and what comes after it. */
   readonly from: number;
   readonly to: number;
+  /** As it is in the file: packed, unless it is `plain`. */
   readonly size: number;
+  readonly plain: boolean;
   /** Its line in the list at the end. */
   readonly line: Uint8Array;
 }
@@ -38,6 +41,7 @@ export async function entriesOf(zip: Blob): Promise<Entry[]> {
       name: new TextDecoder().decode(new Uint8Array(list, at + 46, view.getUint16(at + 28, true))),
       crc: view.getUint32(at + 16, true),
       size: view.getUint32(at + 20, true),
+      plain: view.getUint16(at + 10, true) === 0,
       from: view.getUint32(at + 42, true),
       line: new Uint8Array(list, at, size),
     });
@@ -46,6 +50,14 @@ export async function entriesOf(zip: Blob): Promise<Entry[]> {
   // One entry ends where the next one starts.
   const starts = [...found.map((e) => e.from), start].sort((a, b) => a - b);
   return found.map((e) => ({ ...e, to: starts[starts.indexOf(e.from) + 1]! }));
+}
+
+/** What is in an entry, unpacked. */
+export async function contentOf(zip: Blob, e: Entry): Promise<Blob> {
+  const own = new DataView(await zip.slice(e.from, e.from + 30).arrayBuffer());
+  const start = e.from + 30 + own.getUint16(26, true) + own.getUint16(28, true);
+  const data = zip.slice(start, start + e.size);
+  return e.plain ? data : new Response(data.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
 }
 
 /** `newer` with these entries of `older` added. */
@@ -77,6 +89,6 @@ export async function joinZips(newer: Blob, older: Blob, names: readonly string[
 
 /** Entries that are worth not fetching again. */
 const LARGE = 100_000;
-/** What to say one has, for the backend to leave out: its larger entries, by name and checksum. */
-export const inHand = async (zip: Blob): Promise<string[]> =>
-  (await entriesOf(zip)).filter((e) => e.size > LARGE && e.name.startsWith('incident/')).map((e) => `${e.name}~${e.crc.toString(16)}`);
+/** What to say one has, for the backend to leave out: the larger entries of a folder, by name, and `sum`: with their checksum. */
+export const largeOf = async (zip: Blob, folder: string, sum = false): Promise<string[]> =>
+  (await entriesOf(zip)).filter((e) => e.size > LARGE && e.name.startsWith(folder)).map((e) => (sum ? `${e.name}~${e.crc.toString(16)}` : e.name));

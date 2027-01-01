@@ -169,7 +169,7 @@ function answer(method: string, url: string, body: { parts?: string[] } = {}): [
     return [200, deleted[0]];
   }
   if (at.startsWith('/api/projects/deleted/')) return [200, (deleted = [])];
-  if (at === '~/offside/history/1/return') {
+  if (at.startsWith('~/offside/history/1/return')) {
     have.offside = offsideStatus();
     pitchAt = 'c2';
     return [200, { changed: ['pitch', 'selection'], lost: 1 }];
@@ -1208,7 +1208,7 @@ describe('what it had before', () => {
     have.stages = { bodies: { state: 'outdated' } };
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
-    await waitFor(() => expect(calls).toContain('POST ~/offside/history/1/return'));
+    await waitFor(() => expect(calls).toContain(`POST ~/offside/history/1/return?made_at=${encodeURIComponent('2026-12-20T10:00:00Z')}`));
     await waitFor(() => expect(calls).toContain('POST ^/reconstruction'));
     await waitFor(() => expect(right()).toHaveTextContent('1 correction could not be put back'));
   });

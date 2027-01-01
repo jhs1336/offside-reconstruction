@@ -242,6 +242,7 @@ A project is one video and the one moment of it that is analysed. Its routes go 
 | `PATCH /api/projects/{id}` | Rename it: `{"name": ...}`; `null` goes back to its video and time |
 | `GET /api/projects/deleted` | Those in the trash. `POST .../deleted/{entry}/restore` puts one back, `DELETE .../deleted/{entry}` deletes it for good |
 | `GET /api/projects/{id}/export` | All of it as one file; `?video=true` puts its video in too |
+| `GET /api/projects/{id}/snapshot` | The answers to everything the interface asks of a finished incident, as one file: what the website saves to show it without a backend (409: not finished) |
 | `PUT /api/uploads/{id}?offset=N` | Send a file in parts, under an ID you make up. `POST /api/uploads/{id}/video` then opens it as a video, and the next line takes it as a project |
 | `POST /api/projects/import` | A form with `file`, or the ID of an `upload`: bring one in. One that is here already comes in beside it, as a copy |
 | `GET /api/jobs` | The jobs that have run, the newest first, also from before a restart; `?incident_id=` for one incident's, `&active=true` for those that still run or wait |

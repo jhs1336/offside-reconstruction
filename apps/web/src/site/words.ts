@@ -8,12 +8,12 @@ export function whyNot({ why, again }: Pick<Standing, 'why' | 'again'>): { reado
   const known: Readonly<Record<Why, { title: string; text: string; retry: boolean }>> = {
     credit: {
       title: 'The website has used its graphics time for this month',
-      text: `It is free, and runs on a free allowance. It works again ${again ? `from ${dayText(again)}` : 'next month'}. Until then you can look at the demos, or use the app for Windows, which has no limits.`,
+      text: `It is free, and runs on a free allowance. It works again ${again ? `from ${dayText(again)}` : 'next month'}. Until then you can look at your finished incidents and the demos, or use the app for Windows, which has no limits.`,
       retry: false,
     },
     time: {
       title: 'You have used your time for today',
-      text: `You can go on ${again ? `after ${whenText(again)}` : 'tomorrow'}. What you made is saved in this browser. The app for Windows has no limits.`,
+      text: `You can go on ${again ? `after ${whenText(again)}` : 'tomorrow'}. What you made is saved in this browser, and your finished incidents still open to look at. The app for Windows has no limits.`,
       retry: false,
     },
     busy: { title: 'Every place is taken', text: 'The website works for a few people at a time. Try again in some minutes.', retry: true },

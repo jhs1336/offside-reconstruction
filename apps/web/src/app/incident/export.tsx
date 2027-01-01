@@ -6,6 +6,7 @@ import { makeReport } from '../../offside/verdict-api';
 import { exportUrl, projectOf } from '../../projects/projects-api';
 import { BALL_KEY } from '../../selection/selection';
 import { WEBSITE } from '../../site/on';
+import { savedFile } from '../../site/saver';
 import { incidentFrameUrl } from '../../video/incidents-api';
 import { finalSceneUrl } from '../../world/scene-api';
 import { badgeOf } from '../people';
@@ -100,6 +101,8 @@ export async function saveReport(work: Work, about: string, scene: HTMLCanvasEle
 /** The whole project as one file, to keep or to open on another computer. */
 export async function saveProject(work: Work, video: boolean, name: string): Promise<void> {
   await work.saveNow();
+  const saved = WEBSITE && !video ? await savedFile(work.id) : null;
+  if (saved !== null) return saveBlob(saved, `${name}.offside.zip`);
   await downloadFrom(exportUrl(await projectOf(work.id), video), WEBSITE ? `${name}.offside.zip` : '');
 }
 /** On the website it is fetched here, so that a server that has stopped is started again first. */

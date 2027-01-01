@@ -1,14 +1,23 @@
 /**
  * What is saved in this browser: each incident as the file that Export makes,
- * a small entry of it for the list, and the videos, where there is room. The
- * entries are apart from the files, so that the list reads none of those.
+ * a small entry of it for the list, what is needed to look at it without a
+ * backend (`look.ts`), and the videos, where there is room. The entries are
+ * apart from the files, so that the list reads none of those.
  */
+/** What the user set without a backend: a part of the workspace, as that is sent (`app/incident/use-workspace.ts`). */
+export interface Own {
+  readonly names?: Readonly<Record<string, string>>;
+  readonly confirmed?: number;
+  readonly flights?: readonly string[];
+}
 export interface Kept {
   readonly id: string;
   /** What the user called it (null: nothing). */
   readonly name: string | null;
   /** Renamed in the list: its file still has the old name. */
   readonly renamed?: boolean;
+  /** Set while there was no backend: not in its file yet. */
+  readonly own?: Own;
   readonly file_name: string;
   readonly time_s: number;
   readonly note: string;
@@ -27,15 +36,25 @@ export interface KeptVideo {
   readonly saved_at: string;
 }
 
-const STORES = ['incidents', 'files', 'videos', 'video-files'] as const;
+/** What a backend would answer about a finished incident (backend/api/snapshot.py). */
+export interface KeptLook {
+  /** `saved_at` of the save it belongs to: with any other, it is out of date. */
+  readonly of: string;
+  /** Of the code that gave the answers. */
+  readonly version: string;
+  readonly file: Blob;
+}
+
+const STORES = ['incidents', 'files', 'looks', 'videos', 'video-files'] as const;
 type StoreName = (typeof STORES)[number];
 
 let opened: Promise<IDBDatabase> | null = null;
 function open(): Promise<IDBDatabase> {
   opened ??= new Promise<IDBDatabase>((done, fail) => {
-    const request = indexedDB.open('offside', 1);
+    const request = indexedDB.open('offside', 2);
     request.onupgradeneeded = () => {
-      for (const name of STORES) request.result.createObjectStore(name);
+      const there = request.result.objectStoreNames;
+      for (const name of STORES) if (!there.contains(name)) request.result.createObjectStore(name);
     };
     request.onsuccess = () => {
       // Another page has a newer version of this: make way for it.
@@ -87,10 +106,25 @@ export const putKept = (entry: Kept, file: Blob): Promise<void> => write((store)
   store('incidents').put(entry, entry.id);
   store('files').put(file, entry.id);
 });
-export async function renameKept(id: string, name: string | null): Promise<void> {
-  const entry = await getKept(id);
-  if (entry) await write((store) => void store('incidents').put({ ...entry, name, renamed: true }, id));
-}
+/** Change its entry, if it is still there. Null: leave it as it is. */
+const changeKept = (id: string, by: (entry: Kept, store: (name: StoreName) => IDBObjectStore) => Kept | null): Promise<void> => write((store) => {
+  const there = store('incidents').get(id) as IDBRequest<Kept | undefined>;
+  there.onsuccess = () => {
+    const after = there.result && by(there.result, store);
+    if (after) store('incidents').put(after, id);
+  };
+});
+export const renameKept = (id: string, name: string | null): Promise<void> => changeKept(id, (entry) => ({ ...entry, name, renamed: true }));
+export const noteOwn = (id: string, own: Own): Promise<void> => changeKept(id, (entry) => ({ ...entry, own: { ...entry.own, ...own, names: { ...entry.own?.names, ...own.names } } }));
+
+export const getLook = (id: string): Promise<KeptLook | undefined> => read('looks', (s) => s.get(id));
+/** `fileBytes`: how large the incident's file is. Nothing happens when it was saved again meanwhile. */
+export const putLook = (id: string, look: KeptLook, fileBytes: number): Promise<void> => changeKept(id, (entry, store) => {
+  if (entry.saved_at !== look.of) return null;
+  store('looks').put(look, id);
+  return { ...entry, bytes: fileBytes + look.file.size };
+});
+export const removeLook = (id: string): Promise<void> => write((store) => void store('looks').delete(id));
 /** With its video, unless another incident is from it. */
 export async function removeKept(id: string): Promise<void> {
   const all = await listKept();
@@ -99,6 +133,7 @@ export async function removeKept(id: string): Promise<void> {
   await write((store) => {
     store('incidents').delete(id);
     store('files').delete(id);
+    store('looks').delete(id);
     if (video === undefined || shared) return;
     store('videos').delete(video);
     store('video-files').delete(video);

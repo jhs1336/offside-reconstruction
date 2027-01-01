@@ -19,7 +19,9 @@ answer they leave stays in the list, and can be gone back to in turn.
 ``GET /api/incidents/{id}/offside/history`` gives them, the newest first, and
 ``.../history/{number}`` one of them in full; ``POST .../history/{number}/return``
 goes back to one. They are in the project database (``answer_history``), the
-newest ``KEEP`` of each incident.
+newest ``KEEP`` of each incident. Every database numbers them itself: a page
+that has gone on with another backend, as the website's do, says with
+``?made_at=`` which one it means.
 """
 
 from __future__ import annotations
@@ -305,6 +307,12 @@ class AnswerHistory:
                 corrected="unknown" if then is None or now is None else "other" if differing(then, now) else "same"))
         return out
 
+    def number_of(self, incident_id: str, made_at: datetime) -> int | None:
+        """The number of the answer given then, which is the same wherever its project is."""
+        rows = self.database.rows("SELECT number FROM answer_history WHERE incident_id = ? AND made_at = ?",
+                                  (incident_id, made_at.isoformat()))
+        return rows[0]["number"] if rows else None
+
     def corrections(self, incident_id: str, number: int) -> tuple[datetime, SavedCorrections | None] | None:
         """When an answer was given, and what was set by hand for it."""
         rows = self.database.rows("SELECT made_at, corrections FROM answer_history WHERE incident_id = ? AND "
@@ -384,19 +392,22 @@ def _unknown_answer() -> HTTPException:
 
 
 @router.post("/api/incidents/{incident_id}/offside/history/{number}/return")
-def go_back(incident_id: str, number: int, request: Request) -> ReturnedAnswer:
+def go_back(incident_id: str, number: int, request: Request, made_at: datetime | None = None) -> ReturnedAnswer:
     """Set everything by hand as it was for an earlier answer. The one there
     is now is written down first, so that nothing is lost. What rests on a
-    part that changed (the pitch, someone's kind) is then out of date."""
+    part that changed (the pitch, someone's kind) is then out of date.
+    ``made_at``: when it was given, which counts instead of its number."""
     from . import answers
     from .jobs import is_left_alone
 
     app = request.app
     history: AnswerHistory = app.state.answer_history
-    found = history.corrections(incident_id, number)
+    if made_at is not None:
+        number = history.number_of(incident_id, made_at)
+    found = history.corrections(incident_id, number) if number is not None else None
     if found is None:
         raise _unknown_answer()
-    made_at, then = found
+    given_at, then = found
     if then is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "This answer is from before your corrections were kept with "
                                                       "it, so they cannot be put back.")
@@ -406,5 +417,5 @@ def go_back(incident_id: str, number: int, request: Request) -> ReturnedAnswer:
     answers.write_down(app, incident_id)
     changed, lost = put_back(request, incident_id, then)
     if changed:
-        history.leave(incident_id, made_at)
+        history.leave(incident_id, given_at)
     return ReturnedAnswer(changed=changed, lost=lost)

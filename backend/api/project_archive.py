@@ -105,16 +105,18 @@ class _Pipe:
 
     def __init__(self) -> None:
         self._parts: list[bytes] = []
+        self.size = 0
 
     def write(self, data) -> int:
         self._parts.append(bytes(data))
+        self.size += len(data)
         return len(data)
 
     def flush(self) -> None:
         pass
 
     def take(self) -> bytes:
-        parts, self._parts = self._parts, []
+        parts, self._parts, self.size = self._parts, [], 0
         return b"".join(parts)
 
 
@@ -140,35 +142,47 @@ def unchanged(state, project: ProjectRecord, have: Mapping[str, int]) -> list[st
     return same
 
 
+def entries(state, project: ProjectRecord, without: Collection[str] = ()) -> Iterator[tuple[str, bytes]]:
+    """Everything in the file but ``MANIFEST`` and the video, by name."""
+    if project.incident_id is not None:
+        store: IncidentStore = state.incident_store
+        for file in dev_files.list_files(store, project.incident_id):
+            name = f"incident/{file.name}"
+            if name not in without and (data := _read(store, project.incident_id, file.name)) is not None:
+                yield name, data
+    if project.video is not None:
+        videos, video_id = state.video_store, project.video.video_id
+        settings = videos.get_field_settings(video_id)
+        if settings != FieldSettings(video_id=video_id):
+            yield f"video_data/{FIELD_SETTINGS_NAME}", settings.model_dump_json(indent=2).encode()
+        for scan in videos.list_scans(video_id):
+            yield f"video_data/pass_scans/{scan.id}/{SCAN_NAME}", scan.model_dump_json(indent=2).encode()
+            for chunk in videos.chunks(video_id, scan.id):
+                yield (f"video_data/pass_scans/{scan.id}/{chunk.first_frame_index:08d}.json",
+                       chunk.model_dump_json().encode())
+
+
+def versions(state, project: ProjectRecord) -> dict[str, int]:
+    """The CRC-32 of everything ``entries`` gives, as the file's own list has
+    them: whoever has a file can tell whether the project is still as in it."""
+    return {name: zlib.crc32(data) for name, data in entries(state, project)}
+
+
 def write(state, project: ProjectRecord, video: Path | None, without: Collection[str] = ()) -> Iterator[bytes]:
     """The project's file. ``video``: put this one in it. ``without``: leave
     these entries out (``unchanged``)."""
     pipe = _Pipe()
     with zipfile.ZipFile(pipe, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
-        incident_id = project.incident_id
         manifest = Manifest(exported_at=now_utc(), project=project)
-        if incident_id is not None:
-            manifest = manifest.model_copy(update={"answers": state.answer_history.archived(incident_id),
-                                                   "jobs": [j for j in state.jobs.past(incident_id) if not j.active]})
+        if project.incident_id is not None:
+            manifest = manifest.model_copy(update={
+                "answers": state.answer_history.archived(project.incident_id),
+                "jobs": [j for j in state.jobs.past(project.incident_id) if not j.active]})
         archive.writestr(MANIFEST, manifest.model_dump_json(indent=1))
         yield pipe.take()
-        if incident_id is not None:
-            store: IncidentStore = state.incident_store
-            for file in dev_files.list_files(store, incident_id):
-                if f"incident/{file.name}" in without or (data := _read(store, incident_id, file.name)) is None:
-                    continue
-                archive.writestr(f"incident/{file.name}", data)
-                yield pipe.take()
-        if project.video is not None:
-            videos, video_id = state.video_store, project.video.video_id
-            settings = videos.get_field_settings(video_id)
-            if settings != FieldSettings(video_id=video_id):
-                archive.writestr(f"video_data/{FIELD_SETTINGS_NAME}", settings.model_dump_json(indent=2))
-            for scan in videos.list_scans(video_id):
-                archive.writestr(f"video_data/pass_scans/{scan.id}/{SCAN_NAME}", scan.model_dump_json(indent=2))
-                for chunk in videos.chunks(video_id, scan.id):
-                    archive.writestr(f"video_data/pass_scans/{scan.id}/{chunk.first_frame_index:08d}.json",
-                                     chunk.model_dump_json())
+        for name, data in entries(state, project, without):
+            archive.writestr(name, data)
+            if pipe.size >= _PIECE:
                 yield pipe.take()
         if video is not None:
             # A video does not get smaller.
