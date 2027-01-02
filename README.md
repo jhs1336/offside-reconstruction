@@ -1,4 +1,4 @@
-# Offside Reconstruction
+# Offside
 
 Reconstructs a soccer offside situation in 3D from one ordinary video. At the frame the ball is played, it calibrates the pitch, finds the players, their teams and the ball, builds a 3D body for each player, and measures how far each attacker is from the offside line, with an uncertainty for every margin. Every step can be corrected by hand.
 
