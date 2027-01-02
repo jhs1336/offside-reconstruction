@@ -1,6 +1,8 @@
 # Third-party code and models
 
-The project itself is licensed under the AGPL-3.0 ([LICENSE](LICENSE)). It includes or uses the following third-party code and models, under their own licences. The licences of the models are taken from their published model cards or READMEs (checked 2026-12-02).
+The project itself is licensed under the AGPL-3.0 ([LICENSE](LICENSE)), with the additions in [LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md). It includes or uses the following third-party code and models, under their own licences. The licences of the models are taken from their published model cards or READMEs (checked 2026-12-02).
+
+The terms of these parts conflict with the AGPL, and the exception in LICENSE-EXCEPTIONS.md allows combining them with the project: SAM 3D Body with its checkpoints and the files made from them, DINOv3, NVIDIA's CUDA libraries, Intel's oneAPI and oneMKL libraries, and Microsoft's DirectML and Visual C++ runtime.
 
 ## Code included in this repository
 
@@ -10,7 +12,7 @@ The project itself is licensed under the AGPL-3.0 ([LICENSE](LICENSE)). It inclu
 | SAM 3D Body (inference code for the appearance-first body reconstruction) | `third_party/sam_3d_body/` | SAM License (in that folder; covers the code and the checkpoints) | [facebookresearch/sam-3d-body](https://github.com/facebookresearch/sam-3d-body) at commit `b5c765a0d89d789985e186d396315e7590887b94`, changed to run on any device and without PyTorch Lightning (each change is marked in the file) |
 | Vertex positions of the MHR body model's rest body, and how they move to the drawn body (derived from the SAM 3D Body checkpoint) | `apps/web/public/body-look.bin` | SAM License (text in `third_party/sam_3d_body/`) | Made by `python -m backend.vision.evaluation body-look` |
 
-T-DEED is optional: without it, or without its checkpoint, the pass scan runs on the ball path and the players' keypoints alone.
+T-DEED is optional: without it, or without its checkpoint, the pass scan runs on the ball path and the players' keypoints alone. It is in the website and the desktop app too; they are not public yet. The exception does not cover it, as its code is other people's, so it will be replaced by [AdaSpot](https://github.com/arturxe2/AdaSpot) (MIT) before they are.
 
 SAM 3D Body is optional too: without it, or without access to its gated checkpoints, the 3D scene keeps its simple figures.
 

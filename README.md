@@ -152,7 +152,9 @@ pnpm preview    # Serve the built bundle locally
 pnpm lint       # Oxlint
 ```
 
-The app is at <http://localhost:5173/>: an incident from the video to the answer in six steps (Moment, Pitch, Players, Teams, Bodies, Offside), with the footage and the 3D side by side. Its code is in `apps/web/src/app/`. [`docs/app-contents.md`](./docs/app-contents.md) lists everything there is, whether it is in the app, and the order the app makes it in.
+The app is at <http://localhost:5173/app>: an incident from the video to the answer in six steps (Moment, Pitch, Players, Teams, Bodies, Offside), with the footage and the 3D side by side. Its code is in `apps/web/src/app/`. [`docs/app-contents.md`](./docs/app-contents.md) lists everything there is, whether it is in the app, and the order the app makes it in.
+
+In front of it, at <http://localhost:5173/>, is the website's landing page, which comes in two styles for now: dark there, and light at <http://localhost:5173/light>. Its code is in `apps/web/src/landing/`, and the calls it shows are made by [`landing.py`](./deploy/website/README.md#the-landing-page). Old links into the app (`/#/…`) still lead there. The desktop app has no such page.
 
 The earlier interface is still there for testing: [`docs/workbench.md`](./docs/workbench.md).
 
@@ -169,7 +171,7 @@ Both are this same code. [`backend/api/features.py`](./backend/api/features.py) 
 | Takes uploads | yes | yes: 30 seconds and 200 MB at most | no |
 | Keeps projects | yes | in the visitor's browser: the backend deletes them when it stops | yes |
 | Longest pass search | whole match | 30 seconds | whole match |
-| Ball-action spotter | if installed | no | no |
+| Ball-action spotter | if installed | yes | yes |
 | Labelling and developer tools | yes | no | no |
 | Moves its folder, and ends with its last page | no | no | yes |
 
@@ -1053,8 +1055,14 @@ pnpm exec tsc -b
 pnpm exec vitest --version
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Contributors sign a short [agreement](CLA.md) on their first pull request.
+
 ## Licence
 
 This project is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You may use, study, change and share it. If you share a changed version, or run one as a service that other people use over a network, you must make its source available under the same licence.
+
+[LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md) adds to it. It allows combining the project with SAM 3D Body, DINOv3 and a few closed libraries, whose terms conflict with the AGPL. It also asks you to keep the credit to this project, and to mark changed versions as changed.
 
 Third-party code and models used by the project, and their licences, are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

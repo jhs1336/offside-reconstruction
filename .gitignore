@@ -67,11 +67,13 @@ apps/*/coverage/
 
 
 # ============================================
-# The website: Cloudflare's own folder and keys, and the demos (match footage)
+# The website: Cloudflare's own folder and keys, and the demos and the landing pages' calls (match footage)
 # ============================================
 .wrangler/
 .dev.vars*
 deploy/website/demos/
+deploy/website/landing/
+apps/web/src/landing/media/
 
 
 # ============================================
